@@ -82,7 +82,7 @@ It does not patch CW internals, expose reasoning, or count as real Codex.
 | Codex interruption | Requires test | Managed process groups and native termination |
 | directory `fsync` | POSIX-specific | POSIX durability; safe Windows no-op |
 | active runtime symlink | Windows blocker | Atomic regular version marker on Windows |
-| generated `python3 $(git …)` hook | Windows blocker | Platform-neutral `cw review --hook` command |
+| Codex hook command serialization | Platform-dependent shell | `cw init` pins the active Python interpreter and package; native Windows acceptance remains required |
 | deterministic command environment | Windows blocker | Preserve required Windows process variables |
 | shell command construction | Portable/security-sensitive | Continue using argv lists and `shell=False` |
 | update archive containment/hashes | Portable/security-sensitive | Preserved unchanged and retested |

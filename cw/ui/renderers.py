@@ -6,7 +6,7 @@ from cw.core.severity import CriterionSeverity
 from cw.execution.duration import format_duration
 
 from .console import Console, error_summary
-from .layout import display_state
+from .layout import display_state, display_width, wrap
 from .progress import progress_bar
 from .symbols import ACTIVE, ERROR, PENDING, SUCCESS, WARNING
 
@@ -19,12 +19,25 @@ def _phase_title(phase: Any) -> str:
 
 def _metric(console: Console, label: str, value: str, width: int = 12) -> None:
     prefix = f"  {label.ljust(width)}"
-    console.line(prefix + console.state(value))
+    lines = wrap(value, max(1, console.width - display_width(prefix)))
+    console.line(prefix + console.state(lines[0]))
+    for line in lines[1:]:
+        console.line(" " * display_width(prefix) + line)
 
 
 def _progress(console: Console, approved: int, total: int) -> None:
-    suffix_width = 7
-    bar_width = max(4, min(30, console.width - len("  Progress    ") - suffix_width))
+    prefix = "  Progress    "
+    suffix_width = 6
+    available = console.width - len(prefix) - suffix_width - 2
+    if available < 4:
+        console.line("  Progress")
+        bar_width = 4
+        bar = progress_bar(approved, total, bar_width, unicode=console.color)
+        completed = console.style(bar.complete, "32") if console.color else bar.complete
+        remaining = console.style(bar.remaining, "2") if console.color else bar.remaining
+        console.line(f"    {completed}{remaining}  {bar.percentage:>3}%")
+        return
+    bar_width = max(4, min(30, available))
     bar = progress_bar(approved, total, bar_width, unicode=console.color)
     completed = console.style(bar.complete, "32") if console.color else bar.complete
     remaining = console.style(bar.remaining, "2") if console.color else bar.remaining
@@ -360,6 +373,10 @@ def render_history(console: Console, phases: list[dict[str, Any]], *, verbose: b
         "infrastructure_failure": "Infrastructure failure",
         "infrastructure_failure_recovered": "Infrastructure failure recovered",
         "human_review_required": "Human review required",
+        "plan_rebaseline_proposed": "Plan rebaseline proposed",
+        "plan_rebaseline_authorized": "Plan rebaseline authorized",
+        "review_superseded": "Review superseded",
+        "plan_revision_activated": "Plan revision activated",
         "current": "Current",
     }
     for phase_index, phase in enumerate(phases):
@@ -567,7 +584,8 @@ def render_error(console: Console, record: dict[str, Any] | None, context: dict[
         console.line(console.style(f"{SUCCESS} No stored workflow error", "32"))
         return
     title, detail = error_summary(record["code"], record["message"])
-    console.line(f"  {console.style(record['code'], '1;31')}")
+    for code_line in wrap(str(record["code"]), max(1, console.width - 2)):
+        console.line(f"  {console.style(code_line, '1;31')}")
     console.line()
     if context.get("phase_label"):
         _metric(console, "Phase", str(context["phase_label"]))
@@ -608,7 +626,7 @@ def render_error(console: Console, record: dict[str, Any] | None, context: dict[
 
 
 def render_help(console: Console) -> None:
-    console.line(console.style("CW by Queopius · Codex Workflow", "1;36"))
+    console.wrapped("CW by Queopius · Codex Workflow", 0)
     console.line()
     console.line(console.style("Usage", "1"))
     console.line("  cw [command]")
@@ -644,24 +662,36 @@ def render_help(console: Console) -> None:
     for heading, entries in groups:
         console.line(console.style(heading, "1"))
         for command, description in entries:
-            console.line(f"  {command.ljust(14)}{description}")
+            if console.width >= 76:
+                console.line(f"  {command.ljust(14)}{description}")
+            else:
+                console.line(f"  {command}")
+                console.wrapped(description, 4)
         console.line()
     console.line(console.style("Examples", "1"))
     for command in ("cw init", "cw plan", "cw", "cw status"):
         console.line(f"  {command}")
     console.line()
     console.line(console.style("Batch execution", "1"))
-    console.line("  cw run 3              Run at most 3 gated phases")
-    console.line("  cw run --until ID     Run through a target phase")
-    console.line("  cw run --resume       Resume an interrupted batch")
-    console.line("  --max-time DURATION   Set the wall-clock budget")
-    console.line("  --dry-run             Preview without launching Codex")
+    batch_help = (
+        ("cw run 3              Run at most 3 gated phases", "cw run 3 — Run at most 3 gated phases"),
+        ("cw run --until ID     Run through a target phase", "cw run --until ID — Run through a target phase"),
+        ("cw run --resume       Resume an interrupted batch", "cw run --resume — Resume an interrupted batch"),
+        ("--max-time DURATION   Set the wall-clock budget", "--max-time DURATION — Set the wall-clock budget"),
+        ("--dry-run             Preview without launching Codex", "--dry-run — Preview without launching Codex"),
+    )
+    for wide, compact in batch_help:
+        console.line(wide) if console.width >= 76 else console.wrapped(compact, 2)
     console.line()
     console.line(console.style("Observability", "1"))
-    console.line("  cw inspect session    Inspect the active/latest run")
-    console.line("  cw logs --run ID      View structured execution events")
-    console.line("  cw doctor --performance  Show measured startup timings")
-    console.line("  cw doctor --processes    Show CW-managed process state")
+    observations = (
+        ("cw inspect session    Inspect the active/latest run", "cw inspect session — Inspect the active/latest run"),
+        ("cw logs --run ID      View structured execution events", "cw logs --run ID — View structured execution events"),
+        ("cw doctor --performance  Show measured startup timings", "cw doctor --performance — Show measured startup timings"),
+        ("cw doctor --processes    Show CW-managed process state", "cw doctor --processes — Show CW-managed process state"),
+    )
+    for wide, compact in observations:
+        console.line(wide) if console.width >= 76 else console.wrapped(compact, 2)
 
 
 def render_update_check(console: Console, data: dict[str, Any]) -> None:

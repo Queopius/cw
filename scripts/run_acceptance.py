@@ -822,7 +822,22 @@ def _managed_child_is_running(pid: int, *, proc_root: Path = Path("/proc")) -> b
         tail = (proc_root / str(pid) / "stat").read_text(encoding="utf-8").rpartition(")"
         )[2].lstrip()
     except FileNotFoundError:
-        # The process may have exited after the first liveness probe.
+        # macOS has no procfs. Its ps(1) state distinguishes a zombie from a
+        # live process; kill(pid, 0) alone reports both as present.
+        try:
+            result = subprocess.run(
+                ["ps", "-o", "state=", "-p", str(pid)],
+                text=True, encoding="utf-8", errors="replace",
+                capture_output=True, timeout=1, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            # Keep the check fail-closed if the platform probe is unavailable.
+            return process_is_alive(pid)
+        state = result.stdout.strip()
+        if result.returncode == 0 and state:
+            return not state.split(maxsplit=1)[0].startswith("Z")
+        # A process can exit between kill(pid, 0) and ps. Recheck before
+        # conservatively treating an unobservable PID as active.
         return process_is_alive(pid)
     except OSError:
         return True

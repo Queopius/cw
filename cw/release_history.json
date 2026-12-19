@@ -2,6 +2,24 @@
   "schema_version": 1,
   "releases": [
     {
+      "version": "0.19.0",
+      "changes": [
+        "Rejected unsupported dry-run combinations before mutating workflow state, approval gates, or human authorization records.",
+        "Aligned planner prompts, output schema, and semantic validation for literal artifacts, permitted commands, identifiers, and Completion Contract references.",
+        "Added bounded deterministic structured-plan import that records source integrity and leaves the plan PROPOSED pending human approval.",
+        "Recovered eligible readiness failures without rerunning implementation, preserving prior readiness/session bytes and recording a linked recovery receipt.",
+        "Clarified active-phase reviewer scope and separated semantic review classification from recovered infrastructure error metadata."
+      ]
+    },
+    {
+      "version": "0.18.4",
+      "changes": [
+        "Resolved historical review revision auditing for earlier immutable review attempts while requiring a unique validated supersession transition.",
+        "Streamed bounded Codex prompts through stdin and added prompt transport failure handling without exposing prompt content in invocation records.",
+        "Rendered plan rebaseline proposal events in human history output and preserved supported earlier history evidence during reads."
+      ]
+    },
+    {
       "version": "0.18.3",
       "changes": [
         "Built a canonical immutable Semantic Review Evidence Bundle from validated readiness, declared artifact text, deterministic results, hashes, and Verification Receipt identity before reviewer startup.",

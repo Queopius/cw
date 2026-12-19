@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"[REDACTED]"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_commentary","type":"agent_message","phase":"commentary","text":"[REDACTED]"}}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","phase":"final_answer","text":"[REDACTED]"}}
+{"type":"turn.completed","usage":{}}

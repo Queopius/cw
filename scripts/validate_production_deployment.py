@@ -12,7 +12,6 @@ from typing import Any
 
 import yaml
 
-
 ROOT = Path(__file__).resolve().parents[1]
 BLUEPRINT = ROOT / "render.production.yaml"
 CONTRACT = ROOT / "config" / "production-environment.json"
@@ -44,6 +43,7 @@ EXPECTED_VALUES = {
     "CW_LIMIT_AGENT_IDLE_SECONDS": "45",
     "CW_LIMIT_COMPLETED_CACHE": "1024",
 }
+PRODUCTION_CORE_VERSION = "0.18.3"
 EXTERNAL_KEYS = {
     "CW_GATEWAY_ALLOWED_HOSTS",
     "CW_PAIRING_WEB_CLIENT_ID",
@@ -137,7 +137,7 @@ def validation_errors(root: Path = ROOT) -> list[str]:
         errors.append("production pairing OAuth contract is invalid")
 
     staging_service = staging.get("services", [{}])[0]
-    if staging_service.get("name") != "cw-staging-mcp" or staging_service.get("branch") != "dev":
+    if staging_service.get("name") != "cw-staging-mcp" or staging_service.get("branch") != "staging":
         errors.append("staging service identity changed")
     if staging_service.get("disk", {}).get("name") != "cw-staging-data":
         errors.append("staging disk identity changed")
@@ -173,8 +173,10 @@ def validation_errors(root: Path = ROOT) -> list[str]:
     if re.search(r"/home/[A-Za-z0-9._-]+/|C:\\Users\\", docs_text):
         errors.append("production operations documentation contains a private filesystem path")
 
-    if (root / "VERSION").read_text(encoding="utf-8").strip() != "0.18.3":
-        errors.append("production candidate Core must be 0.18.3")
+    if contract.get("core_version") != PRODUCTION_CORE_VERSION:
+        errors.append(
+            f"production EAP Core pin must remain {PRODUCTION_CORE_VERSION}"
+        )
     if (root / "plugins/cw/VERSION").read_text(encoding="utf-8").strip() != "0.1.0":
         errors.append("production candidate Plugin must be 0.1.0")
     protocol = (root / "cw/remote/protocol.py").read_text(encoding="utf-8")

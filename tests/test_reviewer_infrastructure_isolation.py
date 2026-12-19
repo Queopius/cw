@@ -759,6 +759,8 @@ class SemanticReviewerIsolationTests(unittest.TestCase):
             "prompt",
             "bundle is complete",
             "must not be represented as semantic REVISE",
+            "judge acceptance only against that phase's acceptance",
+            "never reject an earlier phase solely",
         ):
             self.assertIn(required, prompt)
 
@@ -809,7 +811,10 @@ class SemanticReviewerIsolationTests(unittest.TestCase):
         self.assertEqual(
             ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR, raised.exception.code
         )
-        self.assertIn("features.shell_tool=false", streaming.call_args.args[2])
+        reviewer_command = streaming.call_args.args[2]
+        option_pairs = [reviewer_command[index:index + 2] for index in range(len(reviewer_command) - 1)]
+        self.assertIn(["--disable", "apps"], option_pairs)
+        self.assertIn(["--disable", "shell_tool"], option_pairs)
 
     def test_current_codex_agent_message_is_read_only_and_terminal(self) -> None:
         stdout = "\n".join(
@@ -865,6 +870,31 @@ class SemanticReviewerIsolationTests(unittest.TestCase):
         with self.assertRaises(CwError) as raised:
             CodexAdapter._reviewer_executed_command(invalid_narrative)
         self.assertIn("invalid agent_message", raised.exception.message)
+
+    def test_codex_0177_final_answer_phase_is_validated_without_widening_events(self) -> None:
+        stdout = FIXTURE.with_name(
+            "codex-0.177.4-reviewer-agent-message-sanitized.jsonl"
+        ).read_text(encoding="utf-8")
+        self.assertFalse(CodexAdapter._reviewer_executed_command(stdout))
+
+        for phase in (None, 1, False, "commentary", "analysis", "unknown"):
+            with self.subTest(phase=phase), self.assertRaises(CwError) as raised:
+                CodexAdapter._reviewer_executed_command(
+                    json.dumps(
+                        {
+                            "type": "item.completed",
+                            "item": {
+                                "id": "item_0",
+                                "type": "agent_message",
+                                "text": "[REDACTED]",
+                                "phase": phase,
+                            },
+                        }
+                    )
+                )
+            self.assertEqual(
+                ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR, raised.exception.code
+            )
 
     def test_reviewer_rejects_every_mutating_item_and_names_unknown_types(self) -> None:
         for event_type in ("item.started", "item.completed"):
@@ -1281,7 +1311,7 @@ class PublicReviewerInfrastructureContractTests(unittest.TestCase):
 
     def test_public_reviewer_infrastructure_contracts(self) -> None:
         requirements = [
-        ("core-version", "VERSION", "0.18.3"),
+        ("core-version", "VERSION", "0.19.0"),
         ("plugin-version", "plugins/cw/VERSION", "0.1.0"),
         ("remote-protocol", "cw/remote/protocol.py", "cw.remote.v1"),
         ("output-schema", "cw/output_protocol.py", "cw.output.v1"),

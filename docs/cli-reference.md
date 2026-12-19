@@ -155,8 +155,20 @@ cw plan rebaseline --apply pp-... --authorize --operation-id operator-change-42 
 cw plan rebaseline recover --phase 02-active --review-ref .cw/reviews/02-active-attempt-01.json --expected-review-sha256 sha256:<review-hash> --expected-workflow-sha256 sha256:<workflow-hash> --expected-state-sha256 sha256:<state-hash> --expected-prior-gate-ref .cw/gates/01-previous.approved.json --expected-prior-gate-sha256 sha256:<gate-hash> --reason "Restore the proven REVISE transition" --dry-run --llm
 ```
 
+`cw plan show --json` exposes the configured phase contract, including review
+paths, blocking criteria, required integrations, expected evidence and links to
+Completion Contract requirements. For compatibility, `required_commands`
+remains an array of command strings; `required_command_details` additionally
+reports each command's configured timeout. These fields describe the approved
+plan and do not authorize execution outside the Verification Executor.
+
 Planner infrastructure failures preserve the pending goal for `cw retry`; an
-invalid or partial plan is never installed.
+invalid or partial plan is never installed. If planning is interrupted before
+the proposed workflow is persisted, CW records a retryable infrastructure
+failure. After an abrupt process loss, `cw retry` first verifies that the
+project still has an empty, unbound plan and an intact pending goal before it
+records recovery and resumes planning. Inconsistent or partially bound state
+is rejected for explicit repair rather than retried automatically.
 
 `amend` accepts a repository-relative regular file outside `.cw/`, `.codex/`,
 and `.git/`. JSON and single-document YAML are supported in every normal wheel
@@ -180,6 +192,26 @@ Completion Contract, and it preserves the proposal lifecycle. It differs from
 `approve`: it always leaves both workflow and state proposed, creates no plan
 revision, review, gate, readiness, authorization, or execution, and still
 requires `cw plan approve` as the next human action.
+
+
+### Import a structured plan
+
+A new initialized project can import a complete JSON or safe single-document YAML
+workflow from a repository-relative regular file:
+
+```bash
+cw init
+cw plan import --file proposals/plan.json --output=json
+cw plan show
+cw plan approve
+```
+
+Import is available only while the project has no plan. It applies the normal
+workflow validators, rejects unsafe paths, commands, duplicates and inconsistent
+references, limits input to 1 MiB and 200 phases, and records source and canonical
+workflow hashes in `.cw/plan-imports/`. The resulting plan and state remain
+`PROPOSED` / `PLAN_PROPOSED`; import does not approve or start work. A failure
+leaves the active workflow and state unchanged.
 
 The file-replacement and active artifact modes are mutually exclusive. Active
 apply requires `--yes --non-interactive` when prompts are disabled. All active
@@ -228,6 +260,10 @@ reviewer or extension planner cannot invoke it or start proposed work.
 
 Renders the effective workflow state, phase timeline, attempts, readiness, and
 gate status. Counters derive from the validated contiguous gate chain.
+`validation_attempt` counts persisted phase-validation evidence; it is not a
+count of direct `cw validate` invocations. A command-level validation
+failure can be available through `cw error` while `status.last_error` remains
+unset, because it did not transition the workflow state.
 
 ```bash
 cw status --json
@@ -277,6 +313,9 @@ The first phase/time/safety boundary wins. A completed workflow launches no phas
 
 Runs readiness, dependency, artifact, containment, configured command, and hash
 checks for the current phase without semantic review.
+This direct CLI check does not create a durable phase-validation attempt or
+change workflow state. A successful check may refresh the readiness manifest's
+verification receipt; a failed check stores a command diagnostic for `cw error`.
 
 ```bash
 cw validate --verbose
@@ -359,6 +398,10 @@ cw retry
 ```
 
 It refuses deterministic configuration errors and completed workflows.
+For a stranded `PLANNING` state, it resumes only when the project identity,
+empty plan, unbound workflow metadata, and pending goal satisfy the safe
+recovery preconditions. Ambiguous or partially persisted planning state is
+rejected for explicit repair.
 
 ## cw history
 

@@ -99,6 +99,23 @@ class PlannerBackendTests(unittest.TestCase):
         self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
         self.assertIn("Unsafe project path", raised.exception.details or "")
 
+    def test_backend_literal_artifact_paths_are_required(self):
+        phases = [dict(phase) for phase in self.local["phases"]]
+        phases[0] = {**phases[0], "artifacts": ["docs/**/report?.md"]}
+        with self.assertRaises(CwError) as raised:
+            Planner(backend=self.backend(phases)).propose_plan(self.repo.root, "sample-app", self.goal)
+        self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
+        self.assertIn("literal relative path", raised.exception.details or "")
+
+    def test_backend_prompt_states_unique_literal_paths_and_command_contract(self):
+        backend = self.backend()
+        Planner(backend=backend).propose_plan(self.repo.root, "sample-app", self.goal)
+        prompt = backend.calls[0][1]
+        self.assertIn("Every artifact must be one literal relative file path", prompt)
+        self.assertIn("Do not duplicate values", prompt)
+        self.assertIn("Do not use shell interpreters", prompt)
+        self.assertIn("Only reference existing earlier phase IDs", prompt)
+
     def test_backend_shell_command_is_rejected(self):
         phases = [dict(phase) for phase in self.local["phases"]]
         phases[0] = {**phases[0], "required_commands": [{"command": "python -m unittest && touch forged"}]}
@@ -124,6 +141,40 @@ class PlannerBackendTests(unittest.TestCase):
         prompt = backend.calls[0][1]
         self.assertIn('Human-approval categories: ["payments", "production"]', prompt)
         self.assertIn("ordinary local code and test changes\nmust use false", prompt)
+
+    def test_prompt_pins_completion_target_identity_to_supported_goal_classification(self):
+        backend = self.backend()
+        Planner(backend=backend).propose_plan(self.repo.root, "sample-app", self.goal)
+        prompt = backend.calls[0][1]
+        self.assertIn('id and target_type exactly to "functional-prototype"', prompt)
+        self.assertIn('name exactly to "Functional Prototype"', prompt)
+        self.assertIn("Requirement IDs must match", prompt)
+
+    def test_completion_contract_validates_ids_text_and_unique_requirements(self):
+        contract = Planner().completion_contract(self.goal)
+        invalid = dict(contract, id="Bad ID")
+        with self.assertRaises(CwError):
+            Planner._validate_contract_shape(invalid, self.goal)
+        duplicate = dict(contract, requirements=[*contract["requirements"], dict(contract["requirements"][0])])
+        with self.assertRaises(CwError):
+            Planner._validate_contract_shape(duplicate, self.goal)
+
+    def test_completion_requirement_references_are_validated(self):
+        phase = dict(self.local["phases"][0], completion_requirements=["MISSING"])
+        contract = Planner().completion_contract(self.goal)
+        with self.assertRaises(CwError):
+            Planner._validate_backend_shape([phase], {item["id"] for item in contract["requirements"]})
+
+    def test_codex_nullable_timeout_and_empty_completion_links_are_valid(self):
+        phase = dict(
+            self.local["phases"][0],
+            completion_requirements=[],
+            required_commands=[{"command": "python3 -m unittest discover -v", "timeout_seconds": None}],
+        )
+        contract = Planner().completion_contract(self.goal)
+        Planner._validate_backend_shape(
+            [phase], {item["id"] for item in contract["requirements"]},
+        )
 
 
 if __name__ == "__main__":

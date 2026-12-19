@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,18 +20,11 @@ class ProtectedSnapshot:
     entries: dict[str, str]
     state: dict[str, Any] | None
     phase_contract: str | None = None
+    phase_components: tuple[tuple[str, str], ...] | None = None
 
 
-def phase_contract_fingerprint(workflow: Workflow, phase: Phase) -> str:
-    """Hash immutable semantic inputs for one implementation session.
-
-    Operational metadata such as project/state writer versions and timestamps
-    is deliberately absent. Those files remain separately protected against
-    implementation-agent writes by the managed-metadata snapshot.
-    """
-    import json
-
-    payload = {
+def _phase_contract_payload(workflow: Workflow, phase: Phase) -> dict[str, Any]:
+    return {
         "workflow": workflow.id,
         "workflow_version": workflow.version,
         "phase": {
@@ -61,7 +55,48 @@ def phase_contract_fingerprint(workflow: Workflow, phase: Phase) -> str:
             "human_gate_categories": list(workflow.human_gate_categories),
         },
     }
+
+
+def _phase_component_hashes(workflow: Workflow, phase: Phase) -> tuple[tuple[str, str], ...]:
+    import json
+
+    payload = _phase_contract_payload(workflow, phase)
+    components: dict[str, str] = {
+        "workflow.id": sha256_bytes(json.dumps(payload["workflow"], sort_keys=True, separators=(",", ":")).encode()),
+        "workflow.version": sha256_bytes(json.dumps(payload["workflow_version"], sort_keys=True, separators=(",", ":")).encode()),
+    }
+    for section in ("phase", "policy"):
+        for key, value in payload[section].items():
+            canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            components[f"{section}.{key}"] = sha256_bytes(canonical.encode())
+    return tuple(sorted(components.items()))
+
+
+def phase_contract_fingerprint(workflow: Workflow, phase: Phase) -> str:
+    """Hash immutable semantic inputs for one implementation session.
+
+    Operational metadata such as project/state writer versions and timestamps
+    is deliberately absent. Those files remain separately protected against
+    implementation-agent writes by the managed-metadata snapshot.
+    """
+    import json
+    payload = _phase_contract_payload(workflow, phase)
     return sha256_bytes(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())
+
+
+def _safe_field_names(names: set[str] | list[str] | tuple[str, ...]) -> list[str]:
+    return sorted(
+        name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) else "[invalid-field-name]"
+        for name in set(names)
+    )
+
+
+def _changed_state_fields(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    changed = {
+        key for key in set(before) | set(after)
+        if key not in before or key not in after or before.get(key) != after.get(key)
+    }
+    return _safe_field_names(changed)
 
 
 def _normalized_root(root: Path, value: str) -> tuple[str, Path]:
@@ -111,8 +146,10 @@ def snapshot_protected_paths(
                 entries[child_relative] = sha256_file(child)
             else:
                 raise CwError(f"Protected path contains a special file: {child_relative}", ErrorCode.PROTECTED_PATH_MODIFIED)
-    contract = phase_contract_fingerprint(workflow, phase) if workflow is not None and phase is not None else None
-    return ProtectedSnapshot(tuple(normalized), entries, state, contract)
+    has_phase_contract = workflow is not None and phase is not None
+    contract = phase_contract_fingerprint(workflow, phase) if has_phase_contract else None
+    components = _phase_component_hashes(workflow, phase) if has_phase_contract else None
+    return ProtectedSnapshot(tuple(normalized), entries, state, contract, components)
 
 
 def _is_new_review(path: str) -> bool:
@@ -216,33 +253,77 @@ def _validate_state_evolution(
         return
     if not reviews:
         if after != before:
-            raise CwError("Protected workflow state changed without a review", ErrorCode.PROTECTED_PATH_MODIFIED)
+            fields = _changed_state_fields(before, after)
+            raise CwError(
+                "Protected workflow state changed without a review",
+                ErrorCode.PROTECTED_PATH_MODIFIED,
+                details=f"Changed fields (values withheld): {', '.join(fields) or 'unknown'}",
+            )
         return
     immutable = {
         "schema_version", "cw_version", "workflow_id", "workflow_version",
         "workflow_sha256", "pending_goal",
     }
     if set(after) != set(before) or any(after.get(key) != before.get(key) for key in immutable):
-        raise CwError("Protected workflow state identity changed", ErrorCode.PROTECTED_PATH_MODIFIED)
+        fields = _changed_state_fields(before, after)
+        raise CwError(
+            "Protected workflow state identity changed",
+            ErrorCode.PROTECTED_PATH_MODIFIED,
+            details=f"Changed fields (values withheld): {', '.join(fields) or 'unknown'}",
+        )
     if before.get("status") != WorkflowState.IN_PROGRESS.value:
-        raise CwError("Protected workflow state had an invalid implementation baseline", ErrorCode.PROTECTED_PATH_MODIFIED)
+        raise CwError(
+            "Protected workflow state had an invalid implementation baseline",
+            ErrorCode.PROTECTED_PATH_MODIFIED,
+            details="Field: status",
+        )
     prior_history = before.get("history")
     history = after.get("history")
     if not isinstance(prior_history, list) or not isinstance(history, list) or history[:len(prior_history)] != prior_history:
-        raise CwError("Protected workflow history was rewritten", ErrorCode.PROTECTED_PATH_MODIFIED)
+        first_difference = 0
+        if isinstance(prior_history, list) and isinstance(history, list):
+            first_difference = next(
+                (index for index, value in enumerate(prior_history) if index >= len(history) or history[index] != value),
+                min(len(prior_history), len(history)),
+            )
+        raise CwError(
+            "Protected workflow history was rewritten",
+            ErrorCode.PROTECTED_PATH_MODIFIED,
+            details=(
+                f"Field: history; first_changed_index={first_difference}; "
+                f"before_count={len(prior_history) if isinstance(prior_history, list) else 'invalid'}; "
+                f"after_count={len(history) if isinstance(history, list) else 'invalid'}"
+            ),
+        )
     # The review validator checks the new record. Here only the state delta is
     # admitted; all pre-existing state and history must remain byte-for-byte equivalent.
     if after.get("last_review") != reviews[0]:
-        raise CwError("Protected workflow state points to an unexpected review", ErrorCode.PROTECTED_PATH_MODIFIED)
+        raise CwError(
+            "Protected workflow state points to an unexpected review",
+            ErrorCode.PROTECTED_PATH_MODIFIED,
+            details="Field: last_review",
+        )
     if gates:
         if after.get("last_gate") != gates[0]:
-            raise CwError("Protected workflow state points to an unexpected gate", ErrorCode.PROTECTED_PATH_MODIFIED)
+            raise CwError(
+                "Protected workflow state points to an unexpected gate",
+                ErrorCode.PROTECTED_PATH_MODIFIED,
+                details="Field: last_gate",
+            )
     elif after.get("last_gate") != before.get("last_gate"):
-        raise CwError("Protected workflow state changed its prior gate", ErrorCode.PROTECTED_PATH_MODIFIED)
+        raise CwError(
+            "Protected workflow state changed its prior gate",
+            ErrorCode.PROTECTED_PATH_MODIFIED,
+            details="Field: last_gate",
+        )
     status = WorkflowState(str(after.get("status")))
     if status is WorkflowState.ERROR:
         if after.get("attempt") != before.get("attempt") or len(history) != len(prior_history) + 1:
-            raise CwError("Infrastructure failure consumed or rewrote review history", ErrorCode.PROTECTED_PATH_MODIFIED)
+            raise CwError(
+                "Infrastructure failure consumed or rewrote review history",
+                ErrorCode.PROTECTED_PATH_MODIFIED,
+                details="Fields: attempt, history",
+            )
         event = history[-1]
         metadata = after.get("infrastructure_error")
         error_code = report.get("error_code") if report else None
@@ -258,7 +339,11 @@ def _validate_state_evolution(
             or metadata.get("operation") != "review"
             or metadata.get("phase") != phase.id
         ):
-            raise CwError("Infrastructure review history event is invalid", ErrorCode.PROTECTED_PATH_MODIFIED)
+            raise CwError(
+                "Infrastructure review history event is invalid",
+                ErrorCode.PROTECTED_PATH_MODIFIED,
+                details="Fields: history[-1], infrastructure_error",
+            )
     else:
         decision = report.get("decision") if report else None
         semantic_attempt = int(before.get("attempt", 0)) + 1
@@ -273,14 +358,23 @@ def _validate_state_evolution(
             valid_position = after.get("current_phase") == before.get("current_phase")
             valid_attempt = after.get("attempt") == semantic_attempt
         if not valid_position or not valid_attempt or len(history) != len(prior_history) + 1:
-            raise CwError("Semantic review state delta is invalid", ErrorCode.PROTECTED_PATH_MODIFIED)
+            fields = _changed_state_fields(before, after)
+            raise CwError(
+                "Semantic review state delta is invalid",
+                ErrorCode.PROTECTED_PATH_MODIFIED,
+                details=f"Changed fields (values withheld): {', '.join(fields) or 'unknown'}",
+            )
         event = history[-1]
         if (
             not isinstance(event, dict)
             or event.get("phase") != phase.id
             or event.get("attempt") != semantic_attempt
         ):
-            raise CwError("Semantic review history event is invalid", ErrorCode.PROTECTED_PATH_MODIFIED)
+            raise CwError(
+                "Semantic review history event is invalid",
+                ErrorCode.PROTECTED_PATH_MODIFIED,
+                details="Fields: history[-1].phase, history[-1].attempt",
+            )
         expected_action = (
             "human_review_required"
             if decision == ReviewDecision.HUMAN_REVIEW_REQUIRED.value
@@ -293,7 +387,11 @@ def _validate_state_evolution(
             or after.get("last_error") is not None
             or after.get("infrastructure_error") is not None
         ):
-            raise CwError("Semantic review history does not match its decision", ErrorCode.PROTECTED_PATH_MODIFIED)
+            raise CwError(
+                "Semantic review history does not match its decision",
+                ErrorCode.PROTECTED_PATH_MODIFIED,
+                details="Fields: history[-1].action, last_error, infrastructure_error",
+            )
 
 
 def verify_protected_paths(
@@ -303,7 +401,20 @@ def verify_protected_paths(
     before: ProtectedSnapshot,
 ) -> None:
     if before.phase_contract is not None and before.phase_contract != phase_contract_fingerprint(workflow, phase):
-        raise CwError("Phase contract changed during implementation", ErrorCode.PROTECTED_PATH_MODIFIED)
+        prior_components = dict(before.phase_components or ())
+        current_components = dict(_phase_component_hashes(workflow, phase))
+        changed_components = sorted(
+            key for key in set(prior_components) | set(current_components)
+            if prior_components.get(key) != current_components.get(key)
+        )
+        raise CwError(
+            "Phase contract changed during implementation",
+            ErrorCode.PROTECTED_PATH_MODIFIED,
+            details=(
+                "Changed contract components (values withheld): "
+                + (", ".join(changed_components) if changed_components else "fingerprint")
+            ),
+        )
     try:
         after = snapshot_protected_paths(root, before.roots)
     except CwError as exc:

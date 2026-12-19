@@ -9,6 +9,16 @@ the implementer for a review retry. A legitimate semantic `REVISE` is not
 retryable. Use historical recovery only when CW can prove the original review
 was exclusively infrastructure-derived.
 
+## Planning was interrupted
+
+If Codex planning reports an infrastructure interruption, inspect `cw status`
+and `cw error`, then run `cw retry` when CW marks the failure retryable. If the
+process stopped abruptly while the project still has an empty plan, `cw retry`
+checks the project identity, pending goal, and unbound plan state before
+resuming. A partial plan or inconsistent metadata is not retried automatically;
+follow the repair guidance reported by CW and preserve the existing files for
+diagnosis.
+
 ## Plugin marketplace or installation fails
 
 Verify the installed surface before retrying:
@@ -140,7 +150,9 @@ cw doctor --verbose
 
 The phase contract includes phase definition, acceptance criteria, dependencies,
 policy, required commands, and human-gate requirements. CW-managed operational
-metadata is updated only through supervisor transactions.
+metadata is updated only through supervisor transactions. `cw error` now
+identifies changed field or contract component names without printing their
+values; a history mismatch includes the first changed index.
 
 **Do not:** remove protected paths from policy or copy metadata from another
 repository. Run normal `cw repair` only when its explanation identifies a
@@ -259,6 +271,14 @@ CW preserves a pending goal after retryable planner infrastructure failure and
 writes no partial plan. Improve repository documentation or provide `--goal` for
 an unclear objective.
 
+Prompts are transported over stdin rather than argv and may contain up to 4 MiB
+of UTF-8 content. `PLANNER_TRANSPORT_ERROR` reports the safe stage, provider,
+transport mode, and retry classification without including prompt content. If a
+host interruption leaves `PLANNING` with `NOT_CREATED`, a pending goal, and no
+plan hash, phase, review, or gate, `cw retry` performs the narrow supported
+recovery and retries after restart. It refuses partial or ambiguous plan state;
+never edit `.cw/state.json` manually.
+
 ## Workflow already complete
 
 **Symptom:** `cw`, `cw retry`, or `cw run` reports no pending phase.
@@ -309,7 +329,9 @@ cw repair --reopen <phase>
 
 ## Hook trust or readiness mismatch
 
-- `HOOK_UNTRUSTED`: inspect and trust the repository hook through Codex's hook UI.
+- `HOOK_UNTRUSTED`: trust the repository hook through Codex's hook UI. If `cw doctor`
+  reports that it is not pinned to the active controller, run `cw init` and inspect
+  the generated `.codex/hooks.json` before continuing.
 - readiness/session mismatch: run `cw repair` to back up and remove the corrupt
   runtime pair; never copy readiness between sessions or repositories.
 - stale session without readiness: `cw repair` archives the orphan lease.

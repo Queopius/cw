@@ -101,7 +101,9 @@ def bind_plan(root: Path, state: dict[str, Any], workflow: Workflow) -> None:
     save_state(root, state)
 
 
-def validate_state(root: Path, state: dict[str, Any], workflow: Workflow) -> None:
+def validate_state(
+    root: Path, state: dict[str, Any], workflow: Workflow, *, allow_readiness_mismatch: bool = False,
+) -> None:
     if state.get("workflow_id") != workflow.id:
         raise CwError("Workflow state belongs to another project", ErrorCode.WORKFLOW_PROJECT_MISMATCH, "Run: cw repair")
     if state.get("workflow_sha256") != workflow_hash(root / ".codex" / "workflow" / "phases.yaml"):
@@ -122,7 +124,7 @@ def validate_state(root: Path, state: dict[str, Any], workflow: Workflow) -> Non
     if workflow.phases:
         from .progress import validate_progress_state
 
-        validate_progress_state(root, workflow, state)
+        validate_progress_state(root, workflow, state, allow_readiness_mismatch=allow_readiness_mismatch)
         from .revisions import audit_revisions
 
         audit_revisions(root, workflow, state)

@@ -132,6 +132,8 @@ def derive_effective_workflow_state(
     root: Path,
     workflow: Workflow,
     state: dict[str, Any],
+    *,
+    allow_readiness_mismatch: bool = False,
 ) -> EffectiveWorkflowState:
     """Derive canonical workflow reality and compare it with persisted state."""
     chain = derive_gate_chain(root, workflow)
@@ -232,7 +234,7 @@ def derive_effective_workflow_state(
             readiness_phase = manifest.get("phase") if isinstance(manifest, dict) else None
         except CwError:
             readiness_phase = None
-        if readiness_phase != expected_current:
+        if readiness_phase != expected_current and not allow_readiness_mismatch:
             issues.append(
                 f"readiness belongs to {readiness_phase or 'an unknown phase'}, expected {expected_current or 'none'}"
             )
@@ -259,15 +261,19 @@ def derive_workflow_consistency(
     root: Path,
     workflow: Workflow,
     state: dict[str, Any],
+    *,
+    allow_readiness_mismatch: bool = False,
 ) -> EffectiveWorkflowState:
     """Compatibility name for the canonical effective-state derivation."""
 
-    return derive_effective_workflow_state(root, workflow, state)
+    return derive_effective_workflow_state(root, workflow, state, allow_readiness_mismatch=allow_readiness_mismatch)
 
 
-def validate_progress_state(root: Path, workflow: Workflow, state: dict[str, Any]) -> None:
+def validate_progress_state(
+    root: Path, workflow: Workflow, state: dict[str, Any], *, allow_readiness_mismatch: bool = False,
+) -> None:
     """Require cached operational state to agree with authoritative gates."""
-    consistency = derive_workflow_consistency(root, workflow, state)
+    consistency = derive_workflow_consistency(root, workflow, state, allow_readiness_mismatch=allow_readiness_mismatch)
     if not consistency.consistent:
         raise CwError(
             "Workflow state is inconsistent with approval evidence",

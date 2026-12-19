@@ -14,7 +14,8 @@ from cw.adapters.codex import CodexAdapter, CodexResult
 from cw.adapters.structured_output import codex_schema, validate_codex_output_schema
 from cw.cli.main import main
 from cw.core.errors import CwError, ErrorCode
-from cw.core.state import load_state
+from cw.core.models import WorkflowState
+from cw.core.state import load_state, save_state, transition
 from cw.core.workflow import load_workflow
 from cw.planning.planner import Planner
 
@@ -149,11 +150,19 @@ class CleanInitializationTests(unittest.TestCase):
 
 
 class StructuredOutputCompatibilityTests(unittest.TestCase):
-    def test_codex_facing_plan_and_review_schemas_have_no_unique_items(self) -> None:
-        for name in ("plan-output.schema.json", "review-output.schema.json"):
-            path = codex_schema(name)
+    def test_all_codex_facing_schemas_fit_the_strict_output_subset(self) -> None:
+        for path in sorted(codex_schema("plan-output.schema.json").parent.glob("*.json")):
+            name = path.name
             self.assertNotIn("uniqueItems", path.read_text(encoding="utf-8"))
-            validate_codex_output_schema(path, role="planner" if name.startswith("plan") else "reviewer")
+            validate_codex_output_schema(path, role="planner" if name.startswith(("plan", "extension")) else "reviewer")
+
+    def test_plan_schema_preserves_optional_timeout_semantics(self) -> None:
+        schema = json.loads(codex_schema("plan-output.schema.json").read_text(encoding="utf-8"))
+        phase = schema["properties"]["phases"]["items"]
+        command = phase["properties"]["required_commands"]["items"]
+        self.assertIn("completion_requirements", phase["required"])
+        self.assertIn("timeout_seconds", command["required"])
+        self.assertEqual(["integer", "null"], command["properties"]["timeout_seconds"]["type"])
 
     def test_internal_schema_retains_stronger_uniqueness_contract(self) -> None:
         internal = Path(__file__).parents[1] / "cw/schemas/plan-proposal.schema.json"
@@ -243,6 +252,23 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
         process.assert_not_called()
 
+    def test_non_strict_optional_schema_property_is_rejected_before_process(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            schema = root / "bad.schema.json"
+            schema.write_text(
+                '{"type":"object","additionalProperties":false,'
+                '"properties":{"optional":{"type":"string"}},"required":[]}',
+                encoding="utf-8",
+            )
+            with patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"), patch(
+                "cw.adapters.codex.subprocess.run",
+            ) as process, self.assertRaises(CwError) as raised:
+                CodexAdapter().run_planner(root, "plan", schema, 10)
+        self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
+        self.assertIn("missing properties: optional", raised.exception.details or "")
+        process.assert_not_called()
+
     def test_nonzero_unknown_exit_is_process_failure(self) -> None:
         self.assertEqual(
             ErrorCode.PLANNER_PROCESS_ERROR,
@@ -287,6 +313,128 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         finally:
             repo.close()
 
+    def test_interrupted_planning_is_recorded_and_retryable(self) -> None:
+        repo = CleanRepository()
+        try:
+            repo.invoke("init")
+            goal = "Build inventory API"
+            with patch("cw.cli.main.CodexAdapter.run_planner", side_effect=KeyboardInterrupt):
+                code, _ = repo.invoke("plan", "--goal", goal)
+            self.assertEqual(130, code)
+            failed = load_state(repo.root)
+            self.assertEqual("ERROR", failed["status"])
+            self.assertEqual("PLANNER_TRANSPORT_ERROR", failed["infrastructure_error"]["error_code"])
+            self.assertEqual("planning", failed["infrastructure_error"]["operation"])
+            self.assertEqual(goal, failed["pending_goal"])
+            self.assertEqual("planning_failed", failed["history"][-1]["action"])
+            proposal = Planner().propose_plan(repo.root, "clean-project", goal)
+            with patch(
+                "cw.cli.main.CodexAdapter.run_planner",
+                return_value=CodexResult({"phases": proposal["phases"]}, ""),
+            ):
+                retry_code, output = repo.invoke("retry")
+            self.assertEqual(0, retry_code, output)
+            self.assertEqual("PLAN_PROPOSED", load_state(repo.root)["status"])
+        finally:
+            repo.close()
+
+    def test_retry_recovers_stranded_empty_plan_and_proposes_it(self) -> None:
+        repo = CleanRepository()
+        try:
+            repo.invoke("init")
+            goal = "Build inventory API"
+            state = load_state(repo.root)
+            state["pending_goal"] = goal
+            save_state(repo.root, state)
+            transition(repo.root, state, WorkflowState.PLANNING)
+            proposed = Planner().propose_plan(repo.root, "clean-project", goal)
+            with patch(
+                "cw.cli.main.CodexAdapter.run_planner",
+                return_value=CodexResult({"phases": proposed["phases"]}, ""),
+            ):
+                code, output = repo.invoke("retry")
+            self.assertEqual(0, code, output)
+            recovered = load_state(repo.root)
+            self.assertEqual("PLAN_PROPOSED", recovered["status"])
+            actions = [event["action"] for event in recovered["history"]]
+            self.assertEqual(1, actions.count("planning_failure_recovered"))
+            self.assertEqual(1, actions.count("retry_started"))
+            self.assertEqual("PROPOSED", load_workflow(repo.root).status)
+            retry_again, _ = repo.invoke("retry")
+            self.assertEqual(1, retry_again)
+            self.assertEqual("PLAN_PROPOSED", load_state(repo.root)["status"])
+        finally:
+            repo.close()
+
+    def test_retry_does_not_recover_inconsistent_stranded_plan_state(self) -> None:
+        repo = CleanRepository()
+        try:
+            repo.invoke("init")
+            state = load_state(repo.root)
+            state["pending_goal"] = "Build inventory API"
+            state["workflow_sha256"] = "sha256:" + "a" * 64
+            save_state(repo.root, state)
+            transition(repo.root, state, WorkflowState.PLANNING)
+            code, output = repo.invoke("retry")
+            self.assertEqual(1, code)
+            self.assertIn("not safe to retry", output)
+            self.assertEqual("PLANNING", load_state(repo.root)["status"])
+            self.assertEqual("NOT_CREATED", load_workflow(repo.root).status)
+        finally:
+            repo.close()
+
+    def test_malformed_planner_output_returns_to_initialized_and_can_be_planned_again(self) -> None:
+        repo = CleanRepository()
+        try:
+            repo.invoke("init")
+            goal = "Build inventory API"
+            malformed = CodexResult({"unexpected": []}, "")
+            with patch("cw.cli.main.CodexAdapter.run_planner", return_value=malformed):
+                code, _ = repo.invoke("plan", "--goal", goal)
+            self.assertEqual(1, code)
+            self.assertEqual("INITIALIZED", load_state(repo.root)["status"])
+            self.assertEqual("NOT_CREATED", load_workflow(repo.root).status)
+            proposal = Planner().propose_plan(repo.root, "clean-project", goal)
+            with patch(
+                "cw.cli.main.CodexAdapter.run_planner",
+                return_value=CodexResult({"phases": proposal["phases"]}, ""),
+            ):
+                retry_code, _ = repo.invoke("plan", "--goal", goal)
+            self.assertEqual(0, retry_code)
+            self.assertEqual("PLAN_PROPOSED", load_state(repo.root)["status"])
+        finally:
+            repo.close()
+
+    def test_retry_succeeds_after_process_transport_and_timeout_failures(self) -> None:
+        failures = (
+            ErrorCode.PLANNER_PROCESS_ERROR,
+            ErrorCode.PLANNER_TRANSPORT_ERROR,
+            ErrorCode.PLAN_TIMEOUT,
+        )
+        for error_code in failures:
+            with self.subTest(error_code=error_code.value):
+                repo = CleanRepository()
+                try:
+                    repo.invoke("init")
+                    goal = "Build inventory API"
+                    failure = CwError(
+                        "Planner failed", error_code, "Run: cw retry",
+                        details="provider=codex mode=stdin retry_safe=true",
+                    )
+                    with patch("cw.cli.main.CodexAdapter.run_planner", side_effect=failure):
+                        first_code, _ = repo.invoke("plan", "--goal", goal)
+                    self.assertEqual(1, first_code)
+                    self.assertEqual("ERROR", load_state(repo.root)["status"])
+                    proposal = Planner().propose_plan(repo.root, "clean-project", goal)
+                    with patch(
+                        "cw.cli.main.CodexAdapter.run_planner",
+                        return_value=CodexResult({"phases": proposal["phases"]}, ""),
+                    ):
+                        retry_code, _ = repo.invoke("retry")
+                    self.assertEqual(0, retry_code)
+                    self.assertEqual("PLAN_PROPOSED", load_state(repo.root)["status"])
+                finally:
+                    repo.close()
     def test_planner_is_external_read_only_child_and_not_a_hook(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

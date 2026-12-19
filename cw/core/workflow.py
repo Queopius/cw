@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .commands import command_arguments
+from .commands import command_arguments, validate_command_paths
 from .errors import CwError, ErrorCode
 from .layout import safe_file
 from .models import CompletionContract, PlanStatus, Workflow
@@ -149,7 +149,7 @@ def validate_workflow(root: Path, workflow: Workflow) -> None:
         if any(not value.strip() for value in phase.blocking_criteria) or len(phase.blocking_criteria) != len(set(phase.blocking_criteria)):
             raise CwError(f"Phase {phase.id} has invalid blocking criteria", ErrorCode.SCHEMA_VALIDATION_ERROR)
         for command in phase.required_commands:
-            command_arguments(command.command)
+            validate_command_paths(root, command_arguments(command.command))
             if command.timeout_seconds is not None and command.timeout_seconds <= 0:
                 raise CwError(
                     f"Required command timeout must be positive in phase {phase.id}",
