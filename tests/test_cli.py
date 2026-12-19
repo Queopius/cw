@@ -3,8 +3,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -24,7 +22,6 @@ from cw.execution.runs import RunRecorder, new_run_id
 from cw.planning.planner import Planner
 from cw.ui.console import Console
 from tests.helpers import TempRepo, result
-
 
 HAS_REMOTE_CRYPTO = __import__("importlib").util.find_spec("cryptography") is not None
 
@@ -54,6 +51,67 @@ class CliTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertIn("IN PROGRESS", output)
         self.assertIn("01  Phase 1", output)
+
+    def test_status_readiness_distinguishes_marker_from_validation(self):
+        from cw.checks.verification import VerificationExecutor
+
+        artifact = self.repo.artifact()
+        artifact_before = artifact.read_bytes()
+        self.repo.ready()
+        code, output = self.invoke("status", "--json")
+        self.assertEqual(0, code)
+        status = json.loads(output)
+        self.assertTrue(status["ready"])
+        self.assertEqual({
+            "marker_present": True,
+            "validity": "UNKNOWN",
+            "checked": False,
+            "reason_code": "DETERMINISTIC_VALIDATION_PENDING",
+        }, status["readiness"])
+        code, output = self.invoke("status", "--output=json")
+        self.assertEqual(0, code)
+        envelope = json.loads(output)
+        self.assertEqual("UNKNOWN", envelope["data"]["readiness"]["validity"])
+
+        phase = self.repo.workflow.phases[0]
+        validation = VerificationExecutor().execute(self.repo.root, self.repo.workflow, phase)
+        self.assertTrue(validation.passed, (validation.errors, validation.checks))
+        marker = self.repo.root / ".cw/runtime/READY_FOR_REVIEW.json"
+        manifest = json.loads(marker.read_text(encoding="utf-8"))
+        manifest["verification_receipt"] = validation.receipt
+        atomic_json(marker, manifest)
+        with patch("cw.checks.verification.VerificationExecutor.execute", side_effect=AssertionError):
+            code, output = self.invoke("status", "--json")
+            self.assertEqual(0, code)
+            self.assertEqual("VALID", json.loads(output)["readiness"]["validity"])
+
+            with patch(
+                "cw.checks.verification.artifact_hashes",
+                side_effect=OSError("artifact storage unavailable"),
+            ):
+                code, output = self.invoke("status", "--json")
+                self.assertEqual(0, code)
+                readiness = json.loads(output)["readiness"]
+                self.assertEqual("UNKNOWN", readiness["validity"])
+                self.assertEqual("READINESS_EVIDENCE_UNAVAILABLE", readiness["reason_code"])
+
+            artifact.write_text("changed after validation\n", encoding="utf-8")
+            code, output = self.invoke("status", "--json")
+            self.assertEqual(0, code)
+            self.assertEqual("STALE", json.loads(output)["readiness"]["validity"])
+
+            artifact.unlink()
+            code, output = self.invoke("status", "--json")
+            self.assertEqual(0, code)
+            readiness = json.loads(output)["readiness"]
+            self.assertEqual("STALE", readiness["validity"])
+            self.assertEqual("ARTIFACT_MISSING", readiness["reason_code"])
+
+            artifact.write_bytes(artifact_before)
+            marker.write_text("{\"unexpected\":true}\n", encoding="utf-8")
+            code, output = self.invoke("status", "--json")
+            self.assertIn(code, {0, 1})
+            self.assertEqual("INCOMPATIBLE", json.loads(output)["readiness"]["validity"])
 
     def test_default_command_is_start(self):
         def implement(*_args, **_kwargs):
@@ -242,6 +300,279 @@ class CliTests(unittest.TestCase):
         self.assertEqual("IN_PROGRESS", self.repo.state()["status"])
         self.assertEqual("02-phase-2", self.repo.state()["current_phase"])
 
+    def test_retry_verification_failure_replaces_stale_durable_diagnosis(self):
+        from cw.core.audit import audit_history
+
+        repo = self.repo
+        repo.artifact()
+        repo.ready()
+        state = repo.state()
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "IMPLEMENTER_PROCESS_ERROR: old implementer failure"
+        state["infrastructure_error"] = {
+            "error_code": ErrorCode.IMPLEMENTER_PROCESS_ERROR.value,
+            "retryable": True,
+            "operation": "implementation",
+            "phase": repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-19T00:00:00Z",
+        }
+        save_state(repo.root, state)
+        session_id = json.loads(
+            (repo.root / ".cw/runtime/implementer-session.json").read_text(encoding="utf-8")
+        )["session_id"]
+        failure = CwError(
+            "verification could not execute",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+            "Run: cw retry",
+        )
+
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
+            "cw.cli.commands.execution.inspect_completed_work", side_effect=failure,
+        ):
+            code, output = self.invoke("retry", "--output=json")
+
+        self.assertEqual(1, code)
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", json.loads(output)["error"]["code"])
+        persisted = repo.state()
+        started = next(
+            event for event in reversed(persisted["history"])
+            if event["action"] == "retry_started"
+        )
+        failed = next(
+            event for event in reversed(persisted["history"])
+            if event["action"] == "retry_failed"
+        )
+        metadata = persisted["infrastructure_error"]
+        self.assertEqual(started["retry_id"], failed["retry_id"])
+        self.assertEqual(started["retry_id"], metadata["retry_id"])
+        self.assertEqual(session_id, failed["session_id"])
+        self.assertEqual(session_id, metadata["session_id"])
+        self.assertEqual("verification", failed["operation"])
+        self.assertEqual("verification", metadata["operation"])
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", metadata["error_code"])
+        self.assertEqual("failed", metadata["retry_outcome"])
+        self.assertIn("VERIFICATION_INFRASTRUCTURE_ERROR", persisted["last_error"])
+        audit_history(repo.root, repo.workflow, persisted)
+        error_log = (repo.root / ".cw/logs/errors.jsonl").read_text(encoding="utf-8")
+        self.assertIn(f"retry_id={metadata['retry_id']}", error_log)
+
+        code, explain_output = self.invoke("explain", "--json")
+        self.assertEqual(0, code)
+        explained = json.loads(explain_output)
+        self.assertEqual("verification", explained["failed_operation"])
+        self.assertEqual(metadata["retry_id"], explained["retry_id"])
+        self.assertEqual("failed", explained["retry_outcome"])
+
+    def test_interrupted_retry_keeps_atomic_started_identity_for_recovery(self):
+        self.repo.artifact()
+        self.repo.ready()
+        state = self.repo.state()
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "IMPLEMENTER_PROCESS_ERROR: old implementer failure"
+        state["infrastructure_error"] = {
+            "error_code": ErrorCode.IMPLEMENTER_PROCESS_ERROR.value,
+            "retryable": True,
+            "operation": "implementation",
+            "phase": self.repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-19T00:00:00Z",
+        }
+        save_state(self.repo.root, state)
+
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
+            "cw.cli.commands.execution.inspect_completed_work", side_effect=KeyboardInterrupt,
+        ):
+            code, output = self.invoke("retry")
+
+        self.assertNotEqual(0, code, output)
+        persisted = self.repo.state()
+        started = next(
+            event for event in reversed(persisted["history"])
+            if event["action"] == "retry_started"
+        )
+        self.assertEqual("started", persisted["infrastructure_error"]["retry_outcome"])
+        self.assertEqual(started["retry_id"], persisted["infrastructure_error"]["retry_id"])
+        self.assertEqual("retry_started", started["action"])
+        code, output = self.invoke("explain", "--json")
+        self.assertIn(code, {0, 1})
+        explained = json.loads(output)
+        self.assertEqual(started["retry_id"], explained["retry_id"])
+        self.assertEqual("started", explained["retry_outcome"])
+        self.assertEqual("review", explained["retry_operation"])
+
+    def test_retry_failed_validation_persists_non_retryable_diagnosis(self):
+        from cw.core.audit import audit_history
+        from cw.core.models import ValidationResult
+
+        self.repo.artifact()
+        self.repo.ready()
+        state = self.repo.state()
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "IMPLEMENTER_PROCESS_ERROR: old implementer failure"
+        state["infrastructure_error"] = {
+            "error_code": ErrorCode.IMPLEMENTER_PROCESS_ERROR.value,
+            "retryable": True,
+            "operation": "implementation",
+            "phase": self.repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-19T00:00:00Z",
+        }
+        save_state(self.repo.root, state)
+
+        failed_validation = ValidationResult(
+            passed=False,
+            errors=["Required command failed: unit-tests"],
+            error_code=ErrorCode.VERIFICATION_COMMAND_FAILED.value,
+        )
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
+            "cw.cli.commands.execution.inspect_completed_work", return_value=failed_validation,
+        ):
+            code, output = self.invoke("retry", "--output=json")
+
+        self.assertEqual(1, code)
+        self.assertEqual("VERIFICATION_COMMAND_FAILED", json.loads(output)["error"]["code"])
+        persisted = self.repo.state()
+        failed = next(
+            event for event in reversed(persisted["history"])
+            if event["action"] == "retry_failed"
+        )
+        self.assertEqual(failed["retry_id"], persisted["infrastructure_error"]["retry_id"])
+        self.assertEqual("VERIFICATION_COMMAND_FAILED", persisted["infrastructure_error"]["error_code"])
+        self.assertFalse(persisted["infrastructure_error"]["retryable"])
+        self.assertIn("Required command failed: unit-tests", persisted["last_error"])
+        audit_history(self.repo.root, self.repo.workflow, persisted)
+
+    def test_retry_archive_failure_persists_durable_diagnosis(self):
+        from cw.core.models import ValidationResult
+        from cw.core.session import readiness_path, session_path
+
+        self.repo.artifact()
+        self.repo.ready()
+        marker = readiness_path(self.repo.root)
+        session = session_path(self.repo.root)
+        marker_before = marker.read_bytes()
+        session_before = session.read_bytes()
+        state = self.repo.state()
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "IMPLEMENTER_PROCESS_ERROR: old implementer failure"
+        state["infrastructure_error"] = {
+            "error_code": ErrorCode.IMPLEMENTER_PROCESS_ERROR.value,
+            "retryable": True,
+            "operation": "implementation",
+            "phase": self.repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-19T00:00:00Z",
+        }
+        save_state(self.repo.root, state)
+
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
+            "cw.cli.commands.execution.inspect_completed_work",
+            return_value=ValidationResult(passed=True),
+        ), patch(
+            "cw.cli.commands.execution.archive_readiness_inputs_for_recovery",
+            side_effect=OSError("archive device unavailable"),
+        ):
+            code, output = self.invoke("retry", "--output=json")
+
+        self.assertEqual(1, code)
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", json.loads(output)["error"]["code"])
+        persisted = self.repo.state()
+        self.assertEqual("failed", persisted["infrastructure_error"]["retry_outcome"])
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", persisted["infrastructure_error"]["error_code"])
+        self.assertEqual(marker_before, marker.read_bytes())
+        self.assertEqual(session_before, session.read_bytes())
+
+    def test_retry_live_session_lock_does_not_consume_later_retry(self):
+        from cw.core.audit import audit_history
+        from cw.core.models import ValidationResult
+
+        self.repo.artifact()
+        self.repo.ready()
+        state = self.repo.state()
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "IMPLEMENTER_PROCESS_ERROR: old implementer failure"
+        state["infrastructure_error"] = {
+            "error_code": ErrorCode.IMPLEMENTER_PROCESS_ERROR.value,
+            "retryable": True,
+            "operation": "implementation",
+            "phase": self.repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-19T00:00:00Z",
+        }
+        save_state(self.repo.root, state)
+
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
+            "cw.cli.commands.execution.inspect_completed_work",
+            return_value=ValidationResult(passed=True),
+        ), patch("cw.core.platform.process_is_alive", return_value=True):
+            first_code, first_output = self.invoke("retry", "--output=json")
+
+        self.assertEqual(1, first_code)
+        self.assertEqual("LOCKED", json.loads(first_output)["error"]["code"])
+        first_state = self.repo.state()
+        first_id = first_state["infrastructure_error"]["retry_id"]
+        self.assertTrue(first_state["infrastructure_error"]["retryable"])
+        self.assertEqual("failed", first_state["infrastructure_error"]["retry_outcome"])
+
+        later_failure = CwError(
+            "verification could not execute",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+            "Run: cw retry",
+        )
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
+            "cw.cli.commands.execution.inspect_completed_work", side_effect=later_failure,
+        ), patch("cw.core.platform.process_is_alive", return_value=False):
+            second_code, second_output = self.invoke("retry", "--output=json")
+
+        self.assertEqual(1, second_code)
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", json.loads(second_output)["error"]["code"])
+        second_state = self.repo.state()
+        self.assertNotEqual(first_id, second_state["infrastructure_error"]["retry_id"])
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", second_state["infrastructure_error"]["error_code"])
+        audit_history(self.repo.root, self.repo.workflow, second_state)
+
+    def test_retry_readiness_regeneration_failure_restores_inputs_and_records_error(self):
+        from cw.core.audit import audit_history
+        from cw.core.models import ValidationResult
+        from cw.core.session import readiness_path, session_path
+
+        self.repo.artifact()
+        self.repo.ready()
+        marker = readiness_path(self.repo.root)
+        session = session_path(self.repo.root)
+        marker_before = marker.read_bytes()
+        session_before = session.read_bytes()
+        state = self.repo.state()
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "IMPLEMENTER_PROCESS_ERROR: old implementer failure"
+        state["infrastructure_error"] = {
+            "error_code": ErrorCode.IMPLEMENTER_PROCESS_ERROR.value,
+            "retryable": True,
+            "operation": "implementation",
+            "phase": self.repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-19T00:00:00Z",
+        }
+        save_state(self.repo.root, state)
+        recovery_error = CwError(
+            "readiness receipt could not be persisted",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+            "Run: cw retry",
+        )
+
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
+            "cw.cli.commands.execution.inspect_completed_work",
+            return_value=ValidationResult(passed=True),
+        ), patch(
+            "cw.cli.commands.execution.regenerate_readiness", side_effect=recovery_error,
+        ), patch("cw.core.platform.process_is_alive", return_value=False):
+            code, output = self.invoke("retry", "--output=json")
+
+        self.assertEqual(1, code)
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", json.loads(output)["error"]["code"])
+        persisted = self.repo.state()
+        self.assertEqual("ERROR", persisted["status"])
+        self.assertEqual("failed", persisted["infrastructure_error"]["retry_outcome"])
+        self.assertEqual("VERIFICATION_INFRASTRUCTURE_ERROR", persisted["infrastructure_error"]["error_code"])
+        self.assertEqual(marker_before, marker.read_bytes())
+        self.assertEqual(session_before, session.read_bytes())
+        audit_history(self.repo.root, self.repo.workflow, persisted)
+
     def test_hook_review_rejects_wrong_session_environment(self):
         from cw.core.session import create_session
         session = create_session(self.repo.root, self.repo.workflow, self.repo.workflow.phases[0])
@@ -379,7 +710,6 @@ class CliTests(unittest.TestCase):
         approver.assert_called_once()
 
     def test_plan_dry_run_without_preview_action_is_rejected_without_state_change(self):
-        import yaml
 
         def snapshot():
             selected = [
@@ -403,6 +733,7 @@ class CliTests(unittest.TestCase):
 
     def test_human_approval_rejects_dry_run_without_mutation(self):
         import yaml
+
         from cw.agents.reviewer import run_review
         from cw.core.workflow import load_workflow, workflow_hash, write_workflow
         from tests.helpers import FakeAdapter
@@ -489,7 +820,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Implementer session", output)
 
     def test_doctor_json(self):
-        code, output = self.invoke("doctor", "--json")
+        _code, output = self.invoke("doctor", "--json")
         self.assertIn("checks", json.loads(output))
 
     def test_doctor_codex_verbose_shows_sanitized_argv_without_mcp_override(self):
@@ -528,7 +859,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Current", output)
 
     def test_version_json(self):
-        code, output = self.invoke("version", "--json")
+        _code, output = self.invoke("version", "--json")
         payload = json.loads(output)
         self.assertEqual(__version__, payload["version"])
         self.assertEqual("CW by Queopius", payload["brand"])
@@ -626,6 +957,7 @@ class CliTests(unittest.TestCase):
 
     def test_retry_output_distinguishes_semantic_result_from_recovered_infra_error(self):
         import yaml
+
         from cw.core.workflow import load_workflow, workflow_hash, write_workflow
 
         workflow_path = self.repo.root / ".codex/workflow/phases.yaml"

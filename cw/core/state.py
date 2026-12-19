@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from cw import __version__
+
 from .errors import CwError, ErrorCode
-from .layout import safe_file
 from .gates import validate_gate
+from .layout import safe_file
 from .models import Phase, Workflow, WorkflowState
 from .schema import SCHEMA_VERSION, schema_version
 from .utils import atomic_json, load_json, utc_now
 from .workflow import workflow_hash
-
 
 TRANSITIONS: dict[WorkflowState, set[WorkflowState]] = {
     WorkflowState.UNINITIALIZED: {WorkflowState.INITIALIZED, WorkflowState.PLANNING},
@@ -145,9 +146,42 @@ def validate_state(
     infrastructure = state.get("infrastructure_error")
     if infrastructure is not None:
         required = {"error_code", "retryable", "operation", "phase", "occurred_at"}
-        allowed = required | {"legacy", "retry_started_at"}
+        retry_identity_fields = {
+            "retry_id", "retry_attempt", "retry_outcome", "retry_started_operation",
+            "semantic_attempt", "revision_attempt", "session_id",
+        }
+        allowed = required | {"legacy", "retry_started_at"} | retry_identity_fields
         valid_codes = {code.value for code in ErrorCode}
         valid_phases = {phase.id for phase in workflow.phases} | {None}
+        retry_identity_present = bool(retry_identity_fields & set(infrastructure)) if isinstance(infrastructure, dict) else False
+        retry_identity_valid = (
+            not retry_identity_present
+            or (
+                isinstance(infrastructure.get("retry_id"), str)
+                and re.fullmatch(r"rt-[0-9a-f]{32}", infrastructure["retry_id"]) is not None
+                and isinstance(infrastructure.get("retry_attempt"), int)
+                and not isinstance(infrastructure.get("retry_attempt"), bool)
+                and infrastructure["retry_attempt"] > 0
+                and infrastructure.get("retry_outcome") in {"started", "failed"}
+                and infrastructure.get("retry_started_operation") in {
+                    "review", "verification", "implementation", "planning", "codex",
+                    "completion_review", "extension_planning",
+                }
+                and isinstance(infrastructure.get("semantic_attempt"), int)
+                and not isinstance(infrastructure.get("semantic_attempt"), bool)
+                and infrastructure["semantic_attempt"] >= 0
+                and isinstance(infrastructure.get("revision_attempt"), int)
+                and not isinstance(infrastructure.get("revision_attempt"), bool)
+                and infrastructure["revision_attempt"] >= 0
+                and (
+                    "session_id" not in infrastructure
+                    or (
+                        isinstance(infrastructure.get("session_id"), str)
+                        and re.fullmatch(r"[0-9a-f]{32}", infrastructure["session_id"]) is not None
+                    )
+                )
+            )
+        )
         if (
             not isinstance(infrastructure, dict)
             or not required.issubset(infrastructure)
@@ -155,7 +189,7 @@ def validate_state(
             or infrastructure.get("error_code") not in valid_codes
             or not isinstance(infrastructure.get("retryable"), bool)
             or infrastructure.get("operation") not in {
-                "review", "implementation", "planning", "codex",
+                "review", "verification", "implementation", "planning", "codex",
                 "completion_review", "extension_planning",
             }
             or infrastructure.get("phase") not in valid_phases
@@ -169,6 +203,7 @@ def validate_state(
                     or not infrastructure["retry_started_at"]
                 )
             )
+            or not retry_identity_valid
         ):
             raise CwError("Infrastructure error metadata is invalid", ErrorCode.INVALID_STATE, "Run: cw repair")
 

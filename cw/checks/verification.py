@@ -48,6 +48,7 @@ _LARAVEL_CACHE_ENV = (
 )
 _PRIVATE_ENV = (*_LEGACY_PRIVATE_ENV, *_LARAVEL_CACHE_ENV)
 _EPHEMERAL_CACHE_PREFIXES = (".phpunit.cache", ".phpstan.cache")
+_EMPTY_EPHEMERAL_CACHE_DIRECTORIES = ("node_modules/.vite-temp",)
 _EPHEMERAL_CACHE_FILES = {
     ".phpunit.result.cache",
     "vendor/orchestra/testbench-core/laravel/bootstrap/cache/config.php",
@@ -251,7 +252,7 @@ def _is_safe_ephemeral_cache_path(root: Path, path: Path, reference: str) -> boo
     recognized = reference in _EPHEMERAL_CACHE_FILES or any(
         reference == prefix or reference.startswith(prefix + "/")
         for prefix in _EPHEMERAL_CACHE_PREFIXES
-    )
+    ) or reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES
     if not recognized:
         return False
     try:
@@ -264,6 +265,13 @@ def _is_safe_ephemeral_cache_path(root: Path, path: Path, reference: str) -> boo
             return False
         candidate = candidate.parent
     metadata = path.lstat()
+    if reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES:
+        if not stat.S_ISDIR(metadata.st_mode):
+            return False
+        try:
+            return next(path.iterdir(), None) is None
+        except OSError:
+            return False
     if stat.S_ISREG(metadata.st_mode):
         return metadata.st_nlink == 1
     return stat.S_ISDIR(metadata.st_mode)
@@ -296,6 +304,36 @@ def _validate_ephemeral_cache_namespaces(root: Path) -> None:
                 "Run: cw retry",
                 details=f"Cache path: {reference}",
             )
+    for reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES:
+        namespace = root / reference
+        if not namespace.exists() and not namespace.is_symlink():
+            continue
+        if not _is_safe_ephemeral_cache_path(root, namespace, reference):
+            raise CwError(
+                "Verification cache directory is unsafe or contains unexpected files",
+                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                "Inspect the cache path, remove only confirmed transient output, then run: cw retry",
+                details=f"Cache path: {reference}",
+            )
+
+
+def _empty_ephemeral_cache_state(root: Path) -> dict[str, int | None]:
+    """Capture the safe, empty-directory state of explicitly bounded caches."""
+    state: dict[str, int | None] = {}
+    for reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES:
+        path = root / reference
+        if not path.exists() and not path.is_symlink():
+            state[reference] = None
+            continue
+        if not _is_safe_ephemeral_cache_path(root, path, reference):
+            raise CwError(
+                "Verification cache directory is unsafe or contains unexpected files",
+                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                "Inspect the cache path, remove only confirmed transient output, then run: cw retry",
+                details=f"Cache path: {reference}",
+            )
+        state[reference] = stat.S_IMODE(path.lstat().st_mode)
+    return state
 
 
 def _project_snapshot(
@@ -767,6 +805,7 @@ class VerificationExecutor:
         result = ValidationResult(passed=False)
         runtime: Path | None = None
         commands: list[dict[str, Any]] = []
+        ephemeral_cache_changes: list[str] = []
         stage = "preflight"
         try:
             stage = "command_preflight"
@@ -789,6 +828,7 @@ class VerificationExecutor:
             stage = "preflight"
             state_sha = sha256_file(root / ".cw/state.json")
             _validate_ephemeral_cache_namespaces(root)
+            cache_before = _empty_ephemeral_cache_state(root)
             project_before = _project_snapshot(root, phase.artifacts)
             artifacts_before = artifact_hashes(root, phase.artifacts)
             git_before = _git_metadata_snapshot(root)
@@ -909,6 +949,29 @@ class VerificationExecutor:
             stage = "integrity"
             validate_dependencies(root, workflow, phase)
             _validate_ephemeral_cache_namespaces(root)
+            cache_after = _empty_ephemeral_cache_state(root)
+            for reference, before_mode in cache_before.items():
+                after_mode = cache_after.get(reference)
+                if before_mode == after_mode:
+                    continue
+                if before_mode is None and after_mode is not None:
+                    change = "created_empty_directory"
+                elif before_mode is not None and after_mode is None:
+                    change = "removed_empty_directory"
+                else:
+                    raise CwError(
+                        "Verification cache directory metadata changed unexpectedly",
+                        ErrorCode.VERIFICATION_COMMAND_FAILED,
+                        "Restore the cache directory permissions and rerun verification.",
+                        details=f"Cache path: {reference}",
+                    )
+                ephemeral_cache_changes.append(f"ephemeral_cache_change:{reference}:{change}")
+            result.checks.append({
+                "name": "Bounded ephemeral cache policy",
+                "status": "passed",
+                "policy": "bounded_ephemeral_cache_policy:v1",
+                "changes": list(ephemeral_cache_changes),
+            })
             artifacts_after = artifact_hashes(root, phase.artifacts)
             project_after = _project_snapshot(root, phase.artifacts)
             project_changes = _snapshot_changes(project_before, project_after)
@@ -965,6 +1028,8 @@ class VerificationExecutor:
                         "rename",
                         "delete",
                         "containment",
+                        "bounded_ephemeral_cache_policy:v1",
+                        *ephemeral_cache_changes,
                     ],
                 },
                 "runtime": {

@@ -16,8 +16,14 @@ Laravel/Testbench cache variables (`APP_CONFIG_CACHE`, `APP_EVENTS_CACHE`,
 `APP_PACKAGES_CACHE`, `APP_ROUTES_CACHE`, and `APP_SERVICES_CACHE`) point to
 private runtime files. CW tolerates only safe outputs in the explicit PHPUnit,
 PHPStan, and Testbench cache paths needed for compatibility; it does not ignore
-all ignored files or all of `vendor/`. Symlinks, hardlinks, special files, and
-writes outside that bounded policy still fail with sanitized changed paths.
+all ignored files or all of `vendor/`. The Vite config-loader compatibility
+rule is narrower: only the empty `node_modules/.vite-temp` directory may be
+created or removed. It must remain inside the canonical workspace and cannot
+be a symlink; any file inside it, unsafe type, or unexpected metadata change
+fails closed. The receipt records the bounded cache-policy version and any
+observed empty-directory creation or removal. `.gitignore` is not an authority
+for these rules. Symlinks, hardlinks, special files, and writes outside the
+bounded policy still fail with sanitized changed paths.
 
 Successful execution creates an append-only `cw.verification-receipt.v1`
 receipt. It binds workflow, workflow digest, prior state digest, plan revision,
@@ -54,7 +60,32 @@ verification or reviewer infrastructure failure consumes neither, creates no
 gate, starts no implementation, and preserves compatible readiness. `cw retry`
 revalidates under the operation lock. It reuses compatible receipt-bound
 readiness or regenerates verification evidence, then invokes only the reviewer.
-Retries are explicit and audited; CW does not loop silently.
+Each retry has an ID, phase attempt counters, starting operation, and available
+implementer session ID. A failed verification or readiness-recovery attempt
+appends a `retry_failed` history event and updates the durable error to that
+attempt's cause, including non-retryable validation failures. The history audit
+checks retry identity, counters, and retryability against the error class.
+An active implementer-session lock is recorded as retryable; the operator must
+wait for that session to stop before retrying.
+`cw explain` reports both the failed operation and the retry's starting
+operation/outcome. If a process stops after the atomic `retry_started` write but
+before a terminal result is recorded, the outcome remains `started`; this is
+explicitly incomplete, not a PASS or a completed retry. Retry records link the
+diagnostic log through the same retry ID. Historical errors remain in history.
+
+## Readiness status
+
+Legacy `status.ready` continues to mean only that the marker file is present.
+Consumers must use the additive `status.readiness` object for a semantic
+inspection. Its `validity` is `ABSENT`, `UNKNOWN`, `VALID`, `STALE`, or
+`INCOMPATIBLE`; `marker_present`, `checked`, and `reason_code` explain the
+result. `VALID` requires the current phase/session, artifact inventory, and
+receipt to match. `UNKNOWN` means no deterministic validation receipt is
+available. `STALE` means the session or evidence no longer matches current
+inputs. `INCOMPATIBLE` means the marker or receipt violates its contract.
+Status is read-only and never runs workflow commands, a reviewer, or AI. It may
+read and hash declared artifact files to confirm that receipt-bound evidence is
+still current; it does not run builds or tests.
 
 `cw explain` reports classification, operation, phase, retryability, readiness,
 preserved attempts, redacted reason, correlation ID through `cw.output.v1`, and

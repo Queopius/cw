@@ -54,7 +54,7 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "phase_count", "approved_count", "remaining_count", "active_count", "effective_state", "is_complete",
         "planned_scope_complete", "completion_mode", "completion_satisfied", "attempt", "revision_attempt",
         "validation_attempt", "active_plan_revision", "active_plan_revision_sha256", "superseded_plan_revisions",
-        "superseded_reviews", "active_review", "rebaseline", "ready", "gate", "gate_states", "invalid_gates",
+        "superseded_reviews", "active_review", "rebaseline", "ready", "readiness", "gate", "gate_states", "invalid_gates",
         "last_error", "infrastructure_error", "batch", "run", "consistent", "consistency_issues",
         "expected_phase", "approved_through", "phases",
     }),
@@ -66,7 +66,9 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "planned_scope_complete", "completion_mode", "completion_target", "completion_satisfied",
         "completion_review", "extension_proposal", "active_plan_revision", "superseded_plan_revisions",
         "superseded_reviews", "rebaseline", "rebaseline_explanation", "classification",
-        "failed_operation", "retryable", "readiness_available", "semantic_attempt",
+        "failed_operation", "retryable", "diagnostic_error_code", "diagnostic_operation",
+        "diagnostic_reason", "retry_id", "retry_attempt", "retry_outcome",
+        "retry_operation", "retry_session_id", "readiness_available", "semantic_attempt",
         "revision_attempt", "reason",
     }),
     "plan.show": frozenset({"workflow", "state", "revision", "proposal", "completion_contract", "phases"}),
@@ -122,14 +124,16 @@ _PAGINATED_KEYS = {
 _LLM_FIELDS = {
     "status": (
         "project", "branch", "plan", "state", "phase", "approved_count", "remaining_count",
-        "planned_scope_complete", "completion_satisfied", "ready", "gate", "consistent",
+        "planned_scope_complete", "completion_satisfied", "ready", "readiness", "gate", "consistent",
     ),
     "doctor": ("result", "checks"),
     "history": ("workflow", "phases", "completion_cycles"),
     "explain": (
         "consistent", "current_phase", "expected_phase", "approved_through", "issues", "recovery",
         "planned_scope_complete", "completion_satisfied", "active_plan_revision", "rebaseline",
-        "classification", "failed_operation", "retryable", "readiness_available",
+        "classification", "failed_operation", "retryable", "diagnostic_error_code",
+        "diagnostic_operation", "diagnostic_reason", "retry_id", "retry_attempt",
+        "retry_outcome", "retry_operation", "retry_session_id", "readiness_available",
         "semantic_attempt", "revision_attempt", "reason",
     ),
     "review.recover-infrastructure": (

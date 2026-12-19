@@ -272,6 +272,16 @@ cw status --json
 This read operation explains inconsistent evidence and directs the user to
 `cw repair` without silently mutating it.
 
+In legacy JSON, `ready` means only that the readiness marker exists. The
+additive `readiness` object reports `marker_present`, semantic `validity`
+(`ABSENT`, `UNKNOWN`, `VALID`, `STALE`, or `INCOMPATIBLE`), whether validity
+was checked, and a stable `reason_code`. Status reads local metadata and may
+hash declared artifacts to confirm receipt freshness, but never runs workflow
+commands, builds, reviewers, or AI. Consumers must not treat `ready=true` as
+proof of validated readiness. If artifact storage is temporarily unreadable,
+readiness remains `UNKNOWN` with `READINESS_EVIDENCE_UNAVAILABLE`; a missing
+declared artifact is `STALE`.
+
 See [Agent output protocol](llm-output.md) for versioned envelopes, fields,
 pagination, redaction, exit codes, and LLM examples.
 

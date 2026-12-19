@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from cw.checks.deterministic import load_readiness
 from cw.core.completion import (
     contract_payload,
     latest_completion_review,
@@ -13,13 +15,159 @@ from cw.core.completion import (
 from cw.core.errors import CwError, ErrorCode
 from cw.core.models import WorkflowState
 from cw.core.progress import derive_effective_workflow_state
+from cw.core.recovery import validate_readiness
 from cw.core.schema import SCHEMA_VERSION
-from cw.core.session import process_is_alive
+from cw.core.session import load_session, process_is_alive, readiness_path
 from cw.execution.processes import ProcessInspector
 from cw.execution.runs import load_active_run
 from cw.execution.session import load_batch
 
 ContextLoader = Callable[[Path], tuple[Any, dict[str, Any], Any]]
+
+
+_STALE_READINESS_ERRORS = {
+    "Verification receipt workflow identity changed": "WORKFLOW_CHANGED",
+    "Verification receipt belongs to another plan revision": "PLAN_REVISION_CHANGED",
+    "Verification receipt Completion Contract changed": "COMPLETION_CONTRACT_CHANGED",
+    "Verification receipt review scope changed": "REVIEW_SCOPE_CHANGED",
+    "Artifacts changed after deterministic verification": "ARTIFACTS_CHANGED",
+}
+
+
+def _missing_declared_artifact(root: Path, phase: Any) -> bool | None:
+    for artifact in phase.artifacts:
+        candidate = root
+        try:
+            for part in Path(artifact).parts:
+                candidate = candidate / part
+                metadata = candidate.lstat()
+                if stat.S_ISLNK(metadata.st_mode):
+                    return False
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return None
+    return False
+
+
+def readiness_status(root: Path, workflow: Any, phase_id: str | None) -> dict[str, Any]:
+    """Inspect readiness using local evidence only; never run workflow commands."""
+    marker = readiness_path(root)
+    present = marker.exists() or marker.is_symlink()
+    if not present:
+        return {
+            "marker_present": False,
+            "validity": "ABSENT",
+            "checked": True,
+            "reason_code": "READINESS_MARKER_MISSING",
+        }
+    try:
+        marker_mode = marker.lstat().st_mode
+    except OSError:
+        return {
+            "marker_present": True,
+            "validity": "INCOMPATIBLE",
+            "checked": True,
+            "reason_code": "READINESS_MARKER_UNAVAILABLE",
+        }
+    if not stat.S_ISREG(marker_mode):
+        return {
+            "marker_present": True,
+            "validity": "INCOMPATIBLE",
+            "checked": True,
+            "reason_code": "READINESS_MARKER_UNSAFE",
+        }
+    if phase_id is None:
+        return {
+            "marker_present": True,
+            "validity": "INCOMPATIBLE",
+            "checked": True,
+            "reason_code": "NO_ACTIVE_PHASE",
+        }
+    try:
+        phase = workflow.phase(phase_id)
+        manifest = load_readiness(root, phase)
+    except (CwError, KeyError) as exc:
+        if isinstance(exc, CwError) and exc.message.startswith("Artifact missing or outside repository:"):
+            missing = _missing_declared_artifact(root, phase)
+            if missing is True:
+                return {
+                    "marker_present": True,
+                    "validity": "STALE",
+                    "checked": True,
+                    "reason_code": "ARTIFACT_MISSING",
+                }
+            if missing is None:
+                return {
+                    "marker_present": True,
+                    "validity": "UNKNOWN",
+                    "checked": False,
+                    "reason_code": "READINESS_EVIDENCE_UNAVAILABLE",
+                }
+        return {
+            "marker_present": True,
+            "validity": "INCOMPATIBLE",
+            "checked": True,
+            "reason_code": exc.code.value if isinstance(exc, CwError) else "ACTIVE_PHASE_UNKNOWN",
+        }
+    artifacts = manifest.get("artifacts")
+    if (
+        not isinstance(artifacts, list)
+        or len(artifacts) != len(set(artifacts))
+        or set(artifacts) != set(phase.artifacts)
+    ):
+        return {
+            "marker_present": True,
+            "validity": "INCOMPATIBLE",
+            "checked": True,
+            "reason_code": "ARTIFACT_INVENTORY_MISMATCH",
+        }
+    try:
+        session = load_session(root, workflow, phase)
+    except CwError as exc:
+        return {
+            "marker_present": True,
+            "validity": "INCOMPATIBLE",
+            "checked": True,
+            "reason_code": exc.code.value,
+        }
+    if session is None or manifest.get("session_id") != session.get("session_id"):
+        return {
+            "marker_present": True,
+            "validity": "STALE",
+            "checked": True,
+            "reason_code": "IMPLEMENTER_SESSION_CHANGED",
+        }
+    if manifest.get("verification_receipt") is None:
+        return {
+            "marker_present": True,
+            "validity": "UNKNOWN",
+            "checked": False,
+            "reason_code": "DETERMINISTIC_VALIDATION_PENDING",
+        }
+    try:
+        validate_readiness(root, workflow, phase)
+    except CwError as exc:
+        stale_reason = _STALE_READINESS_ERRORS.get(exc.message)
+        return {
+            "marker_present": True,
+            "validity": "STALE" if stale_reason else "INCOMPATIBLE",
+            "checked": True,
+            "reason_code": stale_reason or exc.code.value,
+        }
+    except OSError:
+        return {
+            "marker_present": True,
+            "validity": "UNKNOWN",
+            "checked": False,
+            "reason_code": "READINESS_EVIDENCE_UNAVAILABLE",
+        }
+    return {
+        "marker_present": True,
+        "validity": "VALID",
+        "checked": True,
+        "reason_code": None,
+    }
 
 
 def git_branch(root: Path) -> str:
@@ -146,6 +294,7 @@ def project_status(root: Path, context: ContextLoader) -> dict[str, Any]:
         },
         "max_attempts": workflow.max_review_attempts,
         "ready": (root / ".cw/runtime/READY_FOR_REVIEW.json").is_file(),
+        "readiness": readiness_status(root, workflow, current),
         "gate": gates.get(current, False) if current else False,
         "gates": gates,
         "gate_states": gate_states,
@@ -188,6 +337,14 @@ def explain_status(data: dict[str, Any]) -> dict[str, Any]:
         "classification": retry_metadata.get("error_code") if retryable else None,
         "failed_operation": retry_metadata.get("operation") if retryable else None,
         "retryable": retryable,
+        "diagnostic_error_code": retry_metadata.get("error_code"),
+        "diagnostic_operation": retry_metadata.get("operation"),
+        "diagnostic_reason": data.get("last_error"),
+        "retry_id": retry_metadata.get("retry_id"),
+        "retry_attempt": retry_metadata.get("retry_attempt"),
+        "retry_outcome": retry_metadata.get("retry_outcome"),
+        "retry_operation": retry_metadata.get("retry_started_operation"),
+        "retry_session_id": retry_metadata.get("session_id"),
         "readiness_available": data.get("ready", False),
         "semantic_attempt": data.get("attempt", 0),
         "revision_attempt": data.get("revision_attempt", 0),

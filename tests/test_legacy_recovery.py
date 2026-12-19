@@ -13,8 +13,11 @@ from cw.cli.main import main
 from cw.core.errors import CwError, ErrorCode
 from cw.core.gates import create_gate, validate_gate
 from cw.core.initialize import repair
-from cw.core.recovery import classify_legacy_infrastructure_error
-from cw.core.session import create_session, readiness_path
+from cw.core.recovery import (
+    archive_readiness_inputs_for_recovery,
+    classify_legacy_infrastructure_error,
+)
+from cw.core.session import create_session, readiness_path, session_path
 from cw.core.state import load_state, save_state
 from cw.core.utils import atomic_json
 from cw.core.workflow import load_workflow, workflow_hash, write_workflow
@@ -321,12 +324,44 @@ class LegacyReviewerRecoveryTests(unittest.TestCase):
             code, output = self.invoke("retry", "--json")
 
         self.assertEqual(1, code)
-        self.assertEqual("INVALID_STATE", json.loads(output)["error"]["code"])
+        self.assertEqual("SCHEMA_VALIDATION_ERROR", json.loads(output)["error"]["code"])
         implementer.assert_not_called()
         reviewer.assert_not_called()
         state = load_state(self.repo.root)
         self.assertEqual("ERROR", state["status"])
         self.assertEqual("06-first-e2e", state["current_phase"])
+        self.assertEqual("SCHEMA_VALIDATION_ERROR", state["infrastructure_error"]["error_code"])
+        self.assertFalse(state["infrastructure_error"]["retryable"])
+        self.assertEqual("failed", state["infrastructure_error"]["retry_outcome"])
+
+    def test_partial_readiness_archive_deletion_restores_original_inputs(self):
+        self.repo.artifact()
+        self.repo.ready()
+        marker = readiness_path(self.repo.root)
+        session = session_path(self.repo.root)
+        marker_before = marker.read_bytes()
+        session_before = session.read_bytes()
+        original_unlink = Path.unlink
+        fail_once = True
+
+        def fail_second_unlink(path, *args, **kwargs):
+            nonlocal fail_once
+            if path == session and fail_once:
+                fail_once = False
+                raise OSError("simulated interrupted metadata cleanup")
+            return original_unlink(path, *args, **kwargs)
+
+        with (
+            patch("cw.core.platform.process_is_alive", return_value=False),
+            patch("pathlib.Path.unlink", new=fail_second_unlink),
+            self.assertRaises(OSError),
+        ):
+            archive_readiness_inputs_for_recovery(
+                self.repo.root, self.repo.workflow, self.repo.workflow.phases[0],
+            )
+
+        self.assertEqual(marker_before, marker.read_bytes())
+        self.assertEqual(session_before, session.read_bytes())
 
     def test_direct_retry_migrates_legacy_error_before_review(self):
         legacy_review, _, _ = self.prepare_legacy_error(readiness=True)

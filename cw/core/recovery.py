@@ -15,6 +15,7 @@ from .session import create_session, load_session, readiness_path, session_path
 from .utils import (
     atomic_json,
     atomic_write_bytes,
+    atomic_write_bytes_new,
     load_json,
     safe_project_path,
     sha256_bytes,
@@ -38,6 +39,13 @@ RETRYABLE_OPERATIONS: dict[ErrorCode, str] = {
     ErrorCode.PLAN_TIMEOUT: "planning",
     ErrorCode.CODEX_NOT_FOUND: "codex",
 }
+
+
+def retry_failure_is_retryable(error_code: ErrorCode, operation: str) -> bool:
+    """Classify a retry failure that may become safe after its blocker clears."""
+    return error_code in RETRYABLE_OPERATIONS or (
+        error_code is ErrorCode.LOCKED and operation == "verification"
+    )
 
 
 def infrastructure_error_metadata(
@@ -308,8 +316,39 @@ def archive_readiness_inputs_for_recovery(
             archive_path.unlink(missing_ok=True)
             raise
         archived[path.name] = {"reference": reference, "sha256": sha256_bytes(content)}
-    for path in inputs:
-        path.unlink()
+    try:
+        for path in inputs:
+            path.unlink()
+    except BaseException as exc:
+        # All original bytes were durably archived before deletion. If an
+        # interruption or filesystem error lands partway through this loop,
+        # restore only missing inputs and never overwrite a replacement.
+        try:
+            for path, content in inputs.items():
+                if path.exists() or path.is_symlink():
+                    metadata = path.lstat()
+                    if (
+                        not stat.S_ISREG(metadata.st_mode)
+                        or path.is_symlink()
+                        or path.read_bytes() != content
+                    ):
+                        raise CwError(
+                            "Readiness recovery input changed during archival",
+                            ErrorCode.INTEGRITY_ERROR,
+                        )
+                else:
+                    atomic_write_bytes_new(path, content)
+        except BaseException as restore_error:
+            raise CwError(
+                "Readiness recovery could not restore its archived inputs",
+                ErrorCode.INTEGRITY_ERROR,
+                "Stop and inspect the preserved readiness-history archive.",
+                details=(
+                    f"archive_error={redact(str(exc)) or 'unknown'}; "
+                    f"restore_error={redact(str(restore_error)) or 'unknown'}"
+                ),
+            ) from restore_error
+        raise
     return {
         "recovery_id": identity,
         "workflow": workflow.id,

@@ -10,6 +10,7 @@ from .gates import validate_gate
 from .layout import validate_tree
 from .legacy_evidence import is_legacy_review, validate_legacy_review
 from .models import Workflow
+from .recovery import retry_failure_is_retryable
 from .reviews import validate_reviewer_result
 from .schema import schema_version
 from .utils import load_json, safe_project_path, sha256_file
@@ -18,7 +19,7 @@ SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 EVENT_ACTIONS = {
     "approved", "human_approved", "human_review_required", "revision_required",
     "protected_path_violation", "reopened", "infrastructure_error",
-    "infrastructure_error_migrated", "retry_started", "readiness_resume_started",
+    "infrastructure_error_migrated", "retry_started", "retry_failed", "readiness_resume_started",
     "completion_contract_adopted", "completion_reviewed", "extension_proposed",
     "extension_approved", "extension_rejected",
     "plan_rebaseline_proposed", "plan_rebaseline_authorized",
@@ -136,11 +137,14 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
     phase_ids = {phase.id for phase in workflow.phases}
     if not isinstance(history, list):
         raise CwError("Workflow history must be a list", ErrorCode.INVALID_STATE)
+    retry_starts: dict[str, dict[str, Any]] = {}
     for index, event in enumerate(history):
         action = event.get("action") if isinstance(event, dict) else None
         phase = event.get("phase") if isinstance(event, dict) else None
         phase_valid = phase in phase_ids or (
-            action == "retry_started" and event.get("operation") == "planning" and phase is None
+            action in {"retry_started", "retry_failed"}
+            and event.get("operation") == "planning"
+            and phase is None
         ) or (
             action in {
                 "completion_contract_adopted", "completion_reviewed", "extension_proposed",
@@ -277,6 +281,88 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             )
         if action in {"retry_started", "readiness_resume_started"} and not isinstance(event.get("operation"), str):
             raise CwError(f"Workflow retry event is invalid: {index}", ErrorCode.INVALID_STATE)
+        if action == "retry_started" and "retry_id" in event:
+            retry_id = event.get("retry_id")
+            retry_attempt = event.get("retry_attempt")
+            semantic_attempt = event.get("semantic_attempt")
+            revision_attempt = event.get("revision_attempt")
+            operation = event.get("operation")
+            session_id = event.get("session_id")
+            if (
+                not isinstance(retry_id, str)
+                or re.fullmatch(r"rt-[0-9a-f]{32}", retry_id) is None
+                or retry_id in retry_starts
+                or isinstance(retry_attempt, bool)
+                or not isinstance(retry_attempt, int)
+                or retry_attempt < 1
+                or isinstance(semantic_attempt, bool)
+                or not isinstance(semantic_attempt, int)
+                or semantic_attempt < 0
+                or isinstance(revision_attempt, bool)
+                or not isinstance(revision_attempt, int)
+                or revision_attempt < 0
+                or operation not in {
+                    "review", "verification", "implementation", "planning", "codex",
+                    "completion_review", "extension_planning",
+                }
+                or (
+                    session_id is not None
+                    and (
+                        not isinstance(session_id, str)
+                        or re.fullmatch(r"[0-9a-f]{32}", session_id) is None
+                    )
+                )
+            ):
+                raise CwError(f"Workflow retry identity is invalid: {index}", ErrorCode.INVALID_STATE)
+            retry_starts[retry_id] = event
+        if action == "retry_failed":
+            retry_id = event.get("retry_id")
+            start = retry_starts.get(retry_id) if isinstance(retry_id, str) else None
+            error_code = event.get("error_code")
+            retry_attempt = event.get("retry_attempt")
+            semantic_attempt = event.get("semantic_attempt")
+            revision_attempt = event.get("revision_attempt")
+            retryable = event.get("retryable")
+            retry_operation = event.get("operation")
+            allowed_retry_operations = {
+                "review", "verification", "implementation", "planning", "codex",
+                "completion_review", "extension_planning",
+            }
+            expected_retryable = (
+                isinstance(error_code, str)
+                and isinstance(retry_operation, str)
+                and retry_operation in allowed_retry_operations
+                and error_code in {code.value for code in ErrorCode}
+                and retry_failure_is_retryable(ErrorCode(error_code), retry_operation)
+            )
+            if (
+                start is None
+                or retry_id in {item.get("retry_id") for item in history[:index] if item.get("action") == "retry_failed"}
+                or event.get("phase") != start.get("phase")
+                or isinstance(retry_attempt, bool)
+                or not isinstance(retry_attempt, int)
+                or retry_attempt < 1
+                or retry_attempt != start.get("retry_attempt")
+                or event.get("started_operation") != start.get("operation")
+                or isinstance(semantic_attempt, bool)
+                or not isinstance(semantic_attempt, int)
+                or semantic_attempt < 0
+                or semantic_attempt != start.get("semantic_attempt")
+                or isinstance(revision_attempt, bool)
+                or not isinstance(revision_attempt, int)
+                or revision_attempt < 0
+                or revision_attempt != start.get("revision_attempt")
+                or event.get("session_id") != start.get("session_id")
+                or not isinstance(retry_operation, str)
+                or retry_operation not in allowed_retry_operations
+                or not isinstance(error_code, str)
+                or error_code not in {code.value for code in ErrorCode}
+                or not isinstance(retryable, bool)
+                or retryable != expected_retryable
+                or not isinstance(event.get("error"), str)
+                or not event["error"].startswith(error_code + ":")
+            ):
+                raise CwError(f"Workflow retry failure event is inconsistent: {index}", ErrorCode.INVALID_STATE)
         if action == "plan_rebaseline_proposed":
             from .revisions import load_proposal, proposal_path
 
