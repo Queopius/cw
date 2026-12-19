@@ -224,7 +224,8 @@
             "approve",
             "rebuild",
             "rebaseline",
-            "amend"
+            "amend",
+            "import"
           ],
           "required": false
         },

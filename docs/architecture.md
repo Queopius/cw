@@ -231,12 +231,13 @@ mutations; the global updater lock remains independent.
 
 Codex MCP configuration remains user-owned. CW discovers effective servers with
 `codex mcp list`; it does not assume that `~/.codex/config.toml` is the only
-source because plugins can contribute MCP definitions. Planner, reviewer, and
-implementer subprocesses retain the normal effective configuration and never
-inject `mcp_servers.*` overrides. Planner and reviewer remain ephemeral,
-read-only, and disable hooks; the implementer retains the project Stop hook.
-CW never reconstructs MCP definitions or emits an unsupported `transport`
-property.
+source because plugins can contribute MCP definitions. Implementers retain the
+normal effective configuration and CW never reconstructs MCP definitions or
+injects `mcp_servers.*` overrides. Planner and reviewer processes are ephemeral,
+read-only, and disable hooks. The reviewer ignores user `config.toml` while
+retaining authentication from `CODEX_HOME`, so unrelated global MCP startup
+failures cannot block local review. The implementer retains the project Stop
+hook. CW never emits an unsupported `transport` property.
 
 Before opening an interactive implementer CW runs a local Codex configuration
 preflight with the same global arguments. A rejected effective MCP configuration

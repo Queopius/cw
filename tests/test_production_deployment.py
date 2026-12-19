@@ -12,7 +12,6 @@ from cw.remote.protocol import PROTOCOL_VERSION, all_remote_scopes
 from scripts.validate_plugin_candidate import PLUGIN
 from scripts.validate_production_deployment import EXPECTED_VALUES, validation_errors
 
-
 HAS_REMOTE = __import__("importlib").util.find_spec("mcp") is not None
 SHA = "c" * 40
 RENDER_HOST = "cw-mcp-abc123.onrender.com"
@@ -32,6 +31,14 @@ def environment() -> dict[str, str]:
 class ProductionConfigurationTests(unittest.TestCase):
     def test_static_production_contract_validator_passes(self) -> None:
         self.assertEqual([], validation_errors())
+
+    def test_production_runtime_pin_is_independent_of_source_candidate(self) -> None:
+        root = PLUGIN.parents[1]
+        contract = json.loads(
+            (root / "config/production-environment.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual("0.19.0", __version__)
+        self.assertEqual("0.18.3", contract["core_version"])
 
     def test_exact_production_environment_is_accepted(self) -> None:
         config = GatewayDeploymentConfig.from_environment(environment())

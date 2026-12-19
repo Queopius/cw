@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +8,11 @@ import unittest
 from pathlib import Path
 
 from cw.checks.deterministic import load_readiness
+from cw.core.build import (
+    configured_controller_hook,
+    controller_command_prefix,
+    controller_hook_command,
+)
 from cw.core.errors import CwError, ErrorCode
 from cw.core.initialize import initialize, repair
 from cw.core.project import load_project
@@ -30,6 +34,23 @@ class InitAndSecurityTests(unittest.TestCase):
             self.assertEqual("alpha", project.project_id)
             self.assertTrue((root / ".codex/hooks/phase_gate.py").is_file())
             self.assertTrue((root / ".cw/project.json").is_file())
+            hooks = json.loads((root / ".codex/hooks.json").read_text(encoding="utf-8"))
+            command = hooks["hooks"]["Stop"][0]["hooks"][0]["command"]
+            self.assertEqual(controller_hook_command(), command)
+            self.assertTrue(configured_controller_hook(root))
+            hook_script = (root / ".codex/hooks/phase_gate.py").read_text(encoding="utf-8")
+            self.assertIn(f"CONTROLLER_COMMAND: list[str] = {json.dumps(controller_command_prefix())}", hook_script)
+            self.assertNotIn('["cw",', hook_script)
+
+    def test_controller_hook_configuration_mismatch_is_detected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.repo(Path(temporary), "alpha")
+            initialize(root)
+            hooks_path = root / ".codex/hooks.json"
+            hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
+            hooks["hooks"]["Stop"][0]["hooks"][0]["command"] = "cw review --hook"
+            hooks_path.write_text(json.dumps(hooks), encoding="utf-8")
+            self.assertFalse(configured_controller_hook(root))
 
     def test_idempotent_init(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -94,9 +115,9 @@ class InitAndSecurityTests(unittest.TestCase):
             self.assertEqual("alpha", load_project(root).project_id)
 
     def test_repair_rebinds_plan_hash(self):
-        from tests.helpers import TempRepo
         from cw.core.state import load_state, validate_state
         from cw.core.workflow import load_workflow
+        from tests.helpers import TempRepo
         repo = TempRepo()
         try:
             plan = repo.root / ".codex/workflow/phases.yaml"
@@ -107,9 +128,9 @@ class InitAndSecurityTests(unittest.TestCase):
             repo.close()
 
     def test_repair_preserves_plan_after_same_repository_rename(self):
-        from tests.helpers import TempRepo
         from cw.core.state import load_state, validate_state
         from cw.core.workflow import load_workflow
+        from tests.helpers import TempRepo
 
         repo = TempRepo()
         try:
@@ -128,12 +149,12 @@ class InitAndSecurityTests(unittest.TestCase):
             repo.close()
 
     def test_repair_preserves_approved_evidence_after_same_repository_rename(self):
-        from tests.helpers import FakeAdapter, TempRepo, result
         from cw.agents.reviewer import run_review
         from cw.core.audit import audit_history
         from cw.core.gates import validate_gate
         from cw.core.state import load_state, validate_state
         from cw.core.workflow import load_workflow
+        from tests.helpers import FakeAdapter, TempRepo, result
 
         repo = TempRepo()
         try:
@@ -157,10 +178,10 @@ class InitAndSecurityTests(unittest.TestCase):
             repo.close()
 
     def test_repair_never_adopts_foreign_repository_workflow(self):
-        from tests.helpers import TempRepo
         from cw.core.gates import create_gate
         from cw.core.state import load_state
         from cw.core.workflow import load_workflow
+        from tests.helpers import TempRepo
 
         source = TempRepo(name="same-name")
         target = TempRepo(name="same-name")
@@ -249,9 +270,8 @@ class InitAndSecurityTests(unittest.TestCase):
                 safe_project_path(root, "../secret")
 
     def test_absolute_artifact_rejected(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaises(CwError):
-                safe_project_path(Path(temporary).resolve(), "/etc/passwd")
+        with tempfile.TemporaryDirectory() as temporary, self.assertRaises(CwError):
+            safe_project_path(Path(temporary).resolve(), "/etc/passwd")
 
     def test_symlink_escape_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:

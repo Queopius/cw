@@ -38,22 +38,25 @@
         "required": [
           "id", "name", "objective", "depends_on", "artifacts",
           "review_paths", "required_commands", "acceptance_criteria",
-          "blocking_criteria", "requires_human_approval"
+          "blocking_criteria", "requires_human_approval", "completion_requirements"
         ],
         "properties": {
           "id": {"type": "string", "pattern": "^[0-9]{2,4}-[a-z0-9][a-z0-9-]*$"},
           "name": {"type": "string", "minLength": 1, "maxLength": 100},
           "objective": {"type": "string", "minLength": 1, "maxLength": 1000},
           "depends_on": {"type": "array", "items": {"type": "string"}},
-          "artifacts": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "artifacts": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "^[^*?\\[\\]]+$", "description": "Literal project-relative file path; glob characters are not allowed."}},
           "review_paths": {"type": "array", "minItems": 1, "items": {"type": "string"}},
           "required_commands": {
             "type": "array",
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["command"],
-              "properties": {"command": {"type": "string", "minLength": 1}}
+              "required": ["command", "timeout_seconds"],
+              "properties": {
+                "command": {"type": "string", "minLength": 1, "description": "One executable with explicit arguments; shell operators, interpreters, pipelines, chaining, and redirections are not allowed."},
+                "timeout_seconds": {"type": ["integer", "null"], "minimum": 1}
+              }
             }
           },
           "acceptance_criteria": {
@@ -71,7 +74,8 @@
             }
           },
           "blocking_criteria": {"type": "array", "items": {"type": "string"}},
-          "requires_human_approval": {"type": "boolean"}
+          "requires_human_approval": {"type": "boolean"},
+          "completion_requirements": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Optional IDs from completion_target.requirements; entries must be unique."}
         }
       }
     }

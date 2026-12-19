@@ -558,6 +558,30 @@ class MCPRuntimeTests(unittest.TestCase):
     def invoke(self, name: str, **extra):
         return self.runtime.call_tool(name, {"project_id": self.handle, **extra})
 
+    def test_official_cw_history_reads_rebaseline_proposal_event(self) -> None:
+        from tests.test_plan_revisions import RebaselineCase
+
+        case = RebaselineCase()
+        runtime = None
+        try:
+            case.preview()
+            runtime = MCPReadOnlyRuntime(RuntimeConfig.create([case.repo.root]))
+            handle = runtime.project_handles()[0]["repository_id"]
+            before = tree_digest(case.repo.root / ".cw")
+            response = runtime.call_tool("cw_history", {"project_id": handle})
+            self.assertEqual("SUCCEEDED", response["status"])
+            event = next(
+                item for item in response["data"]["phases"][0]["entries"]
+                if item.get("kind") == "plan_rebaseline_proposed"
+            )
+            self.assertEqual("01-phase-1", response["data"]["phases"][0]["phase"])
+            self.assertEqual("plan_rebaseline_proposed", event["kind"])
+            self.assertEqual(before, tree_digest(case.repo.root / ".cw"))
+        finally:
+            if runtime is not None:
+                runtime.shutdown()
+            case.close()
+
     def test_tool_surface_is_narrow_described_and_governed(self) -> None:
         contracts = self.runtime.tool_contracts()
         self.assertEqual({

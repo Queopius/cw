@@ -70,6 +70,7 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "revision_attempt", "reason",
     }),
     "plan.show": frozenset({"workflow", "state", "revision", "proposal", "completion_contract", "phases"}),
+    "plan.import": frozenset({"status", "workflow", "phase_count", "source_sha256", "workflow_sha256", "provenance_receipt", "approval_required"}),
     "completion.show": frozenset({
         "schema_version", "workflow", "mode", "contract", "planned_scope_complete", "completion_satisfied",
         "review", "proposal", "state", "cycle",
@@ -98,7 +99,7 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
     }),
     "retry": frozenset({
         "result", "decision", "changed", "mutation", "retryable", "classification",
-        "retry_operation", "phase", "attempt", "revision_attempt", "review_reference",
+        "retry_operation", "recovered_error_code", "phase", "attempt", "revision_attempt", "review_reference",
         "validation_evidence", "readiness_available", "gate", "next_phase",
         "idempotent_replay", "next_action",
     }),
@@ -144,7 +145,7 @@ _LLM_FIELDS = {
     ),
     "retry": (
         "result", "decision", "changed", "mutation", "retryable", "classification",
-        "retry_operation", "phase", "attempt", "revision_attempt", "readiness_available",
+        "retry_operation", "recovered_error_code", "phase", "attempt", "revision_attempt", "readiness_available",
         "gate", "idempotent_replay", "next_action",
     ),
 }

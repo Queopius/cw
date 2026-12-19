@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import json
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -95,13 +95,13 @@ def migrate_legacy(share: Path, versions: Path) -> str | None:
 def _launcher_script(share: Path) -> str:
     return f'''from __future__ import annotations
 import os
-import runpy
 import sys
 from pathlib import Path
 
 share = Path({str(share)!r})
 os.environ["CW_INSTALL_ROOT"] = str(share)
 os.environ["CW_BIN_DIR"] = str(Path(__file__).resolve().parent)
+launcher_name = "cw.cmd" if os.name == "nt" else "cw"
 current = share / "current"
 if current.is_symlink():
     runtime = current.resolve(strict=True)
@@ -115,8 +115,9 @@ dependencies = runtime / "python"
 if dependencies.is_dir():
     sys.path.insert(0, str(dependencies))
 sys.path.insert(0, str(runtime))
-sys.argv = ["cw", *sys.argv[1:]]
-runpy.run_path(str(entrypoint), run_name="__main__")
+sys.argv = [str(Path(os.environ["CW_BIN_DIR"]) / launcher_name), *sys.argv[1:]]
+from cw.cli.main import main
+raise SystemExit(main())
 '''
 
 
@@ -162,7 +163,6 @@ def install(
 
     version = (source / "VERSION").read_text(encoding="utf-8").strip()
     previous = None
-    current = install_paths.current
     previous = pointer.active_version()
     if previous is None and selected_platform == "posix":
         previous = migrate_legacy(share, versions)

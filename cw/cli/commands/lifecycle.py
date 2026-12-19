@@ -26,6 +26,7 @@ from cw.core.plan_amendment import (
     apply_active_artifact_amendment,
     prepare_active_artifact_amendment,
 )
+from cw.core.plan_import import import_plan
 from cw.core.rebaseline_recovery import (
     apply_rebaseline_recovery,
     preview_rebaseline_recovery,
@@ -42,7 +43,7 @@ from cw.core.revisions import (
     revision_payload,
 )
 from cw.core.state import bind_plan, initial_state, save_state, transition
-from cw.core.utils import safe_project_path, utc_now
+from cw.core.utils import safe_project_path, sha256_file, utc_now
 from cw.core.workflow import (
     _read_document,
     load_workflow,
@@ -95,7 +96,15 @@ def _plan_payload(workflow: Any) -> dict[str, Any]:
                 "objective": phase.objective,
                 "depends_on": list(phase.depends_on),
                 "artifacts": list(phase.artifacts),
+                "review_paths": list(phase.review_paths),
                 "required_commands": [command.command for command in phase.required_commands],
+                "required_command_details": [
+                    {
+                        "command": command.command,
+                        "timeout_seconds": command.timeout_seconds,
+                    }
+                    for command in phase.required_commands
+                ],
                 "acceptance_criteria": [
                     criterion.__dict__ if hasattr(criterion, "__dict__") else {
                         "id": criterion.id,
@@ -104,7 +113,11 @@ def _plan_payload(workflow: Any) -> dict[str, Any]:
                     }
                     for criterion in phase.acceptance_criteria
                 ],
+                "blocking_criteria": list(phase.blocking_criteria),
                 "requires_human_approval": phase.requires_human_approval,
+                "required_integrations": list(phase.required_integrations),
+                "expected_evidence": list(phase.expected_evidence),
+                "completion_requirements": list(phase.completion_requirements),
             }
             for phase in workflow.phases
         ],
@@ -212,8 +225,52 @@ def command_plan(
     root_resolver: RootResolver,
     context: ContextLoader,
 ) -> int:
+    action = getattr(args, "action", None)
+    rebaseline_action = getattr(args, "rebaseline_action", None)
+    if getattr(args, "dry_run", False) and not (
+        action == "amend" or action == "rebaseline" and rebaseline_action == "recover"
+    ):
+        raise CwError(
+            "--dry-run is supported only by explicit plan amendment and rebaseline recovery previews",
+            ErrorCode.USAGE_ERROR,
+            exit_code=2,
+        )
     root = root_resolver()
-    if args.action == "rebaseline" and getattr(args, "rebaseline_action", None) == "recover":
+    if action == "import":
+        invalid_options = (
+            not args.file or args.goal or args.proposal or args.authorize or args.apply or args.reason
+            or args.dry_run or args.yes or args.non_interactive or args.phase or args.add_artifact
+            or args.expected_workflow_sha256 or args.expected_state_sha256 or args.review_ref
+            or args.expected_review_sha256 or args.expected_prior_gate_ref or args.expected_prior_gate_sha256
+            or args.no_prior_gate or args.rebaseline_action or args.operation_id
+        )
+        if invalid_options:
+            raise CwError(
+                "Plan import requires only --file; imported plans are validated and remain PROPOSED",
+                ErrorCode.USAGE_ERROR,
+                exit_code=2,
+            )
+        with operation_lock(root, "plan-import"):
+            project, state, workflow = context(root)
+            payload = import_plan(
+                root, project.project_id, args.file, state, workflow,
+                expected_state_sha256=sha256_file(root / ".cw" / "state.json"),
+                expected_workflow_sha256=workflow_hash(root / ".codex" / "workflow" / "phases.yaml"),
+            )
+        if args.json:
+            emit_json(payload)
+        else:
+            console.header("Plan import")
+            console.item("✓", "Structured plan imported and validated")
+            console.field("Status", payload["status"])
+            console.field("Phases", payload["phase_count"])
+            console.field("Source SHA-256", payload["source_sha256"])
+            console.field("Workflow SHA-256", payload["workflow_sha256"])
+            console.field("Provenance", payload["provenance_receipt"])
+            console.field("Approval required", "YES")
+            console.run("cw plan approve")
+        return 0
+    if action == "rebaseline" and rebaseline_action == "recover":
         recovery_required = (
             args.phase, args.review_ref, args.expected_review_sha256,
             args.expected_workflow_sha256, args.expected_state_sha256, args.reason,
@@ -310,7 +367,7 @@ def command_plan(
             ErrorCode.USAGE_ERROR,
             exit_code=2,
         )
-    if args.action != "amend" and any(value not in {None, False} for value in amend_options):
+    if args.action not in {"amend", "import"} and any(value not in {None, False} for value in amend_options):
         raise CwError(
             "Amendment options require 'cw plan amend'",
             ErrorCode.USAGE_ERROR,
@@ -535,12 +592,13 @@ def command_plan(
                 "Planning was interrupted before a plan was persisted",
                 ErrorCode.PLANNER_TRANSPORT_ERROR,
                 "Run: cw retry",
-                details="stage=planner_process provider=codex mode=stdin retry_safe=true interrupted=true",
+                details=(
+                    "stage=planner_process provider=codex mode=stdin "
+                    "retry_safe=true interrupted=true"
+                ),
             )
             state["last_error"] = state_error(interrupted)
-            mark_infrastructure_error(
-                state, interrupted, operation="planning", phase=None,
-            )
+            mark_infrastructure_error(state, interrupted, operation="planning", phase=None)
             state.setdefault("history", []).append({
                 "timestamp": utc_now(), "phase": None,
                 "action": "planning_failed", "operation": "planning",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from cw.agents.reviewer import run_review
 from cw.core.config import CORE_PROTECTED_PATHS
@@ -62,6 +63,32 @@ class ProtectedPathTests(unittest.TestCase):
         with self.assertRaises(CwError) as raised:
             verify_protected_paths(self.repo.root, self.repo.workflow, self.phase, before)
         self.assertEqual(ErrorCode.PROTECTED_PATH_MODIFIED, raised.exception.code)
+        self.assertIn("status", raised.exception.details or "")
+        self.assertNotIn("APPROVED", raised.exception.details or "")
+
+    def test_state_diagnostic_redacts_untrusted_field_names(self):
+        before = snapshot_protected_paths(self.repo.root, self.paths)
+        state = load_state(self.repo.root)
+        state["credential=private-value"] = "do-not-report"
+        save_state(self.repo.root, state)
+        with self.assertRaises(CwError) as raised:
+            verify_protected_paths(self.repo.root, self.repo.workflow, self.phase, before)
+        self.assertEqual(ErrorCode.PROTECTED_PATH_MODIFIED, raised.exception.code)
+        self.assertIn("[invalid-field-name]", raised.exception.details or "")
+        self.assertNotIn("private-value", raised.exception.details or "")
+        self.assertNotIn("do-not-report", raised.exception.details or "")
+
+    def test_phase_contract_diagnostic_names_changed_component_without_value(self):
+        before = snapshot_protected_paths(
+            self.repo.root, self.paths, workflow=self.repo.workflow, phase=self.phase,
+        )
+        phase = replace(self.phase, objective="PRIVATE_CONTRACT_SENTINEL")
+        workflow = replace(self.repo.workflow, phases=(phase, *self.repo.workflow.phases[1:]))
+        with self.assertRaises(CwError) as raised:
+            verify_protected_paths(self.repo.root, workflow, phase, before)
+        self.assertEqual(ErrorCode.PROTECTED_PATH_MODIFIED, raised.exception.code)
+        self.assertIn("phase.objective", raised.exception.details or "")
+        self.assertNotIn("PRIVATE_CONTRACT_SENTINEL", raised.exception.details or "")
 
     def test_legitimate_hook_review_and_gate_are_allowed(self):
         self.repo.artifact()

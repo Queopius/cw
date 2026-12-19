@@ -4,6 +4,21 @@ All notable changes to CW are documented here.
 
 ## Unreleased
 
+## 0.19.0 — 2026-12-14
+
+- Reject unsupported dry-run combinations before any gate, approval, or workflow mutation.
+- Align planner prompts, provider schema, and semantic plan validation for literal paths, safe commands, and valid phase/Completion Contract references.
+- Add bounded, provenance-recorded import of structured plans as unapproved proposals.
+- Preserve and receipt-link prior readiness/session evidence during eligible retry recovery.
+- Clarify active-phase reviewer scope and distinguish semantic results from recovered infrastructure failures.
+
+## 0.18.4 — 2026-12-14
+
+- Preserve audited historical review attempts across a unique plan revision
+  supersession, and deliver Codex prompts through bounded stdin transport.
+- Render plan rebaseline proposal events in human history output while keeping
+  earlier history records readable without rewriting their evidence.
+
 ## 0.18.3 — 2026-08-29
 
 - Build a canonical, immutable Semantic Review Evidence Bundle from validated
