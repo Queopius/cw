@@ -1,28 +1,36 @@
 from __future__ import annotations
 
-import json
 import io
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from cw.adapters.result import CodexRunResult
 from cw.agents.reviewer import run_review
+from cw.checks.review_evidence import build_completion_review_evidence_bundle
 from cw.cli.commands.execution import command_retry
+from cw.core.audit import audit_history
 from cw.core.authorization import Actor, ActorOrigin, issue_user_authorization
 from cw.core.completion import (
     authorize_extension,
     completion_gate_path,
+    completion_reviewer_prompt,
     run_completion_review,
     validate_completion_gate,
+    validate_completion_result,
 )
 from cw.core.errors import CwError, ErrorCode
 from cw.core.initialize import repair
-from cw.core.audit import audit_history
-from cw.core.revisions import persist_revision, revision_payload
 from cw.core.progress import derive_effective_workflow_state
+from cw.core.revisions import persist_revision, revision_payload
 from cw.core.state import load_state, save_state
-from cw.core.workflow import _read_document, load_workflow, write_workflow, workflow_hash
+from cw.core.workflow import (
+    _read_document,
+    load_workflow,
+    workflow_hash,
+    write_workflow,
+)
 from cw.planning.planner import Planner
 from cw.ui.console import Console
 from tests.helpers import FakeAdapter, TempRepo, result
@@ -63,6 +71,60 @@ class CompletionContractTests(unittest.TestCase):
         state = self.repo.state()
         state["workflow_sha256"] = workflow_hash(path)
         save_state(self.repo.root, state)
+
+    def test_completion_reviewer_is_tool_free_and_uses_only_supplied_evidence(self) -> None:
+        self.adopt()
+        self.approve_phases()
+        prompt = completion_reviewer_prompt(self.repo.root, self.repo.workflow, 1)
+        self.assertIn("Do not invoke tools, MCP resources, plugins, shell commands", prompt)
+        self.assertIn('"schema":"cw.completion-review-evidence.v1"', prompt)
+        self.assertIn('"path":"docs/phase-1.md"', prompt)
+        self.assertIn('"content":"complete\\n"', prompt)
+        self.assertIn("report NOT_VERIFIED or\nMISSING", prompt)
+
+    def test_completion_citations_are_limited_to_bundle_paths_and_allow_line_ranges(self) -> None:
+        self.adopt()
+        self.approve_phases()
+        bundle = build_completion_review_evidence_bundle(
+            self.repo.root, self.repo.workflow, {"git_commit": None},
+        )
+        payload = self.completion_result()
+        payload["contract_results"][0]["evidence"] = [
+            f"{bundle.citation_paths[0]}:1-3 supporting review evidence"
+        ]
+        decision, *_ = validate_completion_result(
+            self.repo.root,
+            self.repo.workflow.completion_target,
+            payload,
+            allowed_evidence_paths=set(bundle.citation_paths),
+        )
+        self.assertEqual("SATISFIED", decision.value)
+
+        payload["contract_results"][0]["evidence"] = [
+            "README.md:1-3 unbundled evidence"
+        ]
+        with self.assertRaises(CwError):
+            validate_completion_result(
+                self.repo.root,
+                self.repo.workflow.completion_target,
+                payload,
+                allowed_evidence_paths=set(bundle.citation_paths),
+            )
+
+    def test_completion_gate_rebuilds_and_checks_evidence_bundle_manifest(self) -> None:
+        self.adopt()
+        self.approve_phases()
+        run_completion_review(
+            self.repo.root, self.repo.workflow, self.repo.state(),
+            CompletionBackend(self.completion_result()),
+        )
+        validate_completion_gate(self.repo.root, self.repo.workflow)
+        review_path = next((self.repo.root / ".cw/completion/reviews").glob("*.json"))
+        review = json.loads(review_path.read_text(encoding="utf-8"))
+        review["evidence_bundle_sha256"] = "sha256:" + "0" * 64
+        review_path.write_text(json.dumps(review), encoding="utf-8")
+        with self.assertRaises(CwError):
+            validate_completion_gate(self.repo.root, self.repo.workflow)
 
     def approve_phases(self, through: int = 2) -> None:
         for phase in range(1, through + 1):

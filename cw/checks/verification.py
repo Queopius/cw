@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -13,13 +14,17 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from cw.core.commands import command_arguments
+from cw.core.commands import command_arguments, validate_command_paths
 from cw.core.diagnostics import redact
 from cw.core.errors import CwError, ErrorCode
 from cw.core.gates import artifact_hashes, validate_dependencies
 from cw.core.models import Phase, ValidationResult, Workflow
 from cw.core.platform import popen_process_group_kwargs, stop_process_group
-from cw.core.revisions import artifact_revision_metadata
+from cw.core.revisions import (
+    artifact_revision_metadata,
+    load_revision,
+    workflow_for_revision,
+)
 from cw.core.schema import SCHEMA_VERSION
 from cw.core.utils import atomic_json_new, load_json, sha256_bytes, sha256_file, utc_now
 from cw.core.workflow import workflow_hash
@@ -389,27 +394,6 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
     return snap
 
 
-def _validate_command_paths(root: Path, argv: list[str]) -> None:
-    for raw in argv[1:]:
-        value = raw.split("=", 1)[1] if raw.startswith("-") and "=" in raw else raw
-        if not value or value.startswith("-"):
-            continue
-        candidate = Path(value)
-        if ".." in candidate.parts:
-            raise CwError(
-                "Verification command contains path traversal",
-                ErrorCode.SCHEMA_VALIDATION_ERROR,
-            )
-        if candidate.is_absolute():
-            try:
-                candidate.resolve(strict=False).relative_to(root.resolve())
-            except ValueError as exc:
-                raise CwError(
-                    "Verification command path escapes the project",
-                    ErrorCode.SCHEMA_VALIDATION_ERROR,
-                ) from exc
-
-
 def _completion_digest(workflow: Workflow) -> str | None:
     return (
         None
@@ -555,7 +539,33 @@ def validate_verification_receipt(
     phase: Phase,
     reference: str,
     expected_sha256: str,
+    *,
+    historical_revision_id: str | None = None,
+    allow_legacy_history: bool = False,
 ) -> dict[str, Any]:
+    # Historical modes are for completion-bundle construction after the caller
+    # has validated the phase gate and obtained this receipt reference and hash
+    # from that gate's semantic review. Ordinary execution must use the strict
+    # active-workflow checks below.
+    receipt_workflow = workflow
+    receipt_phase = phase
+    historical_source_hash: str | None = None
+    if historical_revision_id is not None:
+        revision = load_revision(root, historical_revision_id)
+        receipt_workflow = workflow_for_revision(root, historical_revision_id)
+        try:
+            receipt_phase = receipt_workflow.phase(phase.id)
+        except KeyError as exc:
+            raise CwError(
+                "Verification receipt revision lacks its phase",
+                ErrorCode.INTEGRITY_ERROR,
+            ) from exc
+        if receipt_workflow.id != workflow.id:
+            raise CwError(
+                "Verification receipt revision belongs to another workflow",
+                ErrorCode.INTEGRITY_ERROR,
+            )
+        historical_source_hash = revision.get("source_workflow_sha256")
     expected_reference = f"{RECEIPT_DIR}/{Path(reference).name}"
     if reference != expected_reference or Path(reference).name.startswith("."):
         raise CwError(
@@ -615,31 +625,53 @@ def validate_verification_receipt(
         raise CwError(
             "Verification receipt identity is duplicated", ErrorCode.INTEGRITY_ERROR
         )
-    if payload.get("workflow_id") != workflow.id or payload.get("phase_id") != phase.id:
+    if (
+        payload.get("workflow_id") != receipt_workflow.id
+        or payload.get("phase_id") != receipt_phase.id
+    ):
         raise CwError(
             "Verification receipt belongs to another workflow or phase",
             ErrorCode.INTEGRITY_ERROR,
         )
-    if payload.get("workflow_sha256") != workflow_hash(
-        root / ".codex/workflow/phases.yaml"
-    ):
-        raise CwError(
-            "Verification receipt workflow identity changed", ErrorCode.INTEGRITY_ERROR
+    if historical_revision_id is None:
+        current_workflow_sha = workflow_hash(root / ".codex/workflow/phases.yaml")
+        legacy_history = allow_legacy_history and payload.get("plan_revision_id") is None
+        if payload.get("workflow_sha256") != current_workflow_sha and not legacy_history:
+            raise CwError(
+                "Verification receipt workflow identity changed", ErrorCode.INTEGRITY_ERROR
+            )
+        revision = artifact_revision_metadata(
+            root, workflow, load_json(root / ".cw/state.json")
         )
-    revision = artifact_revision_metadata(
-        root, workflow, load_json(root / ".cw/state.json")
-    )
-    if payload.get("plan_revision_id") != revision.get("plan_revision_id"):
-        raise CwError(
-            "Verification receipt belongs to another plan revision",
-            ErrorCode.INTEGRITY_ERROR,
-        )
-    if payload.get("completion_contract_sha256") != _completion_digest(workflow):
+        if (
+            payload.get("plan_revision_id") != revision.get("plan_revision_id")
+            and not legacy_history
+        ):
+            raise CwError(
+                "Verification receipt belongs to another plan revision",
+                ErrorCode.INTEGRITY_ERROR,
+            )
+    else:
+        source_hash = payload.get("workflow_sha256")
+        if (
+            payload.get("plan_revision_id") != historical_revision_id
+            or not isinstance(source_hash, str)
+            or re.fullmatch(r"sha256:[0-9a-f]{64}", source_hash) is None
+            or (
+                historical_source_hash is not None
+                and source_hash != historical_source_hash
+            )
+        ):
+            raise CwError(
+                "Verification receipt historical identity is invalid",
+                ErrorCode.INTEGRITY_ERROR,
+            )
+    if payload.get("completion_contract_sha256") != _completion_digest(receipt_workflow):
         raise CwError(
             "Verification receipt Completion Contract changed",
             ErrorCode.INTEGRITY_ERROR,
         )
-    if payload.get("review_paths") != list(phase.review_paths):
+    if payload.get("review_paths") != list(receipt_phase.review_paths):
         raise CwError(
             "Verification receipt review scope changed", ErrorCode.INTEGRITY_ERROR
         )
@@ -661,7 +693,7 @@ def validate_verification_receipt(
             "Verification receipt preflight is invalid", ErrorCode.INTEGRITY_ERROR
         )
     commands = payload.get("commands")
-    if not isinstance(commands, list) or len(commands) != len(phase.required_commands):
+    if not isinstance(commands, list) or len(commands) != len(receipt_phase.required_commands):
         raise CwError(
             "Verification receipt command inventory is invalid",
             ErrorCode.INTEGRITY_ERROR,
@@ -682,23 +714,23 @@ def validate_verification_receipt(
             "Verification receipt command schema is invalid",
             ErrorCode.INTEGRITY_ERROR,
         )
-    expected_commands = [item.command for item in phase.required_commands]
+    expected_commands = [item.command for item in receipt_phase.required_commands]
     if [
         item.get("command") for item in commands if isinstance(item, dict)
     ] != expected_commands:
         raise CwError(
             "Verification receipt command ordering changed", ErrorCode.INTEGRITY_ERROR
         )
-    if payload.get("artifact_identities") != artifact_hashes(root, phase.artifacts):
+    if payload.get("artifact_identities") != artifact_hashes(root, receipt_phase.artifacts):
         raise CwError(
             "Artifacts changed after deterministic verification",
             ErrorCode.INTEGRITY_ERROR,
         )
-    for record, command in zip(commands, phase.required_commands, strict=True):
+    for record, command in zip(commands, receipt_phase.required_commands, strict=True):
         if (
             record["argv"] != command_arguments(command.command)
             or record["timeout_seconds"]
-            != (command.timeout_seconds or workflow.command_timeout)
+            != (command.timeout_seconds or receipt_workflow.command_timeout)
         ):
             raise CwError(
                 "Verification receipt command identity changed",
@@ -755,7 +787,7 @@ class VerificationExecutor:
             for index, command in enumerate(phase.required_commands):
                 timeout = command.timeout_seconds or workflow.command_timeout
                 argv = command_arguments(command.command)
-                _validate_command_paths(root, argv)
+                validate_command_paths(root, argv)
                 sink = current_event_sink()
                 if sink is not None:
                     sink(

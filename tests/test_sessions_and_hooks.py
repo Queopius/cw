@@ -1,23 +1,23 @@
 from __future__ import annotations
 
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
-import io
-import shutil
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from cw.agents.reviewer import run_review
-from cw.cli.main import main
 from cw.checks.deterministic import validate_phase
+from cw.cli.main import main
 from cw.core.errors import CwError, ErrorCode
-from cw.core.session import create_session, session_path
 from cw.core.models import WorkflowState
-from cw.core.state import load_state, save_state, transition
+from cw.core.session import create_session, session_path
+from cw.core.state import load_state, transition
 from tests.helpers import FakeAdapter, TempRepo, result
 
 
@@ -51,6 +51,31 @@ class SessionAndHookTests(unittest.TestCase):
         source = hook.read_text(encoding="utf-8")
         self.assertNotIn('"plan"', source)
         self.assertNotIn("run_planner", source)
+        self.assertNotIn('["cw",', source)
+
+    def test_initialized_phase_gate_uses_pinned_controller_command(self):
+        import importlib.util
+        hook_path = self.repo.root / ".codex/hooks/phase_gate.py"
+        specification = importlib.util.spec_from_file_location("initialized_phase_gate", hook_path)
+        self.assertIsNotNone(specification)
+        module = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(module)
+        self.assertTrue(module.CONTROLLER_COMMAND)
+        self.assertTrue(Path(module.CONTROLLER_COMMAND[0]).is_absolute())
+        completed = subprocess.CompletedProcess(
+            args=module.CONTROLLER_COMMAND, returncode=0, stdout='{"continue": true}', stderr="",
+        )
+        with patch.dict(os.environ, {"CW_IMPLEMENTER_ACTIVE": "1"}, clear=False), \
+             patch.dict(os.environ, {"CW_REVIEWER_ACTIVE": "0"}, clear=False), \
+             patch.object(module, "subprocess") as subprocess_module, \
+             patch.object(module.sys, "stdin", io.StringIO(json.dumps({"hook_event_name": "Stop"}))), \
+             patch.object(module, "print") as print_mock:
+            subprocess_module.run.return_value = completed
+            self.assertEqual(0, module.main())
+        command = subprocess_module.run.call_args.args[0]
+        self.assertEqual(module.CONTROLLER_COMMAND, command[:-2])
+        self.assertEqual(["review", "--hook"], command[-2:])
+        print_mock.assert_called_once_with('{"continue": true}')
 
     def test_hook_stops_recursive_delivery(self):
         environment = {**os.environ, "CW_IMPLEMENTER_ACTIVE": "1"}
@@ -74,6 +99,26 @@ class SessionAndHookTests(unittest.TestCase):
         self.assertNotIn("INTERNAL_ERROR", output.getvalue())
         self.assertIn(code, {0, 3})
         self.assertFalse((self.repo.root / ".cw/supersessions").exists())
+
+    def test_start_rejects_unpinned_controller_hook_without_mutating_state(self):
+        hooks_path = self.repo.root / ".codex/hooks.json"
+        hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
+        hooks["hooks"]["Stop"][0]["hooks"][0]["command"] = "cw review --hook"
+        hooks_path.write_text(json.dumps(hooks), encoding="utf-8")
+        state_path = self.repo.root / ".cw/state.json"
+        before = state_path.read_bytes()
+        previous = Path.cwd()
+        output = io.StringIO()
+        try:
+            os.chdir(self.repo.root)
+            with redirect_stdout(output):
+                code = main(("start", "--json"))
+        finally:
+            os.chdir(previous)
+        self.assertEqual(1, code)
+        self.assertEqual(before, state_path.read_bytes())
+        payload = json.loads(output.getvalue())
+        self.assertEqual("HOOK_UNTRUSTED", payload["error"]["code"])
 
     def test_readiness_must_match_active_session(self):
         self.repo.artifact()

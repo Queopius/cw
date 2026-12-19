@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from cw.checks.deterministic import validate_phase
 from cw.cli.main import _context
-from cw.core.commands import command_arguments
+from cw.core.commands import command_arguments, validate_command_paths
 from cw.core.config import load_policy
 from cw.core.errors import CwError, ErrorCode
 from cw.core.gates import create_gate
@@ -41,6 +42,72 @@ class CommandSecurityTests(unittest.TestCase):
         for command in ("sh -c true", "/bin/bash -lc true", "pwsh -Command Get-ChildItem"):
             with self.subTest(command=command), self.assertRaises(CwError):
                 command_arguments(command)
+
+    def test_command_path_validation_rejects_external_traversal_and_windows_paths(self):
+        repo = TempRepo(phases=1)
+        try:
+            for arguments in (
+                ["pytest", "/tmp/outside/test_file.py"],
+                ["pytest", "../outside/test_file.py"],
+                ["pytest", r"C:\Windows\System32\outside.py"],
+            ):
+                with self.subTest(arguments=arguments), self.assertRaises(CwError) as raised:
+                    validate_command_paths(repo.root, arguments)
+                self.assertEqual(ErrorCode.SCHEMA_VALIDATION_ERROR, raised.exception.code)
+        finally:
+            repo.close()
+
+    def test_command_path_validation_rejects_symlink_escape(self):
+        repo = TempRepo(phases=1)
+        try:
+            external = Path(repo.temporary.name) / "external"
+            external.mkdir()
+            link = repo.root / "external-link"
+            try:
+                link.symlink_to(external, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks are unavailable: {exc}")
+            with self.assertRaises(CwError) as raised:
+                validate_command_paths(repo.root, ["pytest", "external-link/test_file.py"])
+            self.assertIn("escapes the project", raised.exception.message)
+        finally:
+            repo.close()
+
+    def test_plan_validation_rejects_external_command_paths_before_approval(self):
+        repo = TempRepo(phases=1)
+        try:
+            outside = Path(repo.temporary.name) / "outside-test.py"
+            outside.write_text("raise SystemExit(0)\n", encoding="utf-8")
+            plan_path = repo.root / ".codex/workflow/phases.yaml"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan["phases"][0]["required_commands"] = [
+                {"command": f"{shlex.quote(sys.executable)} {shlex.quote(str(outside))}"}
+            ]
+            with self.assertRaises(CwError) as raised:
+                Planner().validate_plan(repo.root, plan)
+            self.assertEqual(ErrorCode.SCHEMA_VALIDATION_ERROR, raised.exception.code)
+            self.assertIn("escapes the project", raised.exception.message)
+        finally:
+            repo.close()
+
+    def test_verification_executor_rejects_external_command_without_running_it(self):
+        from cw.checks.verification import VerificationExecutor
+
+        repo = TempRepo(phases=1)
+        try:
+            repo.artifact()
+            outside = Path(repo.temporary.name) / "outside-test.py"
+            marker = Path(repo.temporary.name) / "external-command-ran"
+            outside.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8")
+            command = RequiredCommand(f"{shlex.quote(sys.executable)} {shlex.quote(str(outside))}")
+            phase = replace(repo.workflow.phases[0], required_commands=(command,))
+            workflow = replace(repo.workflow, phases=(phase,))
+            result = VerificationExecutor().execute(repo.root, workflow, phase)
+            self.assertFalse(result.passed)
+            self.assertTrue(any("escapes the project" in error for error in result.errors))
+            self.assertFalse(marker.exists())
+        finally:
+            repo.close()
 
     def test_validation_does_not_execute_redirection(self):
         repo = TempRepo(phases=1)

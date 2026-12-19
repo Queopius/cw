@@ -11,7 +11,7 @@ from typing import Any, TextIO
 
 from cw import __version__
 
-from .layout import DEFAULT_WIDTH, bounded_width, visible_ljust, wrap
+from .layout import DEFAULT_WIDTH, bounded_width, display_width, visible_ljust, wrap
 from .theme import MARKER_COLORS, STATE_COLORS
 
 _JSON_OUTPUT_STREAM: ContextVar[TextIO | None] = ContextVar("cw_json_output_stream", default=None)
@@ -58,6 +58,14 @@ class Console:
     def header(self, title: str = "Codex Workflow", *, version: bool = False, branded: bool | None = None) -> None:
         if branded is None:
             branded = title == "Codex Workflow"
+        if self.width < 36:
+            self.wrapped(f"CW · {title}", 0)
+            if version:
+                self.wrapped(f"v{__version__}", 0)
+            if branded:
+                self.wrapped("by Queopius", 0)
+            self.line()
+            return
         inner = self.width - 4
         right = f"v{__version__}" if version else ""
         first = visible_ljust(f"CW · {title}", right, inner)
@@ -70,7 +78,8 @@ class Console:
         self.line()
 
     def rule(self, *, indent: int = 2) -> None:
-        self.line(" " * indent + self.style("─" * max(4, self.width - indent), "2"))
+        safe_indent = min(indent, max(0, self.width - 4))
+        self.line(" " * safe_indent + self.style("─" * (self.width - safe_indent), "2"))
 
     def subsection(self, title: str) -> None:
         self.line("  " + self.style(title.upper(), "1"))
@@ -84,13 +93,15 @@ class Console:
         left_style: str | None = None,
         right_style: str | None = None,
     ) -> None:
-        available = max(8, self.width - indent)
-        if len(left) + len(right) + 1 > available:
+        available = max(1, self.width - indent)
+        if display_width(left) + display_width(right) + 1 > available:
             for item in wrap(left, available):
                 self.line(" " * indent + (self.style(item, left_style) if left_style else item))
-            self.line(" " * indent + max(0, available - len(right)) * " " + (self.style(right, right_style) if right_style else right))
+            for item in wrap(right, available):
+                padding = max(0, available - display_width(item))
+                self.line(" " * indent + padding * " " + (self.style(item, right_style) if right_style else item))
             return
-        gap = max(1, available - len(left) - len(right))
+        gap = max(1, available - display_width(left) - display_width(right))
         rendered_left = self.style(left, left_style) if left_style else left
         rendered_right = self.style(right, right_style) if right_style else right
         self.line(" " * indent + rendered_left + " " * gap + rendered_right)
@@ -100,10 +111,10 @@ class Console:
 
     def field(self, label: str, value: Any, width: int = 11) -> None:
         prefix = f"  {label.ljust(width)} "
-        rendered = wrap(str(value), max(8, self.width - len(prefix)))
+        rendered = wrap(str(value), max(1, self.width - display_width(prefix)))
         self.line(f"  {self.style(label.ljust(width), '1')} {self.state(str(rendered[0]))}")
         for continuation in rendered[1:]:
-            self.line(" " * len(prefix) + continuation)
+            self.line(" " * display_width(prefix) + continuation)
 
     def state(self, value: str) -> str:
         code = STATE_COLORS.get(value)
@@ -114,28 +125,34 @@ class Console:
 
     def phase(self, marker: str, number: str, name: str, *, indent: int = 2) -> None:
         prefix = " " * indent + f"{marker} {number:>2}  "
-        lines = wrap(name, max(8, self.width - len(prefix)))
+        lines = wrap(name, max(1, self.width - display_width(prefix)))
         colored = self.style(marker, MARKER_COLORS.get(marker, "0"))
         self.line(" " * indent + f"{colored} {number:>2}  {lines[0]}")
         for continuation in lines[1:]:
-            self.line(" " * len(prefix) + continuation)
+            self.line(" " * display_width(prefix) + continuation)
 
     def focus(self, marker: str, number: str, name: str, *, indent: int = 0) -> None:
         prefix = " " * indent + f"{marker} {number} · "
-        lines = wrap(name, max(8, self.width - len(prefix)))
+        lines = wrap(name, max(1, self.width - display_width(prefix)))
         colored = self.style(marker, MARKER_COLORS.get(marker, "0"))
         self.line(" " * indent + f"{colored} {self.style(f'{number} · {lines[0]}', '1')}")
         for continuation in lines[1:]:
-            self.line(" " * len(prefix) + self.style(continuation, "1"))
+            self.line(" " * display_width(prefix) + self.style(continuation, "1"))
 
     def wrapped(self, value: str, indent: int = 2) -> None:
-        for line in wrap(value, self.width - indent):
-            self.line(" " * indent + line)
+        safe_indent = min(indent, max(0, self.width - 1))
+        for line in wrap(value, self.width - safe_indent):
+            self.line(" " * safe_indent + line)
 
     def action(self, command: str, description: str) -> None:
         command_width = min(18, max(10, self.width // 3))
+        available = max(1, self.width - 2)
+        if display_width(command) > command_width:
+            self.wrapped(command, 2)
+            self.wrapped(description, 4)
+            return
         prefix = f"  {self.style(command.ljust(command_width), '36')}"
-        lines = wrap(description, max(8, self.width - command_width - 2))
+        lines = wrap(description, max(1, available - command_width))
         self.line(prefix + lines[0])
         for continuation in lines[1:]:
             self.line(" " * (command_width + 2) + continuation)

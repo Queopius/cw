@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.install import _launcher_script, copy_runtime, install
-from cw.update.installation import InstallPaths
 from cw.core.build import git_build
+from cw.update.installation import InstallPaths
+from scripts.install import _launcher_script, copy_runtime, install
 
 
 class InstallerTests(unittest.TestCase):
@@ -42,9 +42,11 @@ class InstallerTests(unittest.TestCase):
 
             install(project, paths=paths, with_remote=True, remote_installer=fake_remote)
             current = paths.current.resolve()
-            self.assertEqual("0.18.3", current.name)
+            expected_version = (project / "VERSION").read_text(encoding="utf-8").strip()
+            self.assertEqual(expected_version, current.name)
             self.assertTrue((current / "python/httpx.py").is_file())
             self.assertTrue(previous.is_dir())
+
     def test_runtime_contains_source_build_fingerprint(self):
         project = Path(__file__).resolve().parents[1]
         expected = git_build(project)
@@ -83,12 +85,15 @@ class InstallerTests(unittest.TestCase):
             shutil.rmtree(source)
             completed = subprocess.run([str(launcher), "version", "--json"], env=environment, text=True, capture_output=True, check=True)
             expected = (project / "VERSION").read_text(encoding="utf-8").strip()
-            self.assertEqual(expected, json.loads(completed.stdout)["version"])
+            version = json.loads(completed.stdout)
+            self.assertEqual(expected, version["version"])
+            self.assertEqual(str(launcher.resolve()), version["executable"])
+            self.assertEqual("managed", version["install"])
             self.assertTrue((share / "versions" / expected).is_dir())
             modules = subprocess.run([
                 "python3", "-c",
                 "import cw.cli.commands.config, cw.cli.commands.execution, cw.cli.commands.lifecycle, cw.cli.commands.read, cw.cli.parser, cw.cli.runner",
-            ], cwd=home, env={**environment, "PYTHONPATH": str(current)}, text=True, capture_output=True)
+            ], cwd=home, env={**environment, "PYTHONPATH": str(current)}, text=True, capture_output=True, check=False)
             self.assertEqual(0, modules.returncode, modules.stderr)
 
 

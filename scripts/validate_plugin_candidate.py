@@ -411,7 +411,7 @@ def validation_errors(root: Path = ROOT) -> list[str]:
         "https://github.com/Queopius/cw/issues",
         "https://github.com/Queopius/cw/security/advisories/new",
         "Production MCP HTTPS | `NOT_DEPLOYED`",
-        "Core current and tested:** `0.18.3`",
+        f"Core current and locally tested:** `{core_version}`",
         "FUNCTIONAL PACKAGE READY — STAGING REAL PROJECT E2E PASS",
         "controlled source-install path",
         "codex plugin marketplace add",

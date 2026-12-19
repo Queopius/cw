@@ -14,14 +14,15 @@ from unittest.mock import patch
 from cw import __version__
 from cw.adapters.codex import CodexResult
 from cw.cli.main import _context, main
+from cw.core.diagnostics import load_diagnostic
 from cw.core.errors import CwError, ErrorCode
 from cw.core.models import WorkflowState
 from cw.core.state import save_state, transition
 from cw.core.utils import atomic_json
 from cw.execution.events import ExecutionEvent, ExecutionEventType, ExecutionState
 from cw.execution.runs import RunRecorder, new_run_id
-from cw.ui.console import Console
 from cw.planning.planner import Planner
+from cw.ui.console import Console
 from tests.helpers import TempRepo, result
 
 
@@ -377,6 +378,66 @@ class CliTests(unittest.TestCase):
         }, json.loads(output))
         approver.assert_called_once()
 
+    def test_plan_dry_run_without_preview_action_is_rejected_without_state_change(self):
+        import yaml
+
+        def snapshot():
+            selected = [
+                self.repo.root / ".codex/workflow/phases.yaml",
+                *(self.repo.root / ".cw").rglob("*.json"),
+            ]
+            return {
+                path.relative_to(self.repo.root).as_posix(): path.read_bytes()
+                for path in sorted(set(selected))
+                if path.is_file() and not path.is_symlink()
+                and not path.relative_to(self.repo.root).as_posix().startswith(".cw/logs/")
+            }
+
+        before = snapshot()
+        with patch("cw.cli.main.CodexAdapter.run_planner") as planner:
+            code, output = self.invoke("plan", "--dry-run", "--goal", "Build an API", "--output=json")
+        self.assertEqual(2, code)
+        self.assertIn("--dry-run is supported only", output)
+        self.assertEqual(before, snapshot())
+        planner.assert_not_called()
+
+    def test_human_approval_rejects_dry_run_without_mutation(self):
+        import yaml
+        from cw.agents.reviewer import run_review
+        from cw.core.workflow import load_workflow, workflow_hash, write_workflow
+        from tests.helpers import FakeAdapter
+
+        workflow_path = self.repo.root / ".codex/workflow/phases.yaml"
+        payload = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        payload["phases"][0]["requires_human_approval"] = True
+        write_workflow(workflow_path, payload)
+        self.repo.workflow = load_workflow(self.repo.root)
+        state = self.repo.state()
+        state["workflow_sha256"] = workflow_hash(workflow_path)
+        save_state(self.repo.root, state)
+        self.repo.artifact()
+        self.repo.ready()
+        run_review(
+            self.repo.root, self.repo.workflow, self.repo.workflow.phases[0],
+            self.repo.state(), FakeAdapter(result()),
+        )
+
+        def snapshot():
+            return {
+                path.relative_to(self.repo.root).as_posix(): path.read_bytes()
+                for path in sorted((self.repo.root / ".cw").rglob("*"))
+                if path.is_file() and not path.is_symlink()
+                and not path.relative_to(self.repo.root).as_posix().startswith(".cw/logs/")
+            }
+
+        before = snapshot()
+        code, output = self.invoke(
+            "review", "--human-approve", "--dry-run", "--output=json", "--expand",
+        )
+        self.assertEqual(before, snapshot())
+        self.assertEqual(2, code, output)
+        self.assertIn("--dry-run cannot be combined with --human-approve", output)
+
     def test_help_flag_uses_public_help(self):
         code, output = self.invoke("--help")
         self.assertEqual(0, code)
@@ -387,6 +448,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual("sample-app", json.loads(output)["project"])
         self.assertNotIn("\033[", output)
+
+    def test_validate_command_failure_does_not_change_workflow_counters(self):
+        before = self.repo.state()
+        code, output = self.invoke("validate", "--json")
+        validation = json.loads(output)
+        self.assertEqual(1, code)
+        self.assertFalse(validation["passed"])
+        self.assertIn("Readiness manifest is missing", validation["errors"][0])
+        self.assertEqual(before, self.repo.state())
+        self.assertIsNotNone(load_diagnostic(self.repo.root))
+
+        status_code, status_output = self.invoke("status", "--json")
+        status = json.loads(status_output)
+        self.assertEqual(0, status_code)
+        self.assertEqual(0, status["validation_attempt"])
+        self.assertIsNone(status["last_error"])
+        self.assertEqual([], list((self.repo.root / ".cw/validation").glob("*.json")))
 
     def test_status_error_is_compact(self):
         state = self.repo.state(); state["last_error"] = "REVIEWER_NETWORK_ERROR: failed\n" + "trace\n" * 50
@@ -545,6 +623,52 @@ class CliTests(unittest.TestCase):
             code, output = self.invoke("plan", "--goal", "Build a webhook handler", "--json")
         self.assertEqual(0, code)
         self.assertEqual("PROPOSED", json.loads(output)["status"])
+
+    def test_retry_output_distinguishes_semantic_result_from_recovered_infra_error(self):
+        import yaml
+        from cw.core.workflow import load_workflow, workflow_hash, write_workflow
+
+        workflow_path = self.repo.root / ".codex/workflow/phases.yaml"
+        payload = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        payload["phases"][0]["requires_human_approval"] = True
+        write_workflow(workflow_path, payload)
+        self.repo.workflow = load_workflow(self.repo.root)
+        self.repo.artifact()
+        self.repo.ready()
+        state = self.repo.state()
+        state["workflow_sha256"] = workflow_hash(workflow_path)
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "REVIEWER_INFRASTRUCTURE_ERROR: prior reviewer transport failure"
+        state["infrastructure_error"] = {
+            "error_code": "REVIEWER_INFRASTRUCTURE_ERROR",
+            "retryable": True,
+            "operation": "review",
+            "phase": self.repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-14T12:00:00Z",
+            "legacy": False,
+        }
+        save_state(self.repo.root, state)
+        response = {
+            "decision": "HUMAN_REVIEW_REQUIRED",
+            "summary": "The phase review is valid and requires the human gate.",
+            "blocking_issues": [],
+            "criteria": [{
+                "id": "P1-001", "status": "PASS", "evidence": ["docs/phase-1.md:1 evidence"],
+            }],
+            "blocking_criteria": [],
+        }
+        with patch("cw.cli.main.CodexAdapter.run_reviewer", return_value=CodexResult(response, "")):
+            code, output = self.invoke("retry", "--output=json", "--expand")
+        self.assertEqual(3, code)
+        envelope = json.loads(output)
+        self.assertEqual("blocked", envelope.get("status"), output)
+        report = envelope["data"]
+        self.assertEqual("HUMAN_REVIEW_REQUIRED", report["decision"])
+        self.assertEqual("SEMANTIC_REVIEW", report["classification"])
+        self.assertEqual("REVIEWER_INFRASTRUCTURE_ERROR", report["recovered_error_code"])
+        self.assertEqual("HUMAN_REVIEW_REQUIRED", self.repo.state()["status"])
+        self.assertIsNone(self.repo.state()["infrastructure_error"])
+        self.assertIn("human_review_required", [event["action"] for event in self.repo.state()["history"]])
 
     def test_planner_infrastructure_failure_is_retryable_without_losing_goal(self):
         from cw.core.state import initial_state

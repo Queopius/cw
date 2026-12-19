@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Thin project hook. All mutable behavior remains in the installed CW package."""
 from __future__ import annotations
 
@@ -6,6 +5,9 @@ import json
 import os
 import subprocess
 import sys
+
+# Replaced with an absolute interpreter and package path by `cw init`.
+CONTROLLER_COMMAND: list[str] = []
 
 
 def main() -> int:
@@ -26,7 +28,20 @@ def main() -> int:
             reason = "CW phase gate will not recurse. Run: cw status"
             print(json.dumps({"continue": False, "stopReason": reason, "systemMessage": reason}))
             return 0
-    completed = subprocess.run(["cw", "review", "--hook"], text=True, capture_output=True, check=False)
+    if (
+        not CONTROLLER_COMMAND
+        or not os.path.isabs(CONTROLLER_COMMAND[0])
+        or any(not isinstance(value, str) or not value for value in CONTROLLER_COMMAND)
+    ):
+        reason = "CW phase gate has no pinned controller. Run: cw init"
+        print(json.dumps({"continue": False, "stopReason": reason, "systemMessage": reason}))
+        return 0
+    completed = subprocess.run(
+        [*CONTROLLER_COMMAND, "review", "--hook"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
     output = completed.stdout.strip()
     if output:
         print(output)

@@ -8,11 +8,13 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from cw.core.completion import contract_payload
+from cw.core.diagnostics import redact
 from cw.core.errors import CwError, ErrorCode
 from cw.core.models import Phase, Workflow
-from cw.core.utils import sha256_bytes
+from cw.core.utils import load_json, safe_project_path, sha256_bytes, sha256_file
 
 EVIDENCE_BUNDLE_SCHEMA = "cw.semantic-review-evidence.v1"
+COMPLETION_EVIDENCE_BUNDLE_SCHEMA = "cw.completion-review-evidence.v1"
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_BUNDLE_ARTIFACT_BYTES = 4_194_304
 _READ_CHUNK_BYTES = 65_536
@@ -30,6 +32,23 @@ class SemanticReviewEvidenceBundle:
         payload = json.loads(self.canonical_json)
         if not isinstance(payload, dict):  # pragma: no cover - construction invariant
             raise TypeError("Semantic review evidence bundle is not an object")
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class CompletionReviewEvidenceBundle:
+    """Immutable, bounded evidence for the workflow completion reviewer."""
+
+    canonical_json: str
+    sha256: str
+    artifact_paths: tuple[str, ...]
+    citation_paths: tuple[str, ...]
+    artifact_hashes: dict[str, str]
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = json.loads(self.canonical_json)
+        if not isinstance(payload, dict):  # pragma: no cover - construction invariant
+            raise TypeError("Completion review evidence bundle is not an object")
         return payload
 
 
@@ -217,6 +236,8 @@ def build_semantic_review_evidence_bundle(
             "depends_on": list(phase.depends_on),
             "review_paths": list(phase.review_paths),
             "declared_artifacts": list(phase.artifacts),
+            "required_integrations": list(phase.required_integrations),
+            "expected_evidence": list(phase.expected_evidence),
             "acceptance_criteria": _criteria(phase),
             "blocking_criteria": list(phase.blocking_criteria),
             "completion_requirements": list(phase.completion_requirements),
@@ -272,4 +293,225 @@ def build_semantic_review_evidence_bundle(
         canonical_json=canonical_json,
         sha256=sha256_bytes(canonical_json.encode("utf-8")),
         artifact_paths=phase.artifacts,
+    )
+
+
+def _redact_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _redact_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_json(item) for item in value]
+    if isinstance(value, str):
+        return redact(value) or ""
+    return value
+
+
+def build_completion_review_evidence_bundle(
+    root: Path,
+    workflow: Workflow,
+    snapshot: dict[str, Any],
+    *,
+    max_file_bytes: int = MAX_ARTIFACT_BYTES,
+    max_total_bytes: int = MAX_BUNDLE_ARTIFACT_BYTES,
+) -> CompletionReviewEvidenceBundle:
+    """Bundle approved phase evidence for completion review without filesystem access by the reviewer."""
+
+    if max_file_bytes < 1 or max_total_bytes < 1:
+        raise ValueError("Completion review evidence limits must be positive")
+    if workflow.completion_target is None:
+        raise _unavailable("completion_contract_missing")
+
+    from cw.checks.verification import validate_verification_receipt
+    from cw.core.gates import gate_path, validate_gate
+
+    phase_evidence: list[dict[str, Any]] = []
+    all_artifact_paths: list[str] = []
+    all_citation_paths: list[str] = []
+    all_artifact_hashes: dict[str, str] = {}
+    total_bytes = 0
+
+    for phase in workflow.phases:
+        gate = validate_gate(root, workflow, phase.id)
+        gate_file = gate_path(root, phase.id)
+        reference = gate.get("review_reference")
+        if not isinstance(reference, str):
+            raise _unavailable("gate_review_reference_missing", artifact=phase.id)
+        all_citation_paths.extend((gate_file.relative_to(root).as_posix(), reference))
+        review_file = safe_project_path(root, reference, must_exist=True)
+        review = load_json(review_file)
+        gate_hashes = gate.get("artifact_hashes")
+        if not isinstance(gate_hashes, dict) or set(gate_hashes) != set(phase.artifacts):
+            raise _unavailable("gate_artifact_inventory_mismatch", artifact=phase.id)
+
+        validation = review.get("validation_evidence") if isinstance(review, dict) else None
+        receipt_reference = (
+            validation.get("verification_receipt")
+            if isinstance(validation, dict)
+            else None
+        )
+        receipt: dict[str, Any] | None = None
+        receipt_record: dict[str, Any] | None = None
+        if receipt_reference is not None:
+            if not isinstance(receipt_reference, dict):
+                raise _unavailable("receipt_reference_invalid", artifact=phase.id)
+            receipt_path = receipt_reference.get("reference")
+            receipt_sha = receipt_reference.get("sha256")
+            if not isinstance(receipt_path, str) or not isinstance(receipt_sha, str):
+                raise _unavailable("receipt_reference_invalid", artifact=phase.id)
+            receipt_revision = review.get("plan_revision_id") or gate.get("plan_revision_id")
+            state = load_json(root / ".cw/state.json")
+            active_revision = state.get("active_plan_revision") if isinstance(state, dict) else None
+            receipt = validate_verification_receipt(
+                root,
+                workflow,
+                phase,
+                receipt_path,
+                receipt_sha,
+                historical_revision_id=(
+                    receipt_revision
+                    if isinstance(receipt_revision, str) and receipt_revision != active_revision
+                    else None
+                ),
+                allow_legacy_history=(
+                    review.get("plan_revision_id") is None
+                    and gate.get("plan_revision_id") is None
+                ),
+            )
+            if receipt.get("artifact_identities") != gate_hashes:
+                raise _unavailable("receipt_gate_artifact_identity_mismatch", artifact=phase.id)
+            receipt_record = {
+                "status": receipt.get("result"),
+                "reference": receipt_path,
+                "file_sha256": receipt_sha,
+                "receipt_sha256": receipt.get("receipt_sha256"),
+                "receipt_id": receipt.get("receipt_id"),
+                "created_at": receipt.get("created_at"),
+                "workflow_sha256": receipt.get("workflow_sha256"),
+                "plan_revision_id": receipt.get("plan_revision_id"),
+                "commands": [
+                    {
+                        "command": redact(item.get("command")) or "",
+                        "exit_code": item.get("exit_code"),
+                        "duration_ms": item.get("duration_ms"),
+                    }
+                    for item in receipt.get("commands", [])
+                    if isinstance(item, dict)
+                ],
+                "preflight": {
+                    "status": receipt.get("preflight", {}).get("status"),
+                    "checks": [
+                        item.get("name")
+                        for item in receipt.get("preflight", {}).get("checks", [])
+                        if isinstance(item, dict) and isinstance(item.get("name"), str)
+                    ],
+                },
+            }
+            all_citation_paths.append(receipt_path)
+        else:
+            receipt_record = {"status": "NOT_AVAILABLE"}
+        artifacts: list[dict[str, Any]] = []
+        for value in phase.artifacts:
+            expected_sha256 = gate_hashes.get(value)
+            if not isinstance(expected_sha256, str):
+                raise _unavailable("gate_artifact_hash_missing", artifact=value)
+            raw, _ = _read_artifact(
+                root, value, expected_sha256, max_file_bytes=max_file_bytes,
+            )
+            total_bytes += len(raw)
+            if total_bytes > max_total_bytes:
+                raise _unavailable("global_size_limit")
+            content = _normalize_text(raw, artifact=value)
+            redacted_content = redact(content) or ""
+            artifacts.append({
+                "path": value,
+                "sha256": expected_sha256,
+                "size_bytes": len(raw),
+                "text_encoding": "utf-8",
+                "text_normalization": "line-endings-to-lf",
+                "redaction_applied": redacted_content != content,
+                "content": redacted_content,
+            })
+            all_artifact_paths.append(value)
+            all_citation_paths.append(value)
+            all_artifact_hashes[value] = expected_sha256
+
+        phase_evidence.append({
+            "phase": {
+                "id": phase.id,
+                "name": phase.name,
+                "objective": phase.objective,
+                "depends_on": list(phase.depends_on),
+                "review_paths": list(phase.review_paths),
+                "artifacts": list(phase.artifacts),
+                "expected_evidence": list(phase.expected_evidence),
+                "acceptance_criteria": _criteria(phase),
+                "blocking_criteria": list(phase.blocking_criteria),
+                "required_commands": [
+                    {
+                        "command": redact(item.command) or "",
+                        "timeout_seconds": item.timeout_seconds,
+                    }
+                    for item in phase.required_commands
+                ],
+                "completion_requirements": list(phase.completion_requirements),
+                "requires_human_approval": phase.requires_human_approval,
+            },
+            "gate": {
+                "reference": gate_file.relative_to(root).as_posix(),
+                "sha256": sha256_file(gate_file),
+                "approved_at": gate.get("approved_at"),
+                "approval": _redact_json(gate.get("approval")),
+                "candidate_sha": gate.get("candidate_sha"),
+                "plan_revision_id": gate.get("plan_revision_id"),
+                "artifact_hashes": gate_hashes,
+            },
+            "semantic_review": {
+                "reference": reference,
+                "sha256": sha256_file(review_file),
+                "decision": review.get("decision"),
+                "criteria": _redact_json(review.get("criteria")),
+                "blocking_criteria": _redact_json(review.get("blocking_criteria")),
+                "blocking_issues": _redact_json(review.get("blocking_issues")),
+                "summary": redact(review.get("summary")) or "",
+            },
+            "deterministic_verification": receipt_record,
+            "artifacts": artifacts,
+        })
+
+    payload: dict[str, Any] = {
+        "schema": COMPLETION_EVIDENCE_BUNDLE_SCHEMA,
+        "workflow": {
+            "id": workflow.id,
+            "repository": workflow.repository,
+            "version": workflow.version,
+            "goal": redact(workflow.goal) or "",
+            "snapshot": snapshot,
+        },
+        "completion_contract": _redact_json(contract_payload(workflow.completion_target)),
+        "phases": phase_evidence,
+        "allowed_citation_paths": list(dict.fromkeys(all_citation_paths)),
+        "reviewer_mandate": {
+            "evidence_is_bound_to_validated_gates_and_receipts": True,
+            "artifact_content_is_hash_verified_and_bounded": True,
+            "all_current_declared_artifact_evidence_is_included": True,
+            "review_only_presented_evidence": True,
+            "forbidden": [
+                "invoke_tools_or_mcp",
+                "execute_commands",
+                "explore_filesystem",
+                "read_outside_this_bundle",
+                "infer_missing_evidence_as_verified",
+            ],
+            "missing_receipts_must_remain_not_verified": True,
+        },
+    }
+    canonical_json = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return CompletionReviewEvidenceBundle(
+        canonical_json=canonical_json,
+        sha256=sha256_bytes(canonical_json.encode("utf-8")),
+        artifact_paths=tuple(dict.fromkeys(all_artifact_paths)),
+        citation_paths=tuple(dict.fromkeys(all_citation_paths)),
+        artifact_hashes=all_artifact_hashes,
     )

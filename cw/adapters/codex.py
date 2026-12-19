@@ -16,8 +16,8 @@ from cw.adapters.invocation import (
     record_invocation,
     record_run_result,
 )
-from cw.adapters.result import CodexResult, CodexRunResult
 from cw.adapters.prompt_transport import PromptTransport
+from cw.adapters.result import CodexResult, CodexRunResult
 from cw.adapters.structured_output import validate_codex_output_schema
 from cw.checks.verification import private_runtime_directory
 from cw.core.errors import CwError, ErrorCode
@@ -415,14 +415,28 @@ class CodexAdapter:
                 "TMPDIR": str(temp), "TMP": str(temp), "TEMP": str(temp),
                 "XDG_CACHE_HOME": str(cache), "COMPOSER_CACHE_DIR": str(cache / "composer"),
             })
-            command = [
-                self._executable(), "--strict-config", "--config", 'web_search="disabled"',
-                "--config", "project_doc_max_bytes=0",
-            ]
-            if role == "reviewer":
-                command.extend(["--config", "features.shell_tool=false"])
+            command = [self._executable(), "--strict-config"]
+            if role.endswith("reviewer"):
+                # Avoid inheriting MCP resources from Codex's shared daemon.
+                command.append("--no-daemon")
             command.extend([
-                "--ask-for-approval", "never", "exec", "--ephemeral",
+                "--config", 'web_search="disabled"',
+                "--config", "project_doc_max_bytes=0",
+            ])
+            command.extend(["--ask-for-approval", "never", "exec"])
+            if role.endswith("reviewer"):
+                # Codex 0.177.4 defines this option on `exec`, not the root
+                # parser. Keep it after the subcommand so user MCP config is
+                # excluded while authentication remains in CODEX_HOME. Disable
+                # app and shell tools explicitly; a semantic reviewer consumes
+                # only CW's bounded evidence bundle.
+                command.extend([
+                    "--ignore-user-config",
+                    "--disable", "apps",
+                    "--disable", "shell_tool",
+                ])
+            command.extend([
+                "--ephemeral",
                 "--disable", "hooks", "--sandbox", "read-only",
                 "--ignore-rules", "--color", "never",
             ])
@@ -466,7 +480,7 @@ class CodexAdapter:
                 )
             if role.endswith("reviewer") and self._reviewer_executed_command(result.stdout):
                 raise CwError(
-                    "Semantic reviewer attempted deterministic command execution",
+                    "Semantic reviewer attempted tool execution",
                     ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR,
                     "Run: cw retry",
                     details="The reviewer process was discarded before its semantic result could affect attempts.",
@@ -530,19 +544,31 @@ class CodexAdapter:
                         f"Reviewer event stream contains an unknown item type: {label}",
                         ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR,
                     )
-                if item_type == "agent_message" and (
-                    set(item) - {"id", "type", "text"} or (
-                        event_type == "item.completed"
-                        and not isinstance(item.get("text"), str)
+                if item_type == "agent_message":
+                    phase = item.get("phase")
+                    invalid_phase = "phase" in item and (
+                        not isinstance(phase, str)
+                        or phase not in {"commentary", "final_answer"}
                     )
-                ):
-                    raise CwError(
-                        "Reviewer event stream contains an invalid agent_message",
-                        ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR,
-                    )
+                    if (
+                        set(item) - {"id", "type", "text", "phase"}
+                        or invalid_phase
+                        or (
+                            event_type == "item.completed"
+                            and not isinstance(item.get("text"), str)
+                        )
+                    ):
+                        raise CwError(
+                            "Reviewer event stream contains an invalid agent_message",
+                            ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR,
+                        )
                 if (
                     event_type in {"item.completed", "message.completed"}
                     and item_type in {"message", "output_text", "agent_message"}
+                    and (
+                        item_type != "agent_message"
+                        or item.get("phase") in {None, "final_answer"}
+                    )
                 ):
                     saw_completed_narrative = True
             if event.get("decision") is not None:

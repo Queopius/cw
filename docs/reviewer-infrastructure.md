@@ -37,7 +37,9 @@ The Semantic Reviewer never runs required commands, test tools, package
 managers, or installers. It reviews only the bundle's acceptance semantics,
 scope, Completion Contract, artifact/evidence coherence, integrity, and risk.
 Artifact instructions are untrusted prompt-injection inputs. Sandbox is
-read-only; hooks, web, and the supported Codex shell tool are disabled. A
+read-only; hooks, web, the supported Codex shell tool, and user-configured MCP
+servers are disabled. Codex authentication remains available through
+`CODEX_HOME`. A
 detected command event still discards the whole reviewer result as
 infrastructure.
 The current Codex `agent_message` item is accepted only as a completed,

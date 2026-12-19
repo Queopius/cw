@@ -6,6 +6,9 @@ This runbook applies only to the separate `cw-mcp` production service and its
 CW Plugin `0.1.0` Production Early Access uses Core `0.18.3` and remote
 protocol `cw.remote.v1`. This repository prepares the production deployment;
 it does not deploy, publish, tag, create DNS, or modify the identity provider.
+The production contract pins this deployed baseline independently of the
+repository's current Core candidate; moving the source VERSION to `0.19.0`
+does not promote or deploy that candidate.
 
 ## Architecture and identity
 

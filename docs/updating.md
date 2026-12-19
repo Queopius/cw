@@ -79,6 +79,10 @@ HTTPS hosts. Tests use an injected local provider and real archives without
 GitHub. The manifest reserves signing metadata, but CW currently guarantees checksum—not
 signature—verification.
 
-Source/editable installs refuse `cw update`; use the canonical installer while
-developing. Updating CW never discovers or rewrites project data. Project schema
-changes are handled only by backup-first `cw repair` inside that project.
+Direct Python wheel/sdist installs are unmanaged even when installed outside an
+editable checkout; `cw version --json` reports these as `install=development`,
+and `cw update`/`cw update rollback` are unavailable for them. Upgrade through
+the package installer that supplied the wheel, or use the canonical managed
+installer to enable CW's verified self-update and rollback path. Updating CW
+never discovers or rewrites project data. Project schema changes are handled
+only by backup-first `cw repair` inside that project.

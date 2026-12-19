@@ -27,7 +27,10 @@ Implementer network access is denied by default through Codex's documented
 `sandbox_workspace_write.network_access` override. CW also disables web search
 for that invocation unless project policy explicitly allows network access. The
 reviewer remains read-only and has web search disabled so its decision is based
-only on the prepared evidence bundle. Planner and reviewer also set
+only on the prepared evidence bundle. Reviewer processes also ignore user
+`config.toml`; Codex still reads authentication from `CODEX_HOME`, but unrelated
+global MCP integrations cannot prevent a local evidence review from starting.
+Planner and reviewer also set
 `project_doc_max_bytes=0`
 so repository `AGENTS.md` content is treated as scoped evidence rather than
 ambient instructions; the implementer still loads the managed workflow section.
@@ -55,6 +58,9 @@ when approved, one gate produced through a consistent hook transition. CW checks
 the state/history delta, every configured criterion, the gate-to-review link,
 the required human-approval type, and the complete artifact hash set. A mismatch
 sets `PROTECTED_PATH_MODIFIED` and fails closed; it is not automatically retryable.
+`cw error` reports the changed protected paths or the names of the state/phase
+contract components that failed the comparison. It withholds field values from
+that diagnostic; history mismatches identify the first changed event index.
 
 The immutable phase-contract fingerprint contains the current phase definition,
 criteria, dependencies, relevant policy, and human/integration requirements. It

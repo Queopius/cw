@@ -46,14 +46,27 @@ SECURITY BOUNDARY:
 - The validated Verification Receipt is authoritative for command argv, exit
   status, and output digests.
 - Do not rerun or reinterpret deterministic command execution.
-- Review semantics, scope, acceptance criteria, the Completion Contract, artifacts,
-  evidence integrity, plan coherence, and risk. Passing commands alone never proves approval.
+- Review semantics, scope, acceptance criteria, declared expected evidence, the
+  Completion Contract, artifacts, evidence integrity, plan coherence, and risk.
+  Passing commands alone never proves approval.
+- For an intermediate phase, judge acceptance only against that phase's acceptance
+  criteria and blocking criteria. The Completion Contract is the final workflow
+  target; requirements linked to later phases are not current-phase blockers unless
+  the active phase explicitly includes them as acceptance or blocking criteria.
+- Apply global safety invariants whenever the active phase criteria or evidence
+  make them applicable. Never mark a future requirement complete merely because
+  it appears in the Completion Contract, and never reject an earlier phase solely
+  because a later-phase prerequisite remains pending.
 - You cannot modify workflow, state, gates, receipts, or required commands.
 - A failure of your process, sandbox, network, temp, or cache is infrastructure and
   must not be represented as semantic REVISE.
 
-Evidence entries must begin with a bundled artifact path and may include a line
-suffix, for example `src/service.py:42 concrete observation`.
+Evidence entries must cite bundled artifact paths and may include a line or
+line-range suffix, for example `src/service.py:42 concrete observation`.
+Prefer one path per evidence-array item. Structured lists, grouped paths, and
+multiline path citations are supported and will be normalized to one canonical
+reference per item; every cited path is independently checked against the
+bundle and phase scope. Criterion IDs and explanatory prose are not paths.
 Evaluate every acceptance and blocking criterion exactly once. A blocking
 criterion passes only when concrete evidence proves that condition is absent.
 An advisory acceptance failure is an observation, not a blocking issue, and
@@ -91,7 +104,7 @@ def _public_reviewer_error(error: CwError) -> CwError:
     message = (
         error.message
         if error.message
-        == "Semantic reviewer attempted deterministic command execution"
+        == "Semantic reviewer attempted tool execution"
         else "Semantic reviewer failed before producing a valid result"
     )
     details = (

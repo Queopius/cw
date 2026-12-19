@@ -77,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _common(plan, suppress_defaults=True)
-    plan.add_argument("action", nargs="?", choices=("show", "approve", "rebuild", "rebaseline", "amend"))
+    plan.add_argument("action", nargs="?", choices=("show", "approve", "rebuild", "rebaseline", "amend", "import"))
     plan.add_argument(
         "rebaseline_action", nargs="?", choices=("recover",),
         help="Recover an explicitly selected REVISE review after a proven repair --reopen",
@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--goal")
     plan.add_argument(
         "--file",
-        help="Repository-relative corrected workflow (JSON or safe single-document YAML) for plan amend",
+        help="Repository-relative workflow document for plan import or amend",
     )
     plan.add_argument(
         "--expected-workflow-sha256",

@@ -18,8 +18,8 @@ stored diagnostic proves that retry is safe.
 | `INVALID_STATE` | Persisted state cannot support the requested operation | No | `cw explain`; use `cw repair` only when directed |
 | `STATE_INCONSISTENT` | Cached state contradicts validated workflow evidence | No | `cw repair`, then `cw status` |
 | `INVALID_GATE` | Approval evidence, dependencies, review, or artifact hashes fail validation | No | Inspect evidence; explicitly reopen only when necessary |
-| `PROTECTED_PATH_MODIFIED` | An implementation session changed protected workflow inputs/evidence | No | Inspect `cw error`; reconcile trusted metadata or reopen deliberately |
-| `HOOK_UNTRUSTED` | Codex has not trusted the repository Stop hook | No | Inspect and trust the hook through Codex |
+| `PROTECTED_PATH_MODIFIED` | An implementation session changed protected workflow inputs/evidence | No | Inspect field/component names in `cw error`; reconcile trusted metadata or reopen deliberately |
+| `HOOK_UNTRUSTED` | Codex has not trusted the Stop hook, or the hook is not pinned to the active controller | No | Trust the hook through Codex; if it is unpinned, run `cw init` and inspect `cw doctor` |
 | `SCHEMA_VALIDATION_ERROR` | A CW document does not match its schema/structural contract | No | Repair supported legacy data or restore valid metadata |
 | `SCHEMA_VERSION_ERROR` | Data uses an unsupported older/newer schema | No | Upgrade CW or run supported migration; never downgrade future data |
 | `LOCKED` | Another mutating operation/session owns the project | Context | Wait; inspect an interrupted run before repair |
