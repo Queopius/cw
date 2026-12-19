@@ -14,11 +14,11 @@ small surface-level changes.
 
 ## Current versions
 
-- **CW Core / CLI**: `0.18.3`
-- **CW Plugin**: `0.1.0` (unpublished functional-package candidate)
+- **CW Core / CLI**: `0.19.0`
+- **CW Plugin**: `0.1.0` (published asset immutable; current source unpublished)
 - **Remote protocol**: `cw.remote.v1`
 
-The plugin version is intentionally independent. A Core `0.18.3` release can be
+The plugin version is intentionally independent. A Core `0.18.4` release can be
 released without `0.1.x` changes when only core behavior changed. A plugin fix,
 for example a metadata or skill clarification, can move to `0.1.1` without
 requiring a core point release.

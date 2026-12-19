@@ -76,7 +76,7 @@ class PluginCandidateTests(unittest.TestCase):
         plugin_version = (PLUGIN / "VERSION").read_text(encoding="utf-8").strip()
         compatibility = self.capabilities["compatibility"]
         self.assertEqual("0.1.0", plugin_version)
-        self.assertEqual("0.18.3", (ROOT / "VERSION").read_text(encoding="utf-8").strip())
+        self.assertEqual("0.19.0", (ROOT / "VERSION").read_text(encoding="utf-8").strip())
         self.assertEqual(plugin_version, self.manifest["version"])
         self.assertEqual(plugin_version, compatibility["plugin_version"])
         self.assertEqual("0.14.0", compatibility["cw_core"]["minimum"])
@@ -91,7 +91,10 @@ class PluginCandidateTests(unittest.TestCase):
             self.capabilities["compatibility"]["plugin_version"],
         )
         self.assertEqual("cw.remote.v1", self.capabilities["compatibility"]["remote_protocol"]["required"])
-        self.assertEqual("0.18.3", self.capabilities["compatibility"]["cw_core"]["current_tested"])
+        self.assertEqual(
+            (ROOT / "VERSION").read_text(encoding="utf-8").strip(),
+            self.capabilities["compatibility"]["cw_core"]["current_tested"],
+        )
 
     def test_capability_discovery_has_exact_accepted_mcp_surface(self) -> None:
         declared = {

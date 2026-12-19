@@ -89,8 +89,11 @@ program review](completion-contracts.md).
 ## Implementation session boundary
 
 The implementer cannot update state. It works only on the current phase, creates
-`.cw/runtime/READY_FOR_REVIEW.json`, and stops. The Stop hook delegates to the
-installed `cw review --hook`; it writes mutable data only under `.cw`.
+`.cw/runtime/READY_FOR_REVIEW.json`, and stops. `cw init` writes the Stop hook
+with an absolute Python interpreter and the exact CW package location already
+loaded by that invocation. `cw start` checks that binding before it creates a
+session, so a stale or PATH-resolved controller fails closed. The hook writes
+mutable data only under `.cw`.
 CW snapshots protected workflow metadata around that session and admits only the
 precise state, history, review, and gate delta produced by a valid current-phase
 review. Any other protected mutation stops the workflow in `ERROR`.

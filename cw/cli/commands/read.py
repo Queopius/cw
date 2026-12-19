@@ -19,6 +19,7 @@ from cw.application.status import git_branch as application_git_branch
 from cw.application.status import project_status as application_project_status
 from cw.checks.deterministic import load_readiness
 from cw.core.audit import audit_history
+from cw.core.build import configured_controller_hook
 from cw.core.diagnostics import (
     legacy_diagnostic,
     load_diagnostic,
@@ -278,17 +279,16 @@ def doctor_checks(
             checks.append({"section": "Security", "name": "Readiness session", "status": "neutral", "detail": "none"})
         checks.append({"section": "Security", "name": ".codex runtime writes", "status": "neutral", "detail": "not required"})
         checks.append({"section": "Security", "name": "Hook trust", "status": "neutral", "detail": "managed by Codex; run /hooks if prompted"})
-        hooks_file = root / ".codex/hooks.json"
         hook_script = root / ".codex/hooks/phase_gate.py"
-        try:
-            hooks_document = load_json(hooks_file)
-            stop_configured = isinstance(hooks_document, dict) and bool(hooks_document.get("hooks", {}).get("Stop"))
-        except CwError:
-            stop_configured = False
+        controller_pinned = hook_script.is_file() and configured_controller_hook(root)
         checks.append({
             "section": "Hooks", "name": "CW Stop hook",
-            "status": "pass" if stop_configured and hook_script.is_file() else "error",
-            "detail": "configured" if stop_configured and hook_script.is_file() else "missing or invalid",
+            "status": "pass" if controller_pinned else "error",
+            "detail": (
+                "pinned to the active controller"
+                if controller_pinned
+                else "missing, invalid, or not pinned to the active controller"
+            ),
         })
         checks.append({
             "section": "Hooks", "name": "External lifecycle hooks",

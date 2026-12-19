@@ -195,6 +195,8 @@ class SemanticReviewEvidenceBundleTests(unittest.TestCase):
         phase = replace(
             phase,
             required_commands=(command,),
+            required_integrations=("vercel",),
+            expected_evidence=("A verified test report demonstrates the result",),
             completion_requirements=("DELIVERED",),
         )
         workflow = replace(
@@ -240,10 +242,14 @@ class SemanticReviewEvidenceBundleTests(unittest.TestCase):
 
         self.assertIn("P1-001", prompt)
         self.assertIn("docs/phase-1.md", prompt)
+        self.assertIn("A verified test report demonstrates the result", prompt)
+        self.assertIn('"required_integrations":["vercel"]', prompt)
         self.assertIn('"exit_code":0', prompt)
         self.assertIn("DELIVERED", prompt)
         self.assertIn("NEVER calculate or recalculate hashes", prompt)
         self.assertIn("NEVER explore or read the filesystem", prompt)
+        self.assertIn("judge acceptance only against that phase's acceptance", prompt)
+        self.assertIn("never reject an earlier phase solely", prompt)
 
     def test_complete_bundle_allows_normal_semantic_flow_without_commands(self) -> None:
         adapter = CapturingAdapter()

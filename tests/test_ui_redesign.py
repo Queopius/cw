@@ -10,14 +10,16 @@ from unittest.mock import patch
 
 from cw.core.severity import CriterionSeverity
 from cw.ui.console import Console, emit_json
+from cw.ui.layout import display_width, wrap
 from cw.ui.progress import progress_bar, progress_percentage
 from cw.ui.renderers import (
     render_doctor,
+    render_error,
+    render_help,
     render_history,
     render_review_result,
     render_status,
 )
-
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ui"
 
@@ -86,6 +88,35 @@ class ProgressRenderingTests(unittest.TestCase):
         output = render(render_status, status_data(), width=40)
         self.assertLessEqual(max(map(len, output.splitlines())), 40)
         self.assertIn("CURRENT PHASE", output)
+
+    def test_layout_counts_wide_and_combining_characters(self) -> None:
+        self.assertEqual(4, display_width("A界e\u0301"))
+        self.assertEqual(["界界", "界界", "x"], wrap("界界界界x", 4))
+        self.assertEqual(["Maximum      10 phases"], wrap("Maximum      10 phases", 80))
+
+    def test_narrow_views_wrap_long_values_and_help_rows(self) -> None:
+        data = status_data()
+        data.update(
+            project="プロジェクト名-very-long-project-name-with-no-breaks",
+            branch="integration/cw-0.19.0-stabilization-direct",
+        )
+        data["phases"][1]["name"] = "顧客認証基盤の実装と監査ログ保全"
+        error = (
+            {"code": "REVIEWER_NETWORK_ERROR_WITH_A_LONG_SUFFIX", "message": "offline"},
+            {"retryable": False, "diagnostic": "x" * 90},
+        )
+        for width in (20, 24, 36, 40, 64):
+            for renderer, args in (
+                (render_status, (data,)),
+                (render_help, ()),
+                (render_error, error),
+            ):
+                with self.subTest(width=width, renderer=renderer.__name__):
+                    output = render(renderer, *args, width=width)
+                    self.assertLessEqual(
+                        max(map(display_width, output.splitlines())),
+                        width,
+                    )
 
 
 class SemanticRenderingTests(unittest.TestCase):

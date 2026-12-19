@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from hashlib import sha256
 from pathlib import Path
@@ -965,10 +967,127 @@ class AcceptanceHarnessTests(unittest.TestCase):
             with patch("scripts.run_acceptance.process_is_alive", return_value=False):
                 self.assertFalse(_managed_child_is_running(991, proc_root=proc_root.parent))
             (proc_root / "stat").unlink()
-            with patch("scripts.run_acceptance.process_is_alive", side_effect=[True, False]):
+            empty_process_table = subprocess.CompletedProcess(["ps"], 0, "", "")
+            with patch(
+                "scripts.run_acceptance.process_is_alive", side_effect=[True, False],
+            ), patch(
+                "scripts.run_acceptance.subprocess.run", return_value=empty_process_table,
+            ) as ps:
+                # The fake procfs file is gone, so the helper must use its
+                # macOS-style process-table fallback. Keep that probe isolated
+                # from whichever process happens to own PID 991 on the runner.
                 self.assertFalse(_managed_child_is_running(991, proc_root=proc_root.parent))
-            with patch("scripts.run_acceptance.process_is_alive", side_effect=[True, True]):
+                ps.assert_called_once_with(
+                    ["ps", "-o", "state=", "-p", "991"],
+                    text=True, encoding="utf-8", errors="replace",
+                    capture_output=True, timeout=1, check=False,
+                )
+            with patch(
+                "scripts.run_acceptance.process_is_alive", side_effect=[True, True],
+            ), patch(
+                "scripts.run_acceptance.subprocess.run", return_value=empty_process_table,
+            ) as ps:
+                # If the empty process-table result races with a still-live
+                # (or reused) PID, the conservative liveness recheck wins.
                 self.assertTrue(_managed_child_is_running(991, proc_root=proc_root.parent))
+                ps.assert_called_once()
+
+    def test_missing_procfs_uses_process_table_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root = Path(temporary) / "missing-proc"
+            for state, expected in (("Z\n", False), ("S\n", True)):
+                with self.subTest(state=state), patch(
+                    "scripts.run_acceptance.process_is_alive", return_value=True,
+                ), patch(
+                    "scripts.run_acceptance.subprocess.run",
+                    return_value=subprocess.CompletedProcess(
+                        ["ps"], 0, state, "",
+                    ),
+                ) as ps:
+                    self.assertIs(expected, _managed_child_is_running(991, proc_root=proc_root))
+                    ps.assert_called_once()
+
+    def test_missing_procfs_probe_failure_remains_fail_closed(self):
+        with tempfile.TemporaryDirectory() as temporary, patch(
+            "scripts.run_acceptance.process_is_alive", return_value=True,
+        ), patch(
+            "scripts.run_acceptance.subprocess.run", side_effect=FileNotFoundError,
+        ):
+            self.assertTrue(
+                _managed_child_is_running(991, proc_root=Path(temporary) / "missing-proc")
+            )
+
+    def test_missing_procfs_empty_probe_rechecks_process_after_exit_race(self):
+        with tempfile.TemporaryDirectory() as temporary, patch(
+            "scripts.run_acceptance.process_is_alive", side_effect=[True, False],
+        ), patch(
+            "scripts.run_acceptance.subprocess.run",
+            return_value=subprocess.CompletedProcess(["ps"], 0, "", ""),
+        ):
+            self.assertFalse(
+                _managed_child_is_running(991, proc_root=Path(temporary) / "missing-proc")
+            )
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX fork and wait semantics")
+    def test_missing_procfs_distinguishes_live_zombie_reaped_and_missing_pids(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            proc_root = Path(temporary) / "missing-proc"
+
+            live_pid = os.fork()
+            if live_pid == 0:
+                time.sleep(30)
+                os._exit(0)
+            try:
+                self.assertTrue(_managed_child_is_running(live_pid, proc_root=proc_root))
+            finally:
+                os.kill(live_pid, signal.SIGKILL)
+                os.waitpid(live_pid, 0)
+
+            zombie_pid = os.fork()
+            if zombie_pid == 0:
+                os._exit(0)
+            try:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    if not _managed_child_is_running(zombie_pid, proc_root=proc_root):
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(_managed_child_is_running(zombie_pid, proc_root=proc_root))
+            finally:
+                os.waitpid(zombie_pid, 0)
+
+            reaped_pid = os.fork()
+            if reaped_pid == 0:
+                os._exit(0)
+            os.waitpid(reaped_pid, 0)
+            self.assertFalse(_managed_child_is_running(reaped_pid, proc_root=proc_root))
+            self.assertFalse(_managed_child_is_running(2_147_483_647, proc_root=proc_root))
+
+    def test_interrupt_zombie_cleanup_still_retries_and_completes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "project"
+            (root / ".cw/runtime").mkdir(parents=True)
+            (root / ".cw/runtime/active-run.json").write_text(
+                json.dumps({"process_pid": 2_147_483_647}), encoding="utf-8",
+            )
+            process = self._InterruptProcess()
+            ps_states = iter(("S\n", "S\n", "Z\n", "Z\n", "Z\n"))
+            with patch("scripts.run_acceptance._repository", return_value=root), patch(
+                "scripts.run_acceptance._prepare_plan"
+            ), patch("scripts.run_acceptance.subprocess.Popen", return_value=process), patch(
+                "scripts.run_acceptance.os.killpg"
+            ), patch("scripts.run_acceptance.process_is_alive", return_value=True), patch(
+                "scripts.run_acceptance.subprocess.run",
+                side_effect=lambda *args, **kwargs: subprocess.CompletedProcess(
+                    args[0], 0, next(ps_states), "",
+                ),
+            ), patch("scripts.run_acceptance._run") as retry, patch(
+                "scripts.run_acceptance._state", return_value={"status": "COMPLETED"},
+            ):
+                _interrupt(Path("cw"), root.parent, {})
+
+        retry.assert_called_once()
+        self.assertEqual(["cw", "retry", "--json"], retry.call_args.args[0])
 
     def test_interrupt_retry_preserves_original_run_failure_metadata(self):
         """The retry failure must remain binding-capable after _interrupt()."""
