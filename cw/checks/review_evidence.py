@@ -17,6 +17,9 @@ EVIDENCE_BUNDLE_SCHEMA = "cw.semantic-review-evidence.v1"
 COMPLETION_EVIDENCE_BUNDLE_SCHEMA = "cw.completion-review-evidence.v1"
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_BUNDLE_ARTIFACT_BYTES = 4_194_304
+MAX_RUN_EVENT_BYTES = 16 * 1024 * 1024
+MAX_RUN_EVENT_RECORDS = 100_000
+MAX_RUN_EVENT_CHANGED_PATHS = 20_000
 _READ_CHUNK_BYTES = 65_536
 
 
@@ -161,6 +164,141 @@ def _criteria(phase: Phase) -> list[dict[str, str]]:
     ]
 
 
+def observed_change_evidence(
+    root: Path,
+    workflow: Workflow,
+    phase: Phase,
+    session: dict[str, Any] | None,
+) -> list[dict[str, Any]] | None:
+    """Return bounded, in-scope changes made during the active implementation.
+
+    Legacy sessions without a managed run remain readable. New managed runs
+    fail closed when their Git inventory is unavailable, or when a changed
+    path is out of review scope or cannot be safely read.
+    """
+    if session is None or not isinstance(session.get("run_id"), str):
+        return None
+
+    from cw.core.workflow import _is_reviewed_path
+    from cw.execution.changes import changed_project_paths, project_change_snapshot
+    from cw.execution.runs import load_active_run, run_log_directory
+
+    run_id = session["run_id"]
+    active = load_active_run(root)
+    run = active if isinstance(active, dict) and active.get("run_id") == run_id else None
+    if run is None:
+        summary_path = run_log_directory(root) / f"{run_id}.json"
+        if summary_path.is_symlink() or not summary_path.is_file():
+            raise _unavailable("implementation_run_evidence_missing")
+        run = load_json(summary_path)
+    if (
+        not isinstance(run, dict)
+        or run.get("role") != "implementation"
+        or run.get("phase") != phase.id
+        or run.get("session_id") != session.get("session_id")
+    ):
+        raise _unavailable("implementation_run_identity_mismatch")
+    observation = run.get("project_change_observation")
+    if not isinstance(observation, dict):
+        return None
+    reference = observation.get("baseline_reference")
+    expected_baseline_sha256 = observation.get("baseline_sha256")
+    if observation.get("status") not in {"tracking", "complete"}:
+        raise _unavailable("project_change_inventory_unavailable")
+    expected_reference = f".cw/logs/runs/{run_id}.changes.json"
+    if (
+        reference != expected_reference
+        or not isinstance(expected_baseline_sha256, str)
+        or not expected_baseline_sha256.startswith("sha256:")
+    ):
+        raise _unavailable("project_change_baseline_identity_invalid")
+    baseline_path = safe_project_path(root, reference, must_exist=True)
+    if (
+        baseline_path.is_symlink()
+        or not baseline_path.is_file()
+        or sha256_file(baseline_path) != expected_baseline_sha256
+    ):
+        raise _unavailable("project_change_baseline_integrity_failed")
+    baseline = load_json(baseline_path)
+    before = baseline.get("snapshot") if isinstance(baseline, dict) else None
+    if (
+        not isinstance(baseline, dict)
+        or set(baseline) != {"schema_version", "run_id", "snapshot"}
+        or baseline.get("schema_version") != 1
+        or baseline.get("run_id") != run_id
+        or not isinstance(before, dict)
+    ):
+        raise _unavailable("project_change_baseline_invalid")
+    after = project_change_snapshot(root)
+    changes = changed_project_paths(before, after)
+    if changes is None:
+        raise _unavailable("project_change_inventory_unavailable")
+
+    indexed: dict[str, dict[str, Any]] = {item["path"]: item for item in changes}
+    event_path = run_log_directory(root) / f"{run_id}.jsonl"
+    if event_path.exists() or event_path.is_symlink():
+        if event_path.is_symlink() or not event_path.is_file():
+            raise _unavailable("event_change_inventory_unsafe")
+        try:
+            with event_path.open("rb") as stream:
+                event_data = stream.read(MAX_RUN_EVENT_BYTES + 1)
+            if len(event_data) > MAX_RUN_EVENT_BYTES:
+                raise _unavailable("event_change_inventory_too_large")
+            event_lines = event_data.decode("utf-8").splitlines()
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise _unavailable("event_change_inventory_invalid") from exc
+        if len(event_lines) > MAX_RUN_EVENT_RECORDS:
+            raise _unavailable("event_change_inventory_too_many_records")
+        changed_path_count = 0
+        for line in event_lines:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise _unavailable("event_change_inventory_invalid") from exc
+            if not isinstance(event, dict):
+                raise _unavailable("event_change_record_invalid")
+            if event.get("event_type") != "FILE_CHANGED":
+                continue
+            files = event.get("files")
+            if not isinstance(files, list):
+                raise _unavailable("event_change_inventory_invalid")
+            changed_path_count += len(files)
+            if changed_path_count > MAX_RUN_EVENT_CHANGED_PATHS:
+                raise _unavailable("event_change_inventory_too_many_paths")
+            for item in files:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("path"), str)
+                    or not isinstance(item.get("kind"), str)
+                ):
+                    raise _unavailable("event_change_record_invalid")
+                path = item["path"]
+                if path == "[outside project]":
+                    raise _unavailable("changed_path_outside_project")
+                if path not in indexed:
+                    indexed[path] = {"path": path, "kind": item["kind"]}
+
+    additional: list[dict[str, Any]] = []
+    for path, change in sorted(indexed.items()):
+        try:
+            relative = _relative_artifact(path)
+            if relative.parts[0] in {".cw", ".codex", ".git"}:
+                raise _unavailable("changed_path_is_workflow_metadata", artifact=path)
+            if not _is_reviewed_path(path, phase.review_paths):
+                raise _unavailable("changed_path_outside_review_scope", artifact=path)
+            candidate = safe_project_path(root, path, must_exist=True)
+            metadata = candidate.lstat()
+            if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+                raise _unavailable("changed_path_is_not_regular_file", artifact=path)
+            digest = sha256_file(candidate)
+            additional.append({"path": path, "kind": str(change.get("kind") or "modified"), "sha256": digest})
+        except CwError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise _unavailable("changed_path_cannot_be_verified", artifact=path) from exc
+    return additional
+
+
 def build_semantic_review_evidence_bundle(
     root: Path,
     workflow: Workflow,
@@ -169,6 +307,7 @@ def build_semantic_review_evidence_bundle(
     receipt_reference: dict[str, Any],
     receipt: dict[str, Any],
     *,
+    observed_changes: list[dict[str, Any]] | None = None,
     max_file_bytes: int = MAX_ARTIFACT_BYTES,
     max_total_bytes: int = MAX_BUNDLE_ARTIFACT_BYTES,
 ) -> SemanticReviewEvidenceBundle:
@@ -212,6 +351,43 @@ def build_semantic_review_evidence_bundle(
             }
         )
 
+    supplemental: list[dict[str, Any]] = []
+    supplemental_paths: list[str] = []
+    for change in observed_changes or []:
+        path = change.get("path") if isinstance(change, dict) else None
+        kind = change.get("kind") if isinstance(change, dict) else None
+        expected_sha256 = change.get("sha256") if isinstance(change, dict) else None
+        if (
+            not isinstance(path, str)
+            or not isinstance(kind, str)
+            or not isinstance(expected_sha256, str)
+        ):
+            raise _unavailable("observed_change_record_invalid")
+        if path in phase.artifacts:
+            continue
+        from cw.core.workflow import _is_reviewed_path
+        if not _is_reviewed_path(path, phase.review_paths):
+            raise _unavailable("changed_path_outside_review_scope", artifact=path)
+        raw, _ = _read_artifact(
+            root, path, expected_sha256, max_file_bytes=max_file_bytes,
+        )
+        total_bytes += len(raw)
+        if total_bytes > max_total_bytes:
+            raise _unavailable("global_size_limit")
+        normalized = _normalize_text(raw, artifact=path)
+        if redact(normalized) != normalized:
+            raise _unavailable("supplemental_content_requires_redaction", artifact=path)
+        supplemental.append({
+            "path": path,
+            "kind": kind,
+            "sha256": expected_sha256,
+            "size_bytes": len(raw),
+            "text_encoding": "utf-8",
+            "text_normalization": "line-endings-to-lf",
+            "content": normalized,
+        })
+        supplemental_paths.append(path)
+
     completion = (
         {
             **contract_payload(workflow.completion_target),
@@ -253,6 +429,18 @@ def build_semantic_review_evidence_bundle(
             "verification_receipt": receipt_reference,
         },
         "artifacts": artifacts,
+        "observed_changes": supplemental,
+        "observed_change_inventory": {
+            "status": "complete" if observed_changes is not None else "not_recorded",
+            "changes": [
+                {
+                    "path": item["path"],
+                    "kind": item["kind"],
+                    "sha256": item["sha256"],
+                }
+                for item in (observed_changes or [])
+            ],
+        },
         "deterministic_verification": {
             "result": receipt.get("result"),
             "commands": receipt.get("commands"),
@@ -292,7 +480,7 @@ def build_semantic_review_evidence_bundle(
     return SemanticReviewEvidenceBundle(
         canonical_json=canonical_json,
         sha256=sha256_bytes(canonical_json.encode("utf-8")),
-        artifact_paths=phase.artifacts,
+        artifact_paths=tuple(dict.fromkeys((*phase.artifacts, *supplemental_paths))),
     )
 
 

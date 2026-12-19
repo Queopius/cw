@@ -18,6 +18,7 @@ from cw.core.errors import CwError, ErrorCode
 from cw.core.models import WorkflowState
 from cw.core.session import create_session, session_path
 from cw.core.state import load_state, transition
+from cw.core.utils import atomic_json
 from tests.helpers import FakeAdapter, TempRepo, result
 
 
@@ -117,7 +118,7 @@ class SessionAndHookTests(unittest.TestCase):
             os.chdir(previous)
         self.assertEqual(1, code)
         self.assertEqual(before, state_path.read_bytes())
-        payload = json.loads(output.getvalue())
+        payload = json.loads(output.getvalue().splitlines()[-1])
         self.assertEqual("HOOK_UNTRUSTED", payload["error"]["code"])
 
     def test_readiness_must_match_active_session(self):
@@ -127,6 +128,72 @@ class SessionAndHookTests(unittest.TestCase):
         validation = validate_phase(self.repo.root, self.repo.workflow, self.phase)
         self.assertFalse(validation.passed)
         self.assertIn("active implementer session", validation.errors[0])
+
+    def test_start_does_not_announce_invalid_readiness_as_ready(self):
+        self.repo.artifact()
+        extra_path = self.repo.root / "src" / "unplanned.py"
+        extra_path.parent.mkdir()
+        extra_path.write_text("# unplanned phase change\n", encoding="utf-8")
+        state_path = self.repo.root / ".cw" / "state.json"
+
+        def finish_without_contract(root, _prompt, *, session_id, **_kwargs):
+            (root / ".cw/runtime/READY_FOR_REVIEW.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "session_id": session_id,
+                    "phase": self.phase.id,
+                    "status": "READY_FOR_REVIEW",
+                    "artifacts": [*self.phase.artifacts, "src/unplanned.py"],
+                    "checks_executed": [],
+                }),
+                encoding="utf-8",
+            )
+            return 0
+
+        previous = Path.cwd()
+        output = io.StringIO()
+        try:
+            os.chdir(self.repo.root)
+            with (
+                patch("cw.cli.main.CodexAdapter.run_implementer", side_effect=finish_without_contract),
+                redirect_stdout(output),
+            ):
+                code = main(("start", "--json"))
+        finally:
+            os.chdir(previous)
+
+        self.assertNotEqual(0, code)
+        payload = json.loads(output.getvalue().splitlines()[-1])
+        self.assertNotEqual("READY_FOR_REVIEW", payload.get("status"))
+        self.assertIn("readiness", payload.get("error", {}).get("message", "").lower())
+        self.assertEqual("ERROR", load_state(self.repo.root)["status"])
+        self.assertTrue(state_path.is_file())
+
+    def test_start_derives_readiness_from_plan_when_implementer_omits_marker(self):
+        def finish_without_marker(root, _prompt, **_kwargs):
+            self.repo.artifact()
+            return 0
+
+        previous = Path.cwd()
+        output = io.StringIO()
+        try:
+            os.chdir(self.repo.root)
+            with (
+                patch("cw.cli.main.CodexAdapter.run_implementer", side_effect=finish_without_marker),
+                redirect_stdout(output),
+            ):
+                code = main(("start", "--json"))
+        finally:
+            os.chdir(previous)
+
+        self.assertEqual(0, code, output.getvalue())
+        payload = json.loads(output.getvalue().splitlines()[-1])
+        self.assertEqual("READY_FOR_REVIEW", payload["status"])
+        manifest = json.loads((self.repo.root / ".cw/runtime/READY_FOR_REVIEW.json").read_text())
+        self.assertEqual(self.phase.id, manifest["phase"])
+        self.assertEqual(list(self.phase.artifacts), manifest["artifacts"])
+        self.assertEqual([], manifest["checks_executed"])
+        self.assertNotIn("verification_receipt", manifest)
 
     def test_parallel_implementer_session_is_rejected(self):
         create_session(self.repo.root, self.repo.workflow, self.phase)
@@ -210,8 +277,15 @@ class SessionAndHookTests(unittest.TestCase):
         self.assertTrue(validate_phase(self.repo.root, self.repo.workflow, self.phase).passed)
 
         session_before = session_path(self.repo.root).read_bytes()
+        # A second repair is a separate CLI process in production. Model the
+        # first repair process having exited rather than treating this test
+        # runner's still-live PID as an active implementer.
+        session = json.loads(session_before)
+        session["owner_pid"] = 2_147_483_647
+        atomic_json(session_path(self.repo.root), session)
         repair(self.repo.root)
-        self.assertEqual(session_before, session_path(self.repo.root).read_bytes())
+        session_after = json.loads(session_path(self.repo.root).read_text(encoding="utf-8"))
+        self.assertEqual(session["session_id"], session_after["session_id"])
 
     def test_readiness_requires_schema_version(self):
         self.repo.artifact()

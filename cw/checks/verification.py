@@ -14,7 +14,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from cw.core.commands import command_arguments, validate_command_paths
+from cw.core.commands import (
+    command_arguments,
+    normalize_executable_search_path,
+    resolve_command_executable,
+    validate_command_paths,
+)
 from cw.core.diagnostics import redact
 from cw.core.errors import CwError, ErrorCode
 from cw.core.gates import artifact_hashes, validate_dependencies
@@ -119,7 +124,12 @@ def _safe_runtime(path: Path) -> None:
     renamed.unlink()
 
 
-def _runtime_environment(runtime: Path) -> dict[str, str]:
+def _runtime_environment(
+    runtime: Path,
+    *,
+    project_root: Path | None = None,
+    search_path: str | None = None,
+) -> dict[str, str]:
     allowed = {
         "PATH",
         "PATHEXT",
@@ -132,6 +142,10 @@ def _runtime_environment(runtime: Path) -> dict[str, str]:
         "COMSPEC",
     }
     environment = {key: value for key, value in os.environ.items() if key in allowed}
+    path_root = project_root if project_root is not None else Path.cwd()
+    environment["PATH"] = search_path or normalize_executable_search_path(
+        path_root, os.environ.get("PATH"),
+    )
     home = runtime / "home"
     cache = runtime / "cache"
     temporary = runtime / "tmp"
@@ -755,9 +769,24 @@ class VerificationExecutor:
         commands: list[dict[str, Any]] = []
         stage = "preflight"
         try:
+            stage = "command_preflight"
+            search_path = normalize_executable_search_path(root, os.environ.get("PATH"))
+            prepared_commands: list[tuple[Any, list[str], Path]] = []
+            for command in phase.required_commands:
+                argv = command_arguments(command.command)
+                validate_command_paths(root, argv)
+                executable = resolve_command_executable(root, argv[0], path=search_path)
+                prepared_commands.append((command, argv, executable))
+            result.checks.append({
+                "name": "Verification executables",
+                "status": "passed",
+                "count": len(prepared_commands),
+            })
+
             # These snapshots are part of the verification preflight.  Keep
             # them inside the classified boundary so platform filesystem or
             # Git failures cannot escape as an unstructured CLI internal error.
+            stage = "preflight"
             state_sha = sha256_file(root / ".cw/state.json")
             _validate_ephemeral_cache_namespaces(root)
             project_before = _project_snapshot(root, phase.artifacts)
@@ -779,15 +808,15 @@ class VerificationExecutor:
             )
             os.chmod(runtime, 0o700)
             _safe_runtime(runtime)
-            environment = _runtime_environment(runtime)
+            environment = _runtime_environment(
+                runtime, project_root=root, search_path=search_path,
+            )
             runtime_id = "vrt-" + sha256_bytes(secrets.token_bytes(32)).removeprefix(
                 "sha256:"
             )
             stage = "commands"
-            for index, command in enumerate(phase.required_commands):
+            for index, (command, argv, executable) in enumerate(prepared_commands):
                 timeout = command.timeout_seconds or workflow.command_timeout
-                argv = command_arguments(command.command)
-                validate_command_paths(root, argv)
                 sink = current_event_sink()
                 if sink is not None:
                     sink(
@@ -801,7 +830,7 @@ class VerificationExecutor:
                 started = time.monotonic()
                 try:
                     process = subprocess.Popen(
-                        argv,
+                        [str(executable), *argv[1:]],
                         cwd=root,
                         shell=False,
                         text=True,
@@ -926,6 +955,7 @@ class VerificationExecutor:
                 "preflight": {
                     "status": "PASSED",
                     "checks": [
+                        "command_executable_resolution",
                         "type",
                         "owner",
                         "symlink",
@@ -1027,7 +1057,7 @@ def doctor_verification_runtime(root: Path) -> list[dict[str, Any]]:
         )
         os.chmod(runtime, 0o700)
         _safe_runtime(runtime)
-        environment = _runtime_environment(runtime)
+        environment = _runtime_environment(runtime, project_root=root)
         checks.extend(
             [
                 {

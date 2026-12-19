@@ -12,7 +12,15 @@ from .errors import CwError, ErrorCode
 from .models import Phase, ValidationResult, Workflow
 from .schema import SCHEMA_VERSION
 from .session import create_session, load_session, readiness_path, session_path
-from .utils import atomic_json, atomic_json_new, atomic_write_bytes, load_json, sha256_bytes, sha256_file, utc_now
+from .utils import (
+    atomic_json,
+    atomic_write_bytes,
+    load_json,
+    safe_project_path,
+    sha256_bytes,
+    sha256_file,
+    utc_now,
+)
 
 RETRYABLE_OPERATIONS: dict[ErrorCode, str] = {
     ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR: "verification",
@@ -144,25 +152,48 @@ def retryable_infrastructure_error(state: dict[str, Any]) -> dict[str, Any] | No
 
 
 def readiness_is_valid(root: Path, workflow: Workflow, phase: Phase) -> bool:
-    if not readiness_path(root).is_file():
-        return False
     try:
-        from cw.checks.deterministic import load_readiness
-
-        manifest = load_readiness(root, phase)
-        session = load_session(root, workflow, phase)
-        if session is None or manifest["session_id"] != session["session_id"]:
-            return False
-        receipt = manifest.get("verification_receipt")
-        if receipt is None:
-            return True
-        if not isinstance(receipt, dict) or set(receipt) != {"reference", "sha256", "digest", "receipt_id"}:
-            return False
-        from cw.checks.verification import validate_verification_receipt
-        validate_verification_receipt(root, workflow, phase, receipt["reference"], receipt["sha256"])
+        validate_readiness(root, workflow, phase)
         return True
     except CwError:
         return False
+
+
+def validate_readiness(root: Path, workflow: Workflow, phase: Phase) -> dict[str, Any]:
+    """Validate the authoritative readiness boundary before exposing it."""
+    from cw.checks.deterministic import load_readiness
+
+    manifest = load_readiness(root, phase)
+    artifacts = manifest.get("artifacts")
+    if (
+        not isinstance(artifacts, list)
+        or len(artifacts) != len(set(artifacts))
+        or set(artifacts) != set(phase.artifacts)
+    ):
+        raise CwError(
+            "Readiness artifact inventory does not match the approved phase",
+            ErrorCode.SCHEMA_VALIDATION_ERROR,
+            details=f"expected={phase.artifacts}; received={artifacts}",
+        )
+    session = load_session(root, workflow, phase)
+    if session is None or manifest["session_id"] != session["session_id"]:
+        raise CwError(
+            "Readiness manifest does not belong to the active implementer session",
+            ErrorCode.SCHEMA_VALIDATION_ERROR,
+        )
+    receipt = manifest.get("verification_receipt")
+    if receipt is not None:
+        if not isinstance(receipt, dict) or set(receipt) != {
+            "reference", "sha256", "digest", "receipt_id",
+        }:
+            raise CwError(
+                "Readiness verification receipt reference is invalid",
+                ErrorCode.SCHEMA_VALIDATION_ERROR,
+            )
+        from cw.checks.verification import validate_verification_receipt
+
+        validate_verification_receipt(root, workflow, phase, receipt["reference"], receipt["sha256"])
+    return manifest
 
 
 def regenerate_readiness(
@@ -189,6 +220,42 @@ def regenerate_readiness(
     }
     if validation.receipt is not None:
         manifest["verification_receipt"] = validation.receipt
+    atomic_json(readiness_path(root), manifest)
+    return manifest
+
+
+def derive_readiness_from_plan(
+    root: Path,
+    workflow: Workflow,
+    phase: Phase,
+) -> dict[str, Any]:
+    """Create session-bound readiness from Core-verified plan artifacts.
+
+    This does not run validation commands or approve the phase. The independent
+    validation and review stages remain mandatory before a gate can exist.
+    """
+    session = load_session(root, workflow, phase)
+    if session is None:
+        raise CwError(
+            "Readiness cannot be derived without an active implementation session",
+            ErrorCode.INVALID_STATE,
+        )
+    for artifact in phase.artifacts:
+        path = safe_project_path(root, artifact, must_exist=True)
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+            raise CwError(
+                f"Required artifact is not a regular project file: {artifact}",
+                ErrorCode.INVALID_STATE,
+            )
+    manifest = {
+        "schema_version": SCHEMA_VERSION,
+        "session_id": session["session_id"],
+        "phase": phase.id,
+        "status": "READY_FOR_REVIEW",
+        "artifacts": list(phase.artifacts),
+        "checks_executed": [],
+    }
     atomic_json(readiness_path(root), manifest)
     return manifest
 

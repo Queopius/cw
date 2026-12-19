@@ -4,10 +4,9 @@ from pathlib import Path
 
 from .errors import CwError, ErrorCode
 
-
 MUTABLE_DIRECTORIES = (
     "runtime", "reviews", "gates", "completion", "validation", "logs", "locks", "backups",
-    "plan-revisions", "plan-proposals", "supersessions", "evidence-supersessions",
+    "plan-revisions", "plan-proposals", "plan-approvals", "supersessions", "evidence-supersessions",
     "plan-amendments",
     "repair-receipts", "rebaseline-recoveries",
     "governance",

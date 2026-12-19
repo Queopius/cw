@@ -8,9 +8,9 @@ from typing import Any
 from .errors import CwError, ErrorCode
 from .layout import safe_file
 from .models import Workflow
-from .utils import atomic_write, safe_project_path
-from .toml import load_toml
 from .platform import global_config_dir
+from .toml import load_toml
+from .utils import atomic_write, safe_project_path
 
 CORE_PROTECTED_PATHS = (
     ".cw/state.json",
@@ -21,6 +21,7 @@ CORE_PROTECTED_PATHS = (
     ".cw/completion",
     ".cw/plan-revisions",
     ".cw/plan-proposals",
+    ".cw/plan-approvals",
     ".cw/supersessions",
     ".cw/evidence-supersessions",
     ".cw/plan-amendments",

@@ -110,6 +110,7 @@ nav:
       - Architecture & Layout:
           - Architecture: architecture.md
           - Project Layout: project-layout.md
+          - Performance Baseline: performance/cw-0.19.0-baseline.md
       - Security: security.md
       - Platform Support:
           - Platform Support: testing/platform-support.md
@@ -118,6 +119,7 @@ nav:
           - Versioning: versioning.md
           - Release Process: release-process.md
       - Core Architecture Decisions:
+          - Permanent Quality Policy: architecture/quality-attributes.md
           - ADR 0001 — Multi-adapter Engine: adr/0001-multi-adapter-engine.md
           - ADR 0002 — MCP Transport: adr/0002-mcp-transport.md
           - ADR 0011 — Plan Revision Identity: adr/0011-plan-revision-identity.md

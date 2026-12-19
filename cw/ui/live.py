@@ -9,14 +9,14 @@ from cw.execution.events import (
     ExecutionTracker,
     StartupProfile,
 )
-from cw.execution.runs import RunRecorder
 from cw.execution.observability import load_observability_settings
+from cw.execution.runs import RunRecorder
 
 from .console import Console, emit_json
 from .symbols import ACTIVE, ERROR, PENDING, SUCCESS, WARNING
 
 
-def _duration(seconds: float | int | None) -> str:
+def _duration(seconds: float | None) -> str:
     total = max(0, round(float(seconds or 0)))
     hours, remainder = divmod(total, 3600)
     minutes, secs = divmod(remainder, 60)
@@ -203,6 +203,41 @@ def render_performance(console: Console, run: dict[str, Any] | None) -> None:
     console.field("Run", run.get("run_id", "unknown"))
     console.field("Phase", run.get("phase", "unknown"))
     console.field("State", run.get("status", "unknown"))
+    elapsed = run.get("elapsed_seconds")
+    if isinstance(elapsed, (int, float)):
+        console.field("Observed elapsed", _duration(elapsed))
+    activities = run.get("activity_durations_ms")
+    if isinstance(activities, dict) and activities:
+        console.subsection("Observed activities")
+        for name, durations in sorted(activities.items()):
+            if not isinstance(durations, list) or not durations:
+                continue
+            total = sum(value for value in durations if isinstance(value, int) and not isinstance(value, bool))
+            console.field(name.replace("_", " ").title(), f"{total}ms · {len(durations)} samples")
+    usage = run.get("usage")
+    if isinstance(usage, dict):
+        values = usage.get("values") if isinstance(usage.get("values"), dict) else {}
+        if usage.get("status") == "measured" and values:
+            console.subsection("Latest provider-reported tokens")
+            events = usage.get("events")
+            event_count = len(events) if isinstance(events, list) else usage.get("event_count")
+            if isinstance(event_count, int) and not isinstance(event_count, bool) and event_count > 1:
+                console.field("Token events", event_count)
+            labels = (
+                ("Input", "input_tokens"),
+                ("Cached input", "cached_input_tokens"),
+                ("Output", "output_tokens"),
+                ("Reasoning output", "reasoning_output_tokens"),
+                ("Cache write input", "cache_write_input_tokens"),
+            )
+            for label, key in labels:
+                value = values.get(key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    console.field(label, value)
+            console.wrapped("Provider counters are reported as received; reasoning output is shown separately and is not added to output tokens.", 2)
+        else:
+            console.field("Token counts", "unavailable")
+    console.field("Cost", "unavailable")
 
 
 def render_processes(console: Console, run: dict[str, Any] | None, *, process_alive: bool) -> None:

@@ -24,6 +24,7 @@ EVENT_ACTIONS = {
     "plan_rebaseline_proposed", "plan_rebaseline_authorized",
     "review_superseded", "plan_revision_activated",
     "plan_amended",
+    "plan_approved",
     "phase_artifacts_amended",
     "rebaseline_recovery_applied",
     "semantic_review_superseded_as_infrastructure",
@@ -143,7 +144,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
         ) or (
             action in {
                 "completion_contract_adopted", "completion_reviewed", "extension_proposed",
-                "extension_rejected", "plan_amended",
+                "extension_rejected", "plan_amended", "plan_approved",
             }
             and phase is None
         )
@@ -311,6 +312,67 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             or not isinstance(event.get("parent_plan_revision_id"), str)
         ):
             raise CwError(f"Plan revision activation event is invalid: {index}", ErrorCode.INVALID_STATE)
+        if action == "plan_approved":
+            from .revisions import canonical_document_hash, load_revision, revision_id
+            from .workflow import workflow_from_document
+
+            required = {
+                "proposal_snapshot", "proposal_snapshot_sha256", "proposal_workflow_sha256",
+                "proposal_plan_revision_id", "approved_workflow_sha256",
+                "approved_plan_revision_id", "actor_id", "actor_origin",
+            }
+            reference = event.get("proposal_snapshot")
+            if (
+                not required.issubset(event)
+                or not isinstance(reference, str)
+                or not reference.startswith(".cw/plan-approvals/")
+                or not isinstance(event.get("actor_id"), str)
+                or not event.get("actor_id")
+                or event.get("actor_origin") != "human_cli"
+                or any(
+                    not isinstance(event.get(key), str) or SHA256.fullmatch(event[key]) is None
+                    for key in (
+                        "proposal_snapshot_sha256", "proposal_workflow_sha256",
+                        "approved_workflow_sha256",
+                    )
+                )
+            ):
+                raise CwError(f"Plan approval history is invalid: {index}", ErrorCode.INVALID_STATE)
+            snapshot_path = safe_project_path(root, reference, must_exist=True)
+            snapshot = load_json(snapshot_path)
+            proposal = snapshot.get("workflow") if isinstance(snapshot, dict) else None
+            if (
+                snapshot_path.is_symlink()
+                or not snapshot_path.is_file()
+                or sha256_file(snapshot_path) != event["proposal_snapshot_sha256"]
+                or not isinstance(snapshot, dict)
+                or set(snapshot) != {
+                    "schema_version", "kind", "plan_revision_id",
+                    "source_workflow_sha256", "canonical_workflow_sha256", "workflow",
+                }
+                or snapshot.get("schema_version") != 1
+                or snapshot.get("kind") != "plan_approval_proposal"
+                or not isinstance(proposal, dict)
+                or not isinstance(proposal.get("workflow"), dict)
+                or proposal["workflow"].get("status") != "PROPOSED"
+                or snapshot.get("source_workflow_sha256") != event["proposal_workflow_sha256"]
+                or snapshot.get("canonical_workflow_sha256") != canonical_document_hash(proposal)
+                or snapshot.get("plan_revision_id") != event["proposal_plan_revision_id"]
+                or revision_id(proposal) != event["proposal_plan_revision_id"]
+            ):
+                raise CwError(f"Plan approval proposal snapshot is inconsistent: {index}", ErrorCode.INVALID_STATE)
+            workflow_from_document(root, proposal)
+            approved = load_revision(root, str(event["approved_plan_revision_id"]))
+            approved_document = copy.deepcopy(proposal)
+            approved_document.setdefault("workflow", {})["status"] = "APPROVED"
+            if (
+                approved.get("plan_revision_id") != event["approved_plan_revision_id"]
+                or approved.get("canonical_workflow_sha256") != canonical_document_hash(approved_document)
+                or approved.get("workflow") != approved_document
+                or approved.get("source_workflow_sha256") != event["approved_workflow_sha256"]
+                or revision_id(approved_document) != event["approved_plan_revision_id"]
+            ):
+                raise CwError(f"Plan approval revision transition is inconsistent: {index}", ErrorCode.INVALID_STATE)
         if action == "plan_amended" and (
             not isinstance(event.get("previous_workflow_sha256"), str)
             or SHA256.fullmatch(event["previous_workflow_sha256"]) is None

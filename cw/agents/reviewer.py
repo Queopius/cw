@@ -10,6 +10,7 @@ from cw.checks.deterministic import load_readiness, validate_phase
 from cw.checks.review_evidence import (
     SemanticReviewEvidenceBundle,
     build_semantic_review_evidence_bundle,
+    observed_change_evidence,
 )
 from cw.checks.verification import validate_verification_receipt
 from cw.core.diagnostics import state_error
@@ -20,7 +21,7 @@ from cw.core.recovery import mark_infrastructure_error
 from cw.core.reviews import validate_reviewer_result
 from cw.core.revisions import artifact_revision_metadata
 from cw.core.schema import SCHEMA_VERSION
-from cw.core.session import finish_session, readiness_path
+from cw.core.session import finish_session, load_session, readiness_path
 from cw.core.state import advance_after_approval, save_state, transition
 from cw.core.utils import atomic_json_new, utc_now
 from cw.execution.context import current_event_sink
@@ -147,6 +148,10 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
         root, workflow, phase, validation.receipt["reference"], validation.receipt["sha256"],
     )
     readiness = load_readiness(root, phase)
+    implementation_session = load_session(root, workflow, phase)
+    observed_changes = observed_change_evidence(
+        root, workflow, phase, implementation_session,
+    )
     bundle = build_semantic_review_evidence_bundle(
         root,
         workflow,
@@ -154,6 +159,7 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
         readiness,
         validation.receipt,
         receipt,
+        observed_changes=observed_changes,
     )
     if sink is not None:
         sink(ExecutionEvent(

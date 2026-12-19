@@ -22,12 +22,14 @@ from cw.core.models import WorkflowState
 from cw.core.progress import derive_effective_workflow_state
 from cw.core.recovery import (
     archive_readiness_inputs_for_recovery,
+    derive_readiness_from_plan,
     mark_infrastructure_error,
     migrate_legacy_reviewer_error,
     readiness_is_valid,
     regenerate_readiness,
     restore_readiness_inputs_after_failed_recovery,
     retryable_infrastructure_error,
+    validate_readiness,
 )
 from cw.core.session import (
     create_session,
@@ -43,7 +45,14 @@ from cw.core.state import (
     transition,
     validate_state,
 )
-from cw.core.utils import atomic_json_new, atomic_write_bytes, sha256_file, utc_now
+from cw.core.utils import (
+    atomic_json_new,
+    atomic_write_bytes,
+    safe_project_path,
+    sha256_file,
+    utc_now,
+)
+from cw.execution.changes import project_change_snapshot
 from cw.execution.context import execution_event_sink
 from cw.execution.events import (
     ExecutionEvent,
@@ -88,6 +97,18 @@ def current_phase(workflow: Any, state: dict[str, Any]) -> Any:
         return workflow.phase(phase_id)
     except KeyError as exc:
         raise CwError("Current phase is not in the plan", ErrorCode.INVALID_STATE) from exc
+
+
+def _phase_artifacts_present(root: Path, phase: Any) -> bool:
+    """Cheap recovery preflight; full integrity is checked under the retry lock."""
+    for artifact in phase.artifacts:
+        try:
+            path = safe_project_path(root, artifact, must_exist=True)
+        except CwError:
+            return False
+        if path.is_symlink() or not path.is_file():
+            return False
+    return True
 
 
 def _require_review_hook_postcondition(
@@ -237,6 +258,7 @@ def command_start(
         protected_before = snapshot_protected_paths(
             root, workflow.protected_paths, workflow=workflow, phase=phase,
         )
+        project_changes_before = project_change_snapshot(root)
         run_id = new_run_id()
         session = create_session(root, workflow, phase, run_id=run_id)
         recorder = RunRecorder(
@@ -245,13 +267,16 @@ def command_start(
             phase_id=phase.id,
             role="implementation",
             session_id=session["session_id"],
+            project_changes_before=project_changes_before,
+            track_project_changes=True,
         )
     prompt = f"""Work only on CW phase {phase.id}: {phase.name}.
 Objective: {phase.objective}
 Read AGENTS.md and .codex/workflow/phases.yaml. Do not change workflow state, criteria, reviews, or gates.
 Active implementation session: {session['session_id']}
-When complete, create .cw/runtime/READY_FOR_REVIEW.json matching the installed schema,
-including this exact session_id, and stop normally.
+Do not create or edit CW runtime metadata, readiness manifests, validation receipts,
+reviews, gates, or state. Complete the authorized project work and stop normally;
+CW derives and validates readiness against the approved plan.
 """
     approved = sum(gate_path(root, item.id).is_file() for item in workflow.phases)
     start_data = {
@@ -317,10 +342,42 @@ including this exact session_id, and stop normally.
             details=f"Run {run_id} stopped by the user. Progress was preserved.",
             exit_code=130,
         )
+    recorder.set_project_changes_after(project_change_snapshot(root))
     try:
         verify_protected_paths(root, workflow, phase, protected_before)
     except CwError as exc:
         failure = exc
+    if failure is None:
+        completed_state = load_state(root)
+        if (
+            completed_state.get("current_phase") == phase.id
+            and completed_state.get("status") == WorkflowState.IN_PROGRESS.value
+        ):
+            try:
+                if result != 0:
+                    raise CwError(
+                        f"Codex implementer exited with status {result}",
+                        ErrorCode.IMPLEMENTER_PROCESS_ERROR,
+                        "Run: cw retry",
+                    )
+                if readiness_path(root).exists():
+                    validate_readiness(root, workflow, phase)
+                else:
+                    # The plan, not the agent, owns the artifact inventory.
+                    # This checks only safe existence; deterministic commands
+                    # still run in validation before independent review.
+                    derive_readiness_from_plan(root, workflow, phase)
+            except CwError as exc:
+                if exc.code is ErrorCode.IMPLEMENTER_PROCESS_ERROR:
+                    failure = exc
+                else:
+                    failure = CwError(
+                        "Codex implementer output did not satisfy the readiness contract",
+                        ErrorCode.IMPLEMENTER_PROCESS_ERROR,
+                        "Run: cw retry",
+                        details=f"{exc.code.value}: {exc.message}"
+                        + (f"\n{exc.details}" if exc.details else ""),
+                    )
     if failure is not None:
         observer.finish(
             success=False,
@@ -702,7 +759,7 @@ def command_retry(
     root = root_resolver()
     _, state, workflow = context(root)
     candidate_error = retryable_infrastructure_error(state)
-    readiness_recovery_candidate = candidate_error is not None and candidate_error.get("operation") in {"review", "verification"}
+    readiness_recovery_candidate = candidate_error is not None and candidate_error.get("operation") in {"review", "verification", "implementation"}
     if (
         candidate_error is not None and candidate_error.get("operation") == "codex"
         and readiness_path(root).exists()
@@ -810,9 +867,11 @@ def command_retry(
         operation = "planning" if phase_id is None else "review" if readiness_path(root).exists() else "implementation"
     elif operation == "implementation" and phase_id is not None:
         phase = current_resolver(workflow, state)
-        if readiness_is_valid(root, workflow, phase):
+        if readiness_is_valid(root, workflow, phase) or _phase_artifacts_present(root, phase):
             # An implementer may exit after successfully producing readiness.
-            # Recovery should continue from that durable boundary, not rerun it.
+            # If it omitted or malformed the marker, validate existing work
+            # before deciding to launch a second implementation session.
+            # Recovery must continue from a durable boundary when possible.
             operation = "review"
     started_at = utc_now()
     state.setdefault("history", []).append({
@@ -841,6 +900,7 @@ def command_retry(
                 else:
                     save_state(root, state)
             else:
+                recovery_started = time.monotonic()
                 validation = inspect_completed_work(root, workflow, phase)
                 if not validation.passed:
                     raise CwError(
@@ -860,6 +920,9 @@ def command_retry(
                         "session_id": manifest["session_id"],
                         "readiness_sha256": sha256_file(readiness_path(root)),
                         "verification_receipt": manifest.get("verification_receipt"),
+                        "recovery_duration_ms": max(
+                            0, round((time.monotonic() - recovery_started) * 1000),
+                        ),
                     })
                     state.setdefault("history", []).append({
                         "timestamp": utc_now(),

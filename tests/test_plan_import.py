@@ -39,7 +39,7 @@ class PlanImportTests(unittest.TestCase):
             },
             "phases": [{
                 "id": "01-import-review", "name": "Import review", "objective": "Review the imported plan",
-                "depends_on": [], "artifacts": ["docs/import-review.md"], "review_paths": ["src/"],
+                "depends_on": [], "artifacts": ["docs/import-review.md"], "review_paths": ["src/", "docs/**"],
                 "required_commands": [], "acceptance_criteria": [{"id": "IMPORT-001", "severity": "blocking", "description": "The plan is valid and awaiting approval."}],
                 "blocking_criteria": [], "requires_human_approval": False, "completion_requirements": ["FUNCTIONAL"],
             }],
@@ -76,7 +76,7 @@ class PlanImportTests(unittest.TestCase):
 
     def test_plan_show_exposes_complete_phase_contract_and_preserves_legacy_commands(self):
         phase = self.document["phases"][0]
-        phase["review_paths"] = ["src/**/*.py"]
+        phase["review_paths"] = ["src/**/*.py", "docs/**"]
         phase["required_commands"] = [{"command": "python3 -m pytest -q", "timeout_seconds": 180}]
         phase["blocking_criteria"] = ["No unresolved safety regression"]
         phase["required_integrations"] = ["vercel"]
@@ -89,7 +89,7 @@ class PlanImportTests(unittest.TestCase):
         self.assertEqual(0, code, output)
         phase_output = json.loads(output)["phases"][0]
 
-        self.assertEqual(["src/**/*.py"], phase_output["review_paths"])
+        self.assertEqual(["src/**/*.py", "docs/**"], phase_output["review_paths"])
         self.assertEqual(["python3 -m pytest -q"], phase_output["required_commands"])
         self.assertEqual(
             [{"command": "python3 -m pytest -q", "timeout_seconds": 180}],
@@ -108,6 +108,20 @@ class PlanImportTests(unittest.TestCase):
         code, output = self.invoke("plan", "import", "--file", "candidate.json", "--output=json", "--expand")
         self.assertNotEqual(0, code)
         self.assertIn("literal", output.lower())
+        self.assertEqual(state_before, (self.root / ".cw/state.json").read_bytes())
+        self.assertEqual(workflow_before, (self.root / ".codex/workflow/phases.yaml").read_bytes())
+        self.assertFalse((self.root / ".cw/plan-imports").exists())
+
+    def test_import_rejects_artifact_outside_review_scope_without_mutation(self):
+        self.document["phases"][0]["review_paths"] = ["src/**"]
+        self.write_source()
+        state_before = (self.root / ".cw/state.json").read_bytes()
+        workflow_before = (self.root / ".codex/workflow/phases.yaml").read_bytes()
+
+        code, output = self.invoke("plan", "import", "--file", "candidate.json", "--output=json")
+
+        self.assertNotEqual(0, code)
+        self.assertIn("covered by review_paths", output)
         self.assertEqual(state_before, (self.root / ".cw/state.json").read_bytes())
         self.assertEqual(workflow_before, (self.root / ".codex/workflow/phases.yaml").read_bytes())
         self.assertFalse((self.root / ".cw/plan-imports").exists())

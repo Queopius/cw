@@ -337,7 +337,7 @@ workflow metadata does not match the current repository.
 Read [Getting started](docs/getting-started.md), [Workflow](docs/workflow.md),
 [Planning](docs/planning.md), [Gates and reviews](docs/gates-and-reviews.md),
 [Configuration](docs/configuration.md), [Security](docs/security.md), and
-[Architecture](docs/architecture.md) for details.
+[Architecture](docs/architecture.md) and the [permanent engineering quality policy](docs/architecture/quality-attributes.md) for details.
 The promotion and tagging policy is documented in
 [Release process](docs/release-process.md).
 

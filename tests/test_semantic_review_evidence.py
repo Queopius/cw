@@ -99,6 +99,53 @@ class SemanticReviewEvidenceBundleTests(unittest.TestCase):
         )
         self.assertEqual("line-endings-to-lf", artifact["text_normalization"])
 
+    def test_supplemental_changed_file_is_bundled_and_citable(self) -> None:
+        extra = self.repo.root / "docs" / "extra.md"
+        extra.write_text("Additional reviewed context.\n", encoding="utf-8")
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        bundle = build_semantic_review_evidence_bundle(
+            self.repo.root,
+            self.repo.workflow,
+            phase,
+            readiness,
+            reference,
+            receipt,
+            observed_changes=[{
+                "path": "docs/extra.md",
+                "kind": "added",
+                "sha256": sha256_file(extra),
+            }],
+        )
+
+        payload = bundle.to_dict()
+        self.assertEqual("Additional reviewed context.\n", payload["observed_changes"][0]["content"])
+        self.assertIn("docs/extra.md", bundle.artifact_paths)
+
+    def test_supplemental_secret_like_content_blocks_review_without_leaking_value(self) -> None:
+        extra = self.repo.root / "docs" / "extra.md"
+        extra.write_text("api_key = local-private-value\n", encoding="utf-8")
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        with self.assertRaises(CwError) as caught:
+            build_semantic_review_evidence_bundle(
+                self.repo.root,
+                self.repo.workflow,
+                phase,
+                readiness,
+                reference,
+                receipt,
+                observed_changes=[{
+                    "path": "docs/extra.md",
+                    "kind": "added",
+                    "sha256": sha256_file(extra),
+                }],
+            )
+
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, caught.exception.code)
+        self.assertIn("supplemental_content_requires_redaction", caught.exception.details)
+        self.assertNotIn("local-private-value", caught.exception.details)
+
     def test_undeclared_file_is_excluded(self) -> None:
         private = self.repo.root / "docs/private-note.md"
         private.write_text("PRIVATE-CONTENT-MUST-NOT-LEAK", encoding="utf-8")

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import shutil
 from pathlib import Path, PureWindowsPath
 
 from .errors import CwError, ErrorCode
@@ -82,3 +84,58 @@ def validate_command_paths(root: Path, argv: list[str]) -> None:
                 "Verification command path escapes the project",
                 ErrorCode.SCHEMA_VALIDATION_ERROR,
             ) from exc
+
+
+def normalize_executable_search_path(root: Path, path: str | None = None) -> str:
+    """Resolve relative PATH entries using the verifier's eventual cwd."""
+    canonical_root = root.resolve(strict=True)
+    raw_path = os.environ.get("PATH", os.defpath) if path is None else path
+    entries = raw_path.split(os.pathsep) if raw_path else [os.defpath]
+    normalized: list[str] = []
+    for entry in entries:
+        candidate = Path(entry) if entry else canonical_root
+        if not candidate.is_absolute():
+            candidate = canonical_root / candidate
+        normalized.append(os.path.normpath(os.fspath(candidate)))
+    return os.pathsep.join(normalized)
+
+
+def resolve_command_executable(root: Path, executable: str, *, path: str | None = None) -> Path:
+    """Resolve an approved executable before expensive verification setup."""
+    candidate = Path(executable)
+    has_separator = "/" in executable or "\\" in executable
+    if candidate.is_absolute() or has_separator:
+        resolved = candidate if candidate.is_absolute() else root / candidate
+        if not candidate.is_absolute():
+            try:
+                resolved.resolve(strict=False).relative_to(root.resolve(strict=True))
+            except (OSError, ValueError) as exc:
+                raise CwError(
+                    "Verification executable path escapes the project",
+                    ErrorCode.SCHEMA_VALIDATION_ERROR,
+                ) from exc
+        try:
+            resolved = resolved.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise CwError(
+                f"Verification executable is unavailable: {executable}",
+                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                "Install or configure the required tool, then rerun validation.",
+            ) from exc
+    else:
+        search_path = normalize_executable_search_path(root, path)
+        located = shutil.which(executable, path=search_path)
+        if located is None:
+            raise CwError(
+                f"Verification executable is unavailable: {executable}",
+                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                "Install or configure the required tool, then rerun validation.",
+            )
+        resolved = Path(located).resolve(strict=True)
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise CwError(
+            f"Verification executable is not runnable: {executable}",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+            "Check the tool installation and executable permissions, then rerun validation.",
+        )
+    return resolved

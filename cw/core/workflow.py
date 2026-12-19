@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from pathlib import Path
@@ -138,6 +139,17 @@ def validate_workflow(root: Path, workflow: Workflow) -> None:
             if normalized.split("/", 1)[0] in {".cw", ".codex", ".git"}:
                 raise CwError(f"Phase {phase.id} targets protected workflow metadata", ErrorCode.SCHEMA_VALIDATION_ERROR)
             safe_project_path(root, value)
+        if workflow.status == PlanStatus.PROPOSED.value:
+            uncovered = [
+                artifact for artifact in phase.artifacts
+                if not _is_reviewed_path(artifact, phase.review_paths)
+            ]
+            if uncovered:
+                raise CwError(
+                    f"Phase {phase.id} artifacts must be covered by review_paths",
+                    ErrorCode.SCHEMA_VALIDATION_ERROR,
+                    details=", ".join(uncovered),
+                )
         for criterion in phase.acceptance_criteria:
             if criterion.severity.value not in CANONICAL_CRITERION_SEVERITIES:
                 raise CwError(f"Criterion severity is invalid: {criterion.id}", ErrorCode.SCHEMA_VALIDATION_ERROR)
@@ -189,6 +201,21 @@ def validate_workflow(root: Path, workflow: Workflow) -> None:
                     f"Phase {phase.id} has invalid completion requirement links",
                     ErrorCode.SCHEMA_VALIDATION_ERROR,
                 )
+
+
+def _is_reviewed_path(path: str, review_paths: tuple[str, ...]) -> bool:
+    normalized_path = path.replace("\\", "/").removeprefix("./")
+    for pattern in review_paths:
+        normalized = pattern.replace("\\", "/").removeprefix("./")
+        if normalized_path == normalized or fnmatch.fnmatchcase(normalized_path, normalized):
+            return True
+        if normalized.endswith("/") and normalized_path.startswith(normalized):
+            return True
+        if "/**/" in normalized:
+            prefix = normalized.split("/**/", 1)[0].rstrip("/")
+            if normalized_path.startswith(f"{prefix}/"):
+                return True
+    return False
 
 
 def write_workflow(path: Path, payload: dict[str, Any]) -> None:

@@ -37,13 +37,15 @@ from cw.core.recovery import mark_infrastructure_error
 from cw.core.revisions import (
     apply_rebaseline,
     authorization_resource,
+    canonical_document_hash,
     create_rebaseline_proposal,
     load_proposal,
     persist_revision,
+    revision_id,
     revision_payload,
 )
 from cw.core.state import bind_plan, initial_state, save_state, transition
-from cw.core.utils import safe_project_path, sha256_file, utc_now
+from cw.core.utils import atomic_json_new, safe_project_path, sha256_file, utc_now
 from cw.core.workflow import (
     _read_document,
     load_workflow,
@@ -189,6 +191,34 @@ def _approve_plan(
     if workflow.status != "PROPOSED" or WorkflowState(state["status"]) is not WorkflowState.PLAN_PROPOSED:
         raise CwError("No proposed plan is awaiting approval", ErrorCode.INVALID_STATE)
     with operation_lock(root, "plan-approve"):
+        proposal_path = root / ".codex" / "workflow" / "phases.yaml"
+        proposal_workflow_sha256 = workflow_hash(proposal_path)
+        proposal_document = _read_document(proposal_path)
+        proposal_identifier = revision_id(proposal_document)
+        proposal_snapshot_dir = root / ".cw" / "plan-approvals"
+        if proposal_snapshot_dir.is_symlink():
+            raise CwError("Plan approval snapshot directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        proposal_snapshot_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not proposal_snapshot_dir.is_dir():
+            raise CwError("Plan approval snapshot directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        proposal_snapshot = proposal_snapshot_dir / f"{proposal_identifier}.json"
+        snapshot_payload = {
+            "schema_version": 1,
+            "kind": "plan_approval_proposal",
+            "plan_revision_id": proposal_identifier,
+            "source_workflow_sha256": proposal_workflow_sha256,
+            "canonical_workflow_sha256": canonical_document_hash(proposal_document),
+            "workflow": proposal_document,
+        }
+        if proposal_snapshot.exists() or proposal_snapshot.is_symlink():
+            if proposal_snapshot.is_symlink() or not proposal_snapshot.is_file():
+                raise CwError("Plan approval snapshot is unsafe", ErrorCode.INTEGRITY_ERROR)
+            from cw.core.utils import load_json
+
+            if load_json(proposal_snapshot) != snapshot_payload:
+                raise CwError("Plan approval snapshot conflicts with this proposal", ErrorCode.INTEGRITY_ERROR)
+        else:
+            atomic_json_new(proposal_snapshot, snapshot_payload)
         set_plan_status(root, "APPROVED")
         workflow = load_workflow(root)
         document = _read_document(root / ".codex/workflow/phases.yaml")
@@ -206,6 +236,19 @@ def _approve_plan(
         state["workflow_sha256"] = workflow_hash(root / ".codex" / "workflow" / "phases.yaml")
         state["active_plan_revision"] = revision["plan_revision_id"]
         state["active_plan_revision_sha256"] = revision["canonical_workflow_sha256"]
+        state.setdefault("history", []).append({
+            "timestamp": utc_now(),
+            "phase": None,
+            "action": "plan_approved",
+            "proposal_snapshot": proposal_snapshot.relative_to(root).as_posix(),
+            "proposal_snapshot_sha256": sha256_file(proposal_snapshot),
+            "proposal_workflow_sha256": proposal_workflow_sha256,
+            "proposal_plan_revision_id": proposal_identifier,
+            "approved_workflow_sha256": state["workflow_sha256"],
+            "approved_plan_revision_id": revision["plan_revision_id"],
+            "actor_id": "local-operator",
+            "actor_origin": ActorOrigin.HUMAN_CLI.value,
+        })
         transition(root, state, WorkflowState.READY)
     payload = {"status": "READY", "phases": len(workflow.phases)}
     if args.json:

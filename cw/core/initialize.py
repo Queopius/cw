@@ -414,7 +414,7 @@ def backup_metadata(root: Path) -> Path:
     validate_project_layout(root)
     relatives = (
         "project.json", "state.json", "config.toml", "runtime", "reviews", "gates",
-        "completion", "validation", "plan-revisions", "plan-proposals",
+        "completion", "validation", "plan-revisions", "plan-proposals", "plan-approvals",
         "supersessions", "evidence-supersessions", "plan-amendments", "repair-receipts",
         "rebaseline-recoveries", "logs", "locks",
     )
@@ -528,8 +528,49 @@ def _migrate_legacy_completion_evidence(root: Path, backup: Path) -> list[dict[s
     return records
 
 
+def _assert_repair_has_no_live_execution(root: Path) -> None:
+    """Keep repair from detaching an implementer or managed child process."""
+    from .platform import process_is_alive
+    from .session import session_path
+
+    session_file = session_path(root)
+    if session_file.is_symlink() or (session_file.exists() and not session_file.is_file()):
+        raise CwError(
+            "Cannot safely determine whether the implementer session is active",
+            ErrorCode.INVALID_STATE,
+            "Preserve the project and inspect the session metadata before repair.",
+        )
+    if session_file.is_file():
+        session = load_json(session_file)
+        owner = session.get("owner_pid") if isinstance(session, dict) else None
+        if isinstance(owner, int) and not isinstance(owner, bool) and owner > 0 and process_is_alive(owner):
+            raise CwError(
+                "Cannot repair while an implementer session is active",
+                ErrorCode.LOCKED,
+                "Wait for the implementation process to finish, then run: cw status",
+            )
+
+    from cw.execution.processes import ProcessInspector
+    from cw.execution.runs import load_active_run
+
+    active_run = load_active_run(root)
+    if active_run is None:
+        return
+    inspector = ProcessInspector()
+    if any(
+        inspector.inspect(active_run.get(key)).alive
+        for key in ("supervisor_pid", "process_pid")
+    ):
+        raise CwError(
+            "Cannot repair while a managed execution is active",
+            ErrorCode.LOCKED,
+            "Wait for the managed run to finish, then run: cw status",
+        )
+
+
 def repair(root: Path, *, report: dict | None = None) -> Path:
     validate_project_layout(root, create=True)
+    _assert_repair_has_no_live_execution(root)
     (root / ".cw" / "backups").mkdir(parents=True, exist_ok=True)
     backup = backup_metadata(root)
     if report is not None:
@@ -691,6 +732,7 @@ def repair(root: Path, *, report: dict | None = None) -> Path:
     from .session import load_session, process_is_alive, readiness_path, session_path
     phase_id = state.get("current_phase")
     valid_readiness = False
+    stale_session_removed = False
     if phase_id in {phase.id for phase in workflow.phases}:
         valid_readiness = readiness_is_valid(root, workflow, workflow.phase(str(phase_id)))
     if session_path(root).exists() and phase_id in {phase.id for phase in workflow.phases}:
@@ -699,12 +741,15 @@ def repair(root: Path, *, report: dict | None = None) -> Path:
             owner = session.get("owner_pid") if session else None
             if not readiness_path(root).exists() and (not isinstance(owner, int) or not process_is_alive(owner)):
                 session_path(root).unlink(missing_ok=True)
+                stale_session_removed = True
             elif readiness_path(root).exists() and not valid_readiness:
                 session_path(root).unlink(missing_ok=True)
                 readiness_path(root).unlink(missing_ok=True)
+                stale_session_removed = True
         except CwError:
             session_path(root).unlink(missing_ok=True)
             readiness_path(root).unlink(missing_ok=True)
+            stale_session_removed = True
     elif session_path(root).exists():
         session_path(root).unlink(missing_ok=True)
         readiness_path(root).unlink(missing_ok=True)
@@ -730,6 +775,28 @@ def repair(root: Path, *, report: dict | None = None) -> Path:
         atomic_json(state_path, state)
     elif recovered_revision:
         state["status"] = "READY_FOR_REVIEW"
+        atomic_json(state_path, state)
+    elif state.get("status") == "IN_PROGRESS" and stale_session_removed and not valid_readiness:
+        from .diagnostics import state_error
+        from .recovery import mark_infrastructure_error
+
+        failure = CwError(
+            "Implementation ended without valid readiness; existing work was preserved",
+            ErrorCode.IMPLEMENTER_PROCESS_ERROR,
+            "Run: cw retry",
+        )
+        state["last_error"] = state_error(failure)
+        metadata = mark_infrastructure_error(
+            state, failure, operation="implementation", phase=str(phase_id),
+        )
+        state.setdefault("history", []).append({
+            "timestamp": metadata["occurred_at"],
+            "phase": phase_id,
+            "action": "infrastructure_error",
+            "operation": "implementation",
+            "error_code": metadata["error_code"],
+        })
+        state["status"] = "ERROR"
         atomic_json(state_path, state)
     if report is not None:
         from .integrity import snapshot_protected_paths

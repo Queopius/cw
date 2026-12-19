@@ -1,5 +1,8 @@
 # Architecture
 
+CW's permanent quality requirements are defined in the normative
+[Core engineering quality policy](architecture/quality-attributes.md).
+
 ## Terminal presentation
 
 CW keeps terminal presentation separate from workflow behavior. Commands build
@@ -27,9 +30,11 @@ preflight, redaction, artifact binding, and append-only receipts. The Semantic
 Reviewer owns acceptance meaning, Completion Contract, scope, coherence,
 integrity, and risk. Before launch, the parent CW process creates a canonical,
 immutable evidence bundle containing the validated receipt, deterministic
-results, declared-artifact text, and existing CW hashes. The reviewer cannot
-execute project commands or inspect the filesystem; managed command events
-invalidate its result before state accounting.
+results, declared-artifact text, and safely observed in-scope changes made
+during implementation. The reviewer cannot execute project commands or inspect
+the filesystem; managed command events invalidate its result before state
+accounting. Changes outside `review_paths`, unverifiable inventories, and
+unsafe supplemental files block review rather than being hidden.
 
 ```text
 cw.cli      argument parsing and thin command orchestration

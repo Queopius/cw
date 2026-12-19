@@ -363,6 +363,60 @@ class PlanAmendmentTests(unittest.TestCase):
         self.assertIsNotNone(state["active_plan_revision"])
         self.assertEqual([], list((self.repo.root / ".cw/gates").glob("*.json")))
         self.assertEqual([], list((self.repo.root / ".cw/reviews").glob("*.json")))
+        approval = next(event for event in state["history"] if event["action"] == "plan_approved")
+        self.assertEqual(state["active_plan_revision"], approval["approved_plan_revision_id"])
+        self.assertTrue((self.repo.root / approval["proposal_snapshot"]).is_file())
+        from cw.core.config import CORE_PROTECTED_PATHS
+
+        self.assertIn(".cw/plan-approvals", CORE_PROTECTED_PATHS)
+        from cw.core.audit import audit_history
+
+        audit_history(self.repo.root, load_workflow(self.repo.root), state)
+
+    def test_plan_approval_audit_detects_proposal_snapshot_tampering(self) -> None:
+        self.repo.amend()
+        previous = Path.cwd()
+        os.chdir(self.repo.root)
+        try:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, main(("plan", "approve", "--json")))
+        finally:
+            os.chdir(previous)
+        state = load_state(self.repo.root)
+        approval = next(event for event in state["history"] if event["action"] == "plan_approved")
+        snapshot_path = self.repo.root / approval["proposal_snapshot"]
+        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        snapshot["workflow"]["workflow"]["goal"] = "tampered proposal"
+        snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+        from cw.core.audit import audit_history
+
+        with self.assertRaises(CwError) as caught:
+            audit_history(self.repo.root, load_workflow(self.repo.root), state)
+
+        self.assertEqual(ErrorCode.INVALID_STATE, caught.exception.code)
+        self.assertIn("Plan approval proposal snapshot is inconsistent", caught.exception.message)
+
+    def test_plan_approval_audit_rejects_nonhuman_actor_origin(self) -> None:
+        self.repo.amend()
+        previous = Path.cwd()
+        os.chdir(self.repo.root)
+        try:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, main(("plan", "approve", "--json")))
+        finally:
+            os.chdir(previous)
+        state = load_state(self.repo.root)
+        approval = next(event for event in state["history"] if event["action"] == "plan_approved")
+        approval["actor_origin"] = "reviewer"
+
+        from cw.core.audit import audit_history
+
+        with self.assertRaises(CwError) as caught:
+            audit_history(self.repo.root, load_workflow(self.repo.root), state)
+
+        self.assertEqual(ErrorCode.INVALID_STATE, caught.exception.code)
+        self.assertIn("Plan approval history is invalid", caught.exception.message)
 
     def test_plan_rebuild_success_path_remains_available_for_unreviewed_proposal(
         self,
