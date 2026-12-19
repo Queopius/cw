@@ -93,7 +93,7 @@ not silently launch a mutating agent.
 
 ## cw plan
 
-**Syntax:** `cw plan [show|approve|rebuild|rebaseline [recover]|amend] [--goal TEXT] [--file PATH] [--phase ID] [--review-ref PATH] [--expected-review-sha256 SHA256] [--add-artifact PATH] [--expected-workflow-sha256 SHA256] [--expected-state-sha256 SHA256] [--expected-prior-gate-ref PATH] [--expected-prior-gate-sha256 SHA256] [--no-prior-gate] [--reason TEXT] [--dry-run|--apply [ID]] [--yes] [--non-interactive] [--proposal PATH] [--authorize] [--operation-id ID]`
+**Syntax:** `cw plan [show|approve|rebuild|rebaseline [recover]|amend] [--goal TEXT] [--file PATH] [--phase ID] [--review-ref PATH] [--expected-review-sha256 SHA256] [--add-artifact PATH] [--add-review-path PATH] [--justification PATH=REASON] [--propose] [--proposal-id ID] [--proposal-sha256 SHA256] [--expected-workflow-sha256 SHA256] [--expected-state-sha256 SHA256] [--expected-prior-gate-ref PATH] [--expected-prior-gate-sha256 SHA256] [--no-prior-gate] [--reason TEXT] [--dry-run|--apply [ID]] [--yes] [--non-interactive] [--proposal PATH] [--authorize] [--operation-id ID]`
 
 - `--goal TEXT` supplies an explicit planning goal.
 - `--file PATH` supplies the repository-relative corrected proposal for `amend`.
@@ -104,6 +104,11 @@ not silently launch a mutating agent.
   canonical REVISE review for `rebaseline recover`; CW never substitutes a
   different review.
 - `--phase ID` selects the current phase; `--add-artifact PATH` adds one explicit existing file and is repeatable.
+- `--add-review-path PATH` adds one exact existing file to the active phase review scope; it is repeatable.
+- `--justification PATH=REASON` gives an individual reason for each governed review-scope addition; it is repeatable.
+- `--propose` persists an immutable active review-scope proposal without changing the plan or evidence.
+- `--proposal-id ID` inspects a proposal read-only, or selects it for apply when combined with `--proposal-sha256 SHA256 --apply --authorize`.
+- `--proposal-sha256 SHA256` binds apply to the exact reviewed proposal; interactive apply also requires typing the full digest, while non-interactive apply requires `--yes`.
 - `--dry-run` validates without writing. Bare `--apply` selects active amendment; `--apply ID` retains rebaseline apply.
 - `--yes` explicitly confirms the exact active amendment.
 - `--non-interactive` disables prompts and is valid for active apply only when paired with `--yes`.
@@ -116,6 +121,15 @@ not silently launch a mutating agent.
   --expected-state-sha256 SHA256 --reason TEXT --dry-run|--apply` permits only
   additions to the current started phase artifact manifest. Apply requires
   explicit confirmation and returns to `PLAN_PROPOSED`.
+- `amend --phase ID --add-artifact PATH --add-review-path PATH
+  --justification PATH=REASON ... --expected-workflow-sha256 SHA256
+  --expected-state-sha256 SHA256 --reason TEXT --dry-run|--propose` previews or
+  persists a SHA-bound addition-only proposal. The governed apply form is
+  `amend --proposal-id ID --proposal-sha256 SHA256 --apply --authorize` and
+  requires exact human confirmation. Only the current ungated phase is
+  eligible; `ERROR` is accepted only for a matching retryable infrastructure
+  failure. Apply preserves the Completion Contract, supersedes affected
+  current-phase evidence without deleting it, and returns to `PLAN_PROPOSED`.
 - `rebuild` replaces only an unreviewed workflow proposal. Once review evidence
   exists, CW requires the auditable `rebaseline` ceremony.
 - `rebaseline --goal ... --reason ...` asks the planner for a corrected proposal.
@@ -140,9 +154,10 @@ field selection allowlist (`changed`, `idempotent_replay`, `recovery_id`,
 `phase`, review/CAS fields, state result, evidence references and
 `next_action`); unknown or unavailable fields are rejected.
 
-The public options `--reason`, `--proposal`, `--apply`, `--authorize`, and
-`--operation-id` are valid only in the `rebaseline` combinations described
-above.
+`--proposal`, `--operation-id`, and the rebaseline-specific uses of
+`--reason`, `--apply`, and `--authorize` are valid only in the `rebaseline`
+combinations described above. `--reason`, `--apply`, and `--authorize` also
+have the documented active-plan-amendment forms.
 
 ```bash
 cw plan --goal "Add subscription billing"

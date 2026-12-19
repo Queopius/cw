@@ -72,6 +72,18 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "revision_attempt", "reason",
     }),
     "plan.show": frozenset({"workflow", "state", "revision", "proposal", "completion_contract", "phases"}),
+    "plan.amend": frozenset({
+        "project", "workflow_id", "phase", "status", "proposal_id", "proposal_sha256",
+        "expected_workflow_sha256", "expected_state_sha256", "active_plan_revision_id",
+        "active_plan_revision_sha256", "added_artifacts", "added_review_paths",
+        "justifications", "added_file_sha256", "semantic_diff", "affected_evidence", "impact",
+        "completion_contract_sha256", "completion_contract_preserved", "error_context",
+        "stale_reasons", "current_workflow_sha256", "current_state_sha256", "next_action",
+        "approval_required", "automatic_approval", "persisted", "proposal_reference", "dry_run",
+        "amended", "operation", "backup", "superseded_evidence", "previous_plan_revision",
+        "new_plan_revision", "idempotent_replay",
+        "authorization_sha256",
+    }),
     "plan.import": frozenset({"status", "workflow", "phase_count", "source_sha256", "workflow_sha256", "provenance_receipt", "approval_required"}),
     "completion.show": frozenset({
         "schema_version", "workflow", "mode", "contract", "planned_scope_complete", "completion_satisfied",
@@ -135,6 +147,18 @@ _LLM_FIELDS = {
         "diagnostic_operation", "diagnostic_reason", "retry_id", "retry_attempt",
         "retry_outcome", "retry_operation", "retry_session_id", "readiness_available",
         "semantic_attempt", "revision_attempt", "reason",
+    ),
+    "plan.amend": (
+        "project", "workflow_id", "phase", "status", "proposal_id", "proposal_sha256",
+        "expected_workflow_sha256", "expected_state_sha256", "active_plan_revision_id",
+        "active_plan_revision_sha256", "added_artifacts", "added_review_paths",
+        "justifications", "added_file_sha256", "semantic_diff", "affected_evidence", "impact",
+        "completion_contract_sha256", "completion_contract_preserved", "error_context",
+        "stale_reasons", "current_workflow_sha256", "current_state_sha256", "next_action",
+        "approval_required", "automatic_approval", "persisted", "proposal_reference", "dry_run",
+        "amended", "operation", "backup", "superseded_evidence", "previous_plan_revision",
+        "new_plan_revision", "idempotent_replay",
+        "authorization_sha256",
     ),
     "review.recover-infrastructure": (
         "result", "changed", "mutation", "retryable", "classification", "phase",
@@ -541,8 +565,12 @@ def changed_for(command: str, status: OutputStatus, data: Any) -> bool:
         return False
     if command in _READ_COMMANDS or command.endswith((".show", ".diagnose", ".remote-plan")):
         return False
-    if command == "plan.amend" and isinstance(data, dict) and data.get("dry_run") is True:
-        return False
+    if command == "plan.amend" and isinstance(data, dict):
+        if data.get("dry_run") is True:
+            return False
+        if data.get("amended") is True:
+            return data.get("idempotent_replay") is not True
+        return data.get("persisted") is True
     if command == "plan.rebaseline.recover" and isinstance(data, dict):
         # `changed` describes persistence performed by this invocation. An
         # exact replay reports the recovered domain result but performs no write.

@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import hashlib
 import json
 import os
 import re
 import stat
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .audit import audit_history
+from .authorization import OperationContext, validate_authorization
 from .completion import contract_hash, contract_payload
 from .errors import CwError, ErrorCode
 from .initialize import backup_metadata
@@ -39,6 +42,8 @@ TRANSACTION = ".cw/runtime/plan-amend-transaction.json"
 _SHA256 = re.compile(r"(?:sha256:)?([0-9a-fA-F]{64})")
 FailureInjector = Callable[[str], None]
 MAX_PLAN_AMENDMENT_BYTES = 1024 * 1024
+ACTIVE_AMENDMENT_PROPOSALS = ".cw/plan-amendment-proposals"
+ACTIVE_AMENDMENT_AUTHORIZATION = "plan.active_amendment.apply"
 
 
 def ensure_no_pending_plan_amendment(root: Path) -> None:
@@ -167,7 +172,10 @@ def _strict_amendment_document(text: str) -> dict[str, Any]:
             ) from json_error
         try:
             import yaml  # type: ignore[import-untyped]
-            from yaml.tokens import AliasToken, AnchorToken  # type: ignore[import-untyped]
+            from yaml.tokens import (  # type: ignore[import-untyped]
+                AliasToken,
+                AnchorToken,
+            )
 
             if any(isinstance(token, (AliasToken, AnchorToken)) for token in yaml.scan(text)):
                 raise CwError(
@@ -755,10 +763,11 @@ def _artifact_path(root: Path, value: str) -> tuple[str, tuple[int, int, int, in
         or not value
         or len(value.encode("utf-8")) > 1024
         or value != value.strip()
+        or unicodedata.normalize("NFC", value) != value
         or "\\" in value
         or value.startswith("/")
         or _WINDOWS_DRIVE.match(value)
-        or "\x00" in value
+        or any(ord(char) < 32 for char in value)
         or any(part in {"", ".", ".."} for part in value.split("/"))
     ):
         raise CwError(
@@ -783,6 +792,7 @@ def _artifact_path(root: Path, value: str) -> tuple[str, tuple[int, int, int, in
             details=getattr(exc, "message", str(exc)),
             exit_code=2,
         ) from exc
+    _ensure_no_symlink_ancestors(root, value)
     if path.is_symlink() or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
         raise CwError(
             f"Artifact must be a regular non-linked file: {value}",
@@ -790,6 +800,162 @@ def _artifact_path(root: Path, value: str) -> tuple[str, tuple[int, int, int, in
             exit_code=2,
         )
     return value, _file_identity(metadata)
+
+
+def _ensure_no_symlink_ancestors(root: Path, value: str) -> None:
+    cursor = root
+    components = value.split("/")
+    for index, component in enumerate(components):
+        cursor = cursor / component
+        try:
+            mode = cursor.lstat().st_mode
+        except OSError as exc:
+            raise CwError(
+                f"Amended path cannot be safely inspected: {value}",
+                ErrorCode.INVALID_ARTIFACT,
+                details=str(exc),
+                exit_code=2,
+            ) from exc
+        if stat.S_ISLNK(mode):
+            raise CwError(
+                f"Amended path contains a symbolic link: {value}",
+                ErrorCode.INVALID_ARTIFACT,
+                exit_code=2,
+            )
+        if index < len(components) - 1 and not stat.S_ISDIR(mode):
+            raise CwError(
+                f"Amended path parent is not a directory: {value}",
+                ErrorCode.INVALID_ARTIFACT,
+                exit_code=2,
+            )
+
+
+def _scope_file_path(root: Path, value: str) -> tuple[str, tuple[int, int, int, int, int]]:
+    """Validate one exact repository file used to widen the active review scope."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value.encode("utf-8")) > 1024
+        or value != value.strip()
+        or unicodedata.normalize("NFC", value) != value
+        or "\\" in value
+        or value.startswith("/")
+        or _WINDOWS_DRIVE.match(value)
+        or any(ord(char) < 32 for char in value)
+        or any(part in {"", ".", ".."} for part in value.split("/"))
+        or any(char in value for char in "*?[]")
+    ):
+        raise CwError(
+            f"Review path must be a canonical exact repository file: {value!r}",
+            ErrorCode.INVALID_ARTIFACT,
+            "Use an existing repository-relative POSIX file path without wildcards.",
+            exit_code=2,
+        )
+    if value.split("/", 1)[0] in {".git", ".cw", ".codex"}:
+        raise CwError("Review path targets protected workflow metadata", ErrorCode.INVALID_ARTIFACT, exit_code=2)
+    try:
+        path = safe_project_path(root, value, must_exist=True)
+        metadata = path.stat(follow_symlinks=False)
+    except (CwError, OSError) as exc:
+        raise CwError(
+            f"Review path is missing or unsafe: {value}",
+            ErrorCode.INVALID_ARTIFACT,
+            details=getattr(exc, "message", str(exc)),
+            exit_code=2,
+        ) from exc
+    _ensure_no_symlink_ancestors(root, value)
+    if path.is_symlink() or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise CwError(
+            f"Review path must be a regular non-linked file: {value}",
+            ErrorCode.INVALID_ARTIFACT,
+            exit_code=2,
+        )
+    return value, _file_identity(metadata)
+
+
+def _hash_scope_file(
+    root: Path,
+    value: str,
+    expected_identity: tuple[int, int, int, int, int] | None = None,
+) -> str:
+    """Hash a scoped file through a no-follow descriptor where supported."""
+    if not _safe_scope_reference(value):
+        raise CwError("Review path is not a safe project-relative file", ErrorCode.INVALID_ARTIFACT)
+    _ensure_no_symlink_ancestors(root, value)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    directory_flags = flags | getattr(os, "O_DIRECTORY", 0)
+    descriptors: list[int] = []
+    expected_path_identity: tuple[int, int, int, int, int] | None = None
+    try:
+        project_root = root.resolve(strict=True)
+        if os.open in os.supports_dir_fd and hasattr(os, "O_DIRECTORY"):
+            parent_fd = os.open(project_root, directory_flags)
+            descriptors.append(parent_fd)
+            if not stat.S_ISDIR(os.fstat(parent_fd).st_mode):
+                raise OSError("project root is not a directory")
+            components = value.split("/")
+            for component in components[:-1]:
+                parent_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+                descriptors.append(parent_fd)
+            descriptor = os.open(components[-1], flags, dir_fd=parent_fd)
+        else:
+            safe_path = safe_project_path(root, value, must_exist=True)
+            path_metadata = safe_path.stat(follow_symlinks=False)
+            expected_path_identity = _file_identity(path_metadata)
+            if not stat.S_ISREG(path_metadata.st_mode) or path_metadata.st_nlink != 1:
+                raise CwError("Review path is not a regular non-linked file", ErrorCode.INVALID_ARTIFACT)
+            descriptor = os.open(safe_path, flags)
+        descriptors.append(descriptor)
+        before = os.fstat(descriptor)
+        observed_identity = _file_identity(before)
+        if (
+            not stat.S_ISREG(before.st_mode)
+            or before.st_nlink != 1
+            or (expected_path_identity is not None and observed_identity != expected_path_identity)
+            or (expected_identity is not None and observed_identity != expected_identity)
+        ):
+            raise CwError("Review path changed or is not a regular file", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+        digest = hashlib.sha256()
+        with os.fdopen(os.dup(descriptor), "rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        after = os.fstat(descriptor)
+        if _file_identity(after) != observed_identity:
+            raise CwError("Review path changed while it was being read", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+        _ensure_no_symlink_ancestors(root, value)
+        return f"sha256:{digest.hexdigest()}"
+    except CwError:
+        raise
+    except OSError as exc:
+        raise CwError(
+            "Review path cannot be opened and hashed safely",
+            ErrorCode.INVALID_ARTIFACT,
+            details=str(exc),
+            exit_code=2,
+        ) from exc
+    finally:
+        for descriptor in reversed(descriptors):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+
+
+def _safe_scope_reference(value: Any) -> bool:
+    return bool(
+        isinstance(value, str)
+        and value
+        and len(value.encode("utf-8")) <= 1024
+        and value == value.strip()
+        and unicodedata.normalize("NFC", value) == value
+        and "\\" not in value
+        and not value.startswith("/")
+        and not _WINDOWS_DRIVE.match(value)
+        and not any(ord(char) < 32 for char in value)
+        and not any(part in {"", ".", ".."} for part in value.split("/"))
+        and value.split("/", 1)[0] not in {".git", ".cw", ".codex"}
+        and not any(char in value for char in "*?[]")
+    )
 
 
 def _covered_by_review_paths(value: str, patterns: tuple[str, ...]) -> bool:
@@ -871,7 +1037,9 @@ def _evidence_for_phase(
                 or re.fullmatch(r"[0-9a-f]{32}", str(payload.get("session_id"))) is None
                 or not isinstance(artifact_values, list)
                 or not all(isinstance(value, str) for value in artifact_values)
-                or not set(artifact_values).issubset(allowed_readiness_artifacts)
+                # This receipt is about to be superseded. Preserve its identity
+                # and hash even when its artifact list is incompatible with the
+                # current scope; never treat it as acceptance for the proposal.
                 or not isinstance(checks, list)
                 or any(
                     not isinstance(check, dict)
@@ -939,11 +1107,35 @@ def _active_preflight(
     reason: str,
     *,
     operator: str,
+    review_paths: list[str] | None = None,
+    justifications: dict[str, str] | None = None,
+    allow_retryable_error: bool = False,
 ) -> dict[str, Any]:
+    ensure_no_pending_plan_amendment(root)
+    if not isinstance(artifacts, list) or not all(isinstance(item, str) for item in artifacts):
+        raise CwError("Artifact additions must be a list of path strings", ErrorCode.USAGE_ERROR, exit_code=2)
+    if review_paths is not None and (
+        not isinstance(review_paths, list)
+        or not all(isinstance(item, str) for item in review_paths)
+    ):
+        raise CwError("Review path additions must be a list of path strings", ErrorCode.USAGE_ERROR, exit_code=2)
+    if justifications is not None and (
+        not isinstance(justifications, dict)
+        or not all(isinstance(key, str) and isinstance(value, str) for key, value in justifications.items())
+    ):
+        raise CwError("Path justifications must map strings to strings", ErrorCode.USAGE_ERROR, exit_code=2)
+    if not isinstance(reason, str) or not isinstance(operator, str):
+        raise CwError("Plan amendment reason and operator must be strings", ErrorCode.USAGE_ERROR, exit_code=2)
+    if not isinstance(expected_workflow_sha256, str) or not isinstance(expected_state_sha256, str):
+        raise CwError("Plan amendment requires workflow and state SHA-256 values", ErrorCode.USAGE_ERROR, exit_code=2)
+    review_paths = list(review_paths or [])
+    justifications = dict(justifications or {})
     if not reason.strip() or len(reason.encode("utf-8")) > 4096:
         raise CwError("Plan amendment requires a reason", ErrorCode.USAGE_ERROR, exit_code=2)
-    if not artifacts or len(artifacts) > 100:
-        raise CwError("At least one --add-artifact is required", ErrorCode.USAGE_ERROR, exit_code=2)
+    if not artifacts and not review_paths:
+        raise CwError("At least one artifact or review path addition is required", ErrorCode.USAGE_ERROR, exit_code=2)
+    if len(artifacts) > 100 or len(review_paths) > 100 or len(set(artifacts) | set(review_paths)) > 100:
+        raise CwError("Active plan amendment exceeds the 100-path limit", ErrorCode.USAGE_ERROR, exit_code=2)
     workflow_sha = workflow_hash(root / ".codex/workflow/phases.yaml")
     state_sha = _state_hash(root)
     if _normalized_sha256(expected_workflow_sha256) != workflow_sha:
@@ -963,7 +1155,49 @@ def _active_preflight(
     state = load_state(root)
     workflow = load_workflow(root)
     status = WorkflowState(str(state.get("status")))
-    if status not in ACTIVE_AMENDMENT_STATES or workflow.status != "APPROVED":
+    error_context: dict[str, Any] | None = None
+    error_state_allowed = False
+    if allow_retryable_error and status is WorkflowState.ERROR:
+        from .recovery import RETRYABLE_OPERATIONS, retryable_infrastructure_error
+
+        metadata = retryable_infrastructure_error(state)
+        history = state.get("history")
+        last_event = history[-1] if isinstance(history, list) and history else None
+        try:
+            code = ErrorCode(str(metadata.get("error_code"))) if isinstance(metadata, dict) else None
+        except ValueError:
+            code = None
+        error_state_allowed = bool(
+            isinstance(metadata, dict)
+            and metadata.get("retryable") is True
+            and metadata.get("phase") == phase_id
+            and metadata.get("operation") in {"implementation", "review", "verification"}
+            and code in RETRYABLE_OPERATIONS
+            and RETRYABLE_OPERATIONS.get(code) == metadata.get("operation")
+            and isinstance(last_event, dict)
+            and last_event.get("action") in {"infrastructure_error", "retry_failed"}
+            and last_event.get("phase") == phase_id
+            and last_event.get("error_code") == metadata.get("error_code")
+            and last_event.get("operation") == metadata.get("operation")
+            and (
+                last_event.get("action") != "retry_failed"
+                or last_event.get("retry_id") == metadata.get("retry_id")
+            )
+            and isinstance(state.get("last_error"), str)
+            and state["last_error"].startswith(f"{metadata.get('error_code')}:")
+        )
+        if error_state_allowed:
+            error_context = {
+                "error_code": metadata["error_code"],
+                "operation": metadata["operation"],
+                "phase": metadata["phase"],
+                "occurred_at": metadata["occurred_at"],
+                "retry_id": metadata.get("retry_id"),
+            }
+    if (
+        status not in ACTIVE_AMENDMENT_STATES
+        and not error_state_allowed
+    ) or workflow.status != "APPROVED":
         raise CwError(
             "Active artifact amendment is not allowed in the current state",
             ErrorCode.INVALID_STATE,
@@ -989,6 +1223,7 @@ def _active_preflight(
     audit_validations(root, workflow, state)
     _live_processes(root, workflow, phase_id)
     normalized: list[str] = []
+    normalized_review_paths: list[str] = []
     identities: dict[str, tuple[int, int, int, int, int]] = {}
     declared = {value.casefold(): value for item in workflow.phases for value in item.artifacts}
     for raw in artifacts:
@@ -1000,26 +1235,67 @@ def _active_preflight(
                 ErrorCode.INVALID_ARTIFACT,
                 exit_code=2,
             )
-        if not _covered_by_review_paths(value, phase.review_paths):
+        if not _covered_by_review_paths(value, (*phase.review_paths, *review_paths)):
             raise CwError(
-                f"Artifact is outside the phase review_paths: {value}",
+                f"Artifact is outside the phase review_paths and proposed additions: {value}",
                 ErrorCode.INVALID_ARTIFACT,
                 exit_code=2,
             )
         normalized.append(value)
         identities[value] = identity
+    declared_review_paths = {
+        value.casefold(): value
+        for item in workflow.phases
+        for value in item.review_paths
+    }
+    seen_review_paths: set[str] = set()
+    for raw in review_paths:
+        value, identity = _scope_file_path(root, raw)
+        folded = value.casefold()
+        if (
+            folded in declared_review_paths
+            or folded in seen_review_paths
+            or _covered_by_review_paths(value, phase.review_paths)
+        ):
+            raise CwError(
+                f"Review path is already declared, covered, or collides by case: {value}",
+                ErrorCode.INVALID_ARTIFACT,
+                exit_code=2,
+            )
+        normalized_review_paths.append(value)
+        identities[value] = identity
+        seen_review_paths.add(folded)
+    requested_paths = set(normalized) | set(normalized_review_paths)
+    if allow_retryable_error or justifications:
+        if set(justifications) != requested_paths or any(
+            not isinstance(value, str) or not value.strip() or len(value.encode("utf-8")) > 4096
+            for value in justifications.values()
+        ):
+            raise CwError(
+                "Each added path requires exactly one non-empty justification",
+                ErrorCode.USAGE_ERROR,
+                exit_code=2,
+            )
+    elif normalized_review_paths:
+        raise CwError(
+            "Review-scope additions require a justification for every path",
+            ErrorCode.USAGE_ERROR,
+            exit_code=2,
+        )
     document = _read_document(root / ".codex/workflow/phases.yaml")
     proposed = copy.deepcopy(document)
     matching = [item for item in proposed.get("phases", []) if item.get("id") == phase_id]
     if len(matching) != 1:
         raise CwError("Amendment phase is ambiguous", ErrorCode.FORBIDDEN_PLAN_CHANGE)
     matching[0].setdefault("artifacts", []).extend(normalized)
+    matching[0].setdefault("review_paths", []).extend(normalized_review_paths)
     proposed.setdefault("workflow", {})["status"] = "PROPOSED"
     proposed_workflow = workflow_from_document(root, proposed)
     verification = copy.deepcopy(proposed)
     verification["workflow"]["status"] = document["workflow"]["status"]
     verification_phase = next(item for item in verification["phases"] if item["id"] == phase_id)
     verification_phase["artifacts"] = list(next(item for item in document["phases"] if item["id"] == phase_id).get("artifacts", []))
+    verification_phase["review_paths"] = list(next(item for item in document["phases"] if item["id"] == phase_id).get("review_paths", []))
     if verification != document:
         raise CwError(
             "Plan amendment contains a forbidden semantic change",
@@ -1043,10 +1319,20 @@ def _active_preflight(
         phase_id, normalized, workflow_sha, state_sha, reason.strip(), operator,
     )
     return {
-        "operation": "ADD_PHASE_ARTIFACT",
+        "operation": "ADD_PHASE_REVIEW_SCOPE" if allow_retryable_error else "ADD_PHASE_ARTIFACT",
         "proposal_id": proposal,
         "phase": phase_id,
         "added_artifacts": normalized,
+        "added_review_paths": normalized_review_paths,
+        "justifications": {path: justifications[path].strip() for path in sorted(requested_paths) if path in justifications},
+        "added_file_sha256": {
+            path: (
+                _hash_scope_file(root, path, identities[path])
+                if allow_retryable_error else sha256_file(root / path)
+            )
+            for path in sorted(requested_paths)
+        },
+        "error_context": error_context,
         "removed_artifacts": [],
         "other_changes": [],
         "expected_workflow_sha256": workflow_sha,
@@ -1093,6 +1379,282 @@ def prepare_active_artifact_amendment(
     } | {"superseded_evidence": [item["path"] for item in prepared["evidence"]]}
 
 
+def _canonical_payload_bytes(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _active_scope_proposal_digest(payload: dict[str, Any]) -> str:
+    body = {key: value for key, value in payload.items() if key not in {"proposal_id", "proposal_sha256"}}
+    return sha256_bytes(_canonical_payload_bytes(body))
+
+
+def _active_scope_proposal_path(root: Path, proposal_id: str) -> Path:
+    if re.fullmatch(r"pa-[0-9a-f]{64}", proposal_id) is None:
+        raise CwError("Active amendment proposal identity is invalid", ErrorCode.PLAN_AMEND_INTEGRITY_ERROR)
+    directory = safe_directory(root / ACTIVE_AMENDMENT_PROPOSALS, ACTIVE_AMENDMENT_PROPOSALS)
+    path = directory / f"{proposal_id}.json"
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise CwError("Active amendment proposal is unsafe", ErrorCode.PLAN_AMEND_INTEGRITY_ERROR)
+    return path
+
+
+def _make_active_scope_proposal(prepared: dict[str, Any], *, created_at: str | None = None) -> dict[str, Any]:
+    workflow: Workflow = prepared["workflow"]
+    state: dict[str, Any] = prepared["state"]
+    body: dict[str, Any] = {
+        "schema_version": 1,
+        "kind": "active_plan_amendment_proposal",
+        "project": workflow.id,
+        "workflow_id": workflow.id,
+        "phase": prepared["phase"],
+        "expected_workflow_sha256": prepared["expected_workflow_sha256"],
+        "expected_state_sha256": prepared["expected_state_sha256"],
+        "expected_state": state["status"],
+        "active_plan_revision_id": prepared["old_plan_revision_id"],
+        "active_plan_revision_sha256": prepared["old_plan_revision_sha256"],
+        "added_artifacts": prepared["added_artifacts"],
+        "added_review_paths": prepared["added_review_paths"],
+        "justifications": prepared["justifications"],
+        "added_file_sha256": prepared["added_file_sha256"],
+        "semantic_diff": {
+            "artifacts": {"add": prepared["added_artifacts"], "remove": []},
+            "review_paths": {"add": prepared["added_review_paths"], "remove": []},
+            "workflow_sha256_after": prepared["workflow_sha256"],
+            "completion_contract_sha256": prepared["completion_contract_sha256_before"],
+        },
+        "affected_evidence": prepared["evidence"],
+        "impact": {
+            "readiness": "superseded" if any(item["kind"] == "readiness" for item in prepared["evidence"]) else "none",
+            "reviews": "superseded" if any(item["kind"] == "review" for item in prepared["evidence"]) else "none",
+            "validations": "superseded" if any(item["kind"] == "validation" for item in prepared["evidence"]) else "none",
+            "current_phase_gate": "not created; a gated phase is ineligible",
+            "earlier_phase_gates": "preserved",
+            "plan_approval_required": True,
+        },
+        "completion_contract_sha256": prepared["completion_contract_sha256_before"],
+        "completion_contract_preserved": True,
+        "error_context": prepared["error_context"],
+        "reason": prepared["reason"],
+        "operator": prepared["operator"],
+        "created_at": created_at or utc_now(),
+    }
+    digest = _active_scope_proposal_digest(body)
+    body["proposal_id"] = "pa-" + digest.removeprefix("sha256:")
+    body["proposal_sha256"] = digest
+    return body
+
+
+def _validate_active_scope_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
+    path = _active_scope_proposal_path(root, proposal_id)
+    if not path.is_file():
+        raise CwError("Active amendment proposal does not exist", ErrorCode.PLAN_AMEND_INTEGRITY_ERROR)
+    payload = load_json(path)
+    if not isinstance(payload, dict):
+        raise CwError("Active amendment proposal integrity check failed", ErrorCode.PLAN_AMEND_INTEGRITY_ERROR)
+    required = {
+        "schema_version", "kind", "project", "workflow_id", "phase", "expected_workflow_sha256",
+        "expected_state_sha256", "expected_state", "active_plan_revision_id",
+        "active_plan_revision_sha256", "added_artifacts", "added_review_paths",
+        "justifications", "added_file_sha256", "semantic_diff", "affected_evidence", "impact",
+        "completion_contract_sha256", "completion_contract_preserved", "error_context",
+        "reason", "operator", "created_at", "proposal_id", "proposal_sha256",
+    }
+    paths: list[Any] = []
+    if isinstance(payload, dict):
+        for field in ("added_artifacts", "added_review_paths"):
+            values = payload.get(field)
+            if isinstance(values, list):
+                paths.extend(values)
+    digest_values = payload.get("added_file_sha256") if isinstance(payload, dict) else None
+    semantic = payload.get("semantic_diff") if isinstance(payload, dict) else None
+    expected_semantic = {
+        "artifacts": {"add": payload.get("added_artifacts"), "remove": []},
+        "review_paths": {"add": payload.get("added_review_paths"), "remove": []},
+        "workflow_sha256_after": semantic.get("workflow_sha256_after") if isinstance(semantic, dict) else None,
+        "completion_contract_sha256": payload.get("completion_contract_sha256"),
+    }
+    affected = payload.get("affected_evidence") if isinstance(payload, dict) else None
+    expected_impact = {
+        "readiness": "superseded" if isinstance(affected, list) and any(item.get("kind") == "readiness" for item in affected if isinstance(item, dict)) else "none",
+        "reviews": "superseded" if isinstance(affected, list) and any(item.get("kind") == "review" for item in affected if isinstance(item, dict)) else "none",
+        "validations": "superseded" if isinstance(affected, list) and any(item.get("kind") == "validation" for item in affected if isinstance(item, dict)) else "none",
+        "current_phase_gate": "not created; a gated phase is ineligible",
+        "earlier_phase_gates": "preserved",
+        "plan_approval_required": True,
+    }
+    sha_pattern = re.compile(r"sha256:[0-9a-f]{64}")
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != required
+        or payload.get("schema_version") != 1
+        or payload.get("kind") != "active_plan_amendment_proposal"
+        or not isinstance(payload.get("project"), str)
+        or not payload.get("project")
+        or payload.get("workflow_id") != payload.get("project")
+        or payload.get("proposal_id") != proposal_id
+        or payload.get("proposal_sha256") != _active_scope_proposal_digest(payload)
+        or payload.get("proposal_id") != "pa-" + str(payload.get("proposal_sha256", "")).removeprefix("sha256:")
+        or payload.get("completion_contract_preserved") is not True
+        or not isinstance(payload.get("added_artifacts"), list)
+        or not isinstance(payload.get("added_review_paths"), list)
+        or not (payload["added_artifacts"] or payload["added_review_paths"])
+        or not isinstance(payload.get("justifications"), dict)
+        or not isinstance(payload.get("added_file_sha256"), dict)
+        or not all(isinstance(value, str) for value in payload.get("added_artifacts", []))
+        or not all(isinstance(value, str) for value in payload.get("added_review_paths", []))
+        or not all(_safe_scope_reference(value) for value in paths)
+        or len(set(payload.get("added_artifacts", []))) != len(payload.get("added_artifacts", []))
+        or len(set(payload.get("added_review_paths", []))) != len(payload.get("added_review_paths", []))
+        or set(payload.get("justifications", {})) != set(paths)
+        or set(digest_values or {}) != set(paths)
+        or any(not isinstance(value, str) or sha_pattern.fullmatch(value) is None for value in (digest_values or {}).values())
+        or any(
+            not isinstance(value, str) or not value.strip() or len(value.encode("utf-8")) > 4096
+            for value in payload.get("justifications", {}).values()
+        )
+        or not isinstance(payload.get("affected_evidence"), list)
+        or not isinstance(payload.get("impact"), dict)
+        or payload.get("impact") != expected_impact
+        or not isinstance(payload.get("semantic_diff"), dict)
+        or payload.get("semantic_diff") != expected_semantic
+        or payload.get("expected_state") not in {
+            WorkflowState.IN_PROGRESS.value, WorkflowState.READY_FOR_REVIEW.value,
+            WorkflowState.REVISION_REQUIRED.value, WorkflowState.ERROR.value,
+        }
+        or not isinstance(payload.get("active_plan_revision_id"), str)
+        or re.fullmatch(r"pr-[0-9a-f]{64}", str(payload.get("active_plan_revision_id"))) is None
+        or not isinstance(payload.get("active_plan_revision_sha256"), str)
+        or sha_pattern.fullmatch(str(payload.get("active_plan_revision_sha256"))) is None
+        or not isinstance(payload.get("completion_contract_sha256"), str)
+        or not isinstance(payload.get("expected_workflow_sha256"), str)
+        or sha_pattern.fullmatch(str(payload.get("expected_workflow_sha256"))) is None
+        or not isinstance(payload.get("expected_state_sha256"), str)
+        or sha_pattern.fullmatch(str(payload.get("expected_state_sha256"))) is None
+        or not isinstance(payload.get("reason"), str)
+        or not payload["reason"].strip()
+        or not isinstance(payload.get("operator"), str)
+        or not isinstance(payload.get("created_at"), str)
+        or not payload["created_at"].strip()
+        or (payload.get("error_context") is not None and not isinstance(payload.get("error_context"), dict))
+    ):
+        raise CwError("Active amendment proposal integrity check failed", ErrorCode.PLAN_AMEND_INTEGRITY_ERROR)
+    return payload
+
+
+def _public_active_scope_proposal(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **payload,
+        "status": "PENDING",
+        "approval_required": True,
+        "automatic_approval": False,
+        "next_action": "Inspect this exact proposal, then explicitly authorize its proposal SHA-256 to apply.",
+    }
+
+
+def prepare_active_review_scope_amendment(
+    root: Path,
+    phase_id: str,
+    artifacts: list[str],
+    review_paths: list[str],
+    justifications: dict[str, str],
+    expected_workflow_sha256: str,
+    expected_state_sha256: str,
+    reason: str,
+    *,
+    operator: str = "local-operator",
+    created_at: str | None = None,
+) -> dict[str, Any]:
+    """Produce a deterministic, read-only preview for an active review-scope amendment."""
+    prepared = _active_preflight(
+        root, phase_id, artifacts, expected_workflow_sha256, expected_state_sha256, reason,
+        operator=operator, review_paths=review_paths, justifications=justifications,
+        allow_retryable_error=True,
+    )
+    payload = _make_active_scope_proposal(prepared, created_at=created_at)
+    return _public_active_scope_proposal(payload)
+
+
+def create_active_review_scope_proposal(
+    root: Path,
+    phase_id: str,
+    artifacts: list[str],
+    review_paths: list[str],
+    justifications: dict[str, str],
+    expected_workflow_sha256: str,
+    expected_state_sha256: str,
+    reason: str,
+    *,
+    operator: str = "local-operator",
+) -> dict[str, Any]:
+    """Persist an immutable proposal without changing the active plan or state."""
+    from .locking import operation_lock
+
+    with operation_lock(root, "plan-amend-propose"):
+        prepared = _active_preflight(
+            root, phase_id, artifacts, expected_workflow_sha256, expected_state_sha256, reason,
+            operator=operator, review_paths=review_paths, justifications=justifications,
+            allow_retryable_error=True,
+        )
+        payload = _make_active_scope_proposal(prepared)
+        directory = safe_directory(root / ACTIVE_AMENDMENT_PROPOSALS, ACTIVE_AMENDMENT_PROPOSALS, create=True)
+        path = directory / f"{payload['proposal_id']}.json"
+        if path.exists() or path.is_symlink():
+            existing = _validate_active_scope_proposal(root, payload["proposal_id"])
+            if existing != payload:
+                raise CwError("Active amendment proposal identity collision", ErrorCode.PLAN_AMEND_INTEGRITY_ERROR)
+        else:
+            from .utils import atomic_json_new
+
+            atomic_json_new(path, payload)
+        return _public_active_scope_proposal(payload) | {
+            "status": "PENDING",
+            "proposal_reference": path.relative_to(root).as_posix(),
+            "persisted": True,
+        }
+
+
+def show_active_review_scope_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
+    """Inspect an immutable proposal and report whether its CAS remains current."""
+    payload = _validate_active_scope_proposal(root, proposal_id)
+    current_workflow_sha = workflow_hash(root / ".codex/workflow/phases.yaml")
+    current_state_sha = _state_hash(root)
+    stale_reasons: list[str] = []
+    if current_workflow_sha != payload["expected_workflow_sha256"]:
+        stale_reasons.append("workflow changed")
+    if current_state_sha != payload["expected_state_sha256"]:
+        stale_reasons.append("state changed")
+    try:
+        from .revisions import active_revision
+
+        current_state = load_state(root)
+        current_workflow = load_workflow(root)
+        if payload["project"] != current_workflow.id:
+            stale_reasons.append("proposal targets another project")
+        current_revision = active_revision(root, current_state, current_workflow)
+        if current_revision != (
+            payload["active_plan_revision_id"], payload["active_plan_revision_sha256"],
+        ):
+            stale_reasons.append("active plan revision changed")
+        for value, digest in payload["added_file_sha256"].items():
+            _, identity = _scope_file_path(root, value)
+            if _hash_scope_file(root, value, identity) != digest:
+                stale_reasons.append(f"amended file changed: {value}")
+    except (CwError, OSError):
+        stale_reasons.append("current project state cannot be verified")
+    result = _public_active_scope_proposal(payload)
+    result.update({
+        "status": "STALE" if stale_reasons else "PENDING",
+        "stale_reasons": stale_reasons,
+        "current_workflow_sha256": current_workflow_sha,
+        "current_state_sha256": current_state_sha,
+        "next_action": (
+            "Prepare a new proposal against current hashes." if stale_reasons
+            else f"After human inspection, apply with proposal SHA-256 {payload['proposal_sha256']}."
+        ),
+    })
+    return result
+
+
 def _existing_active_amendment(root: Path, proposal_id: str) -> dict[str, Any] | None:
     directory = root / ".cw/plan-amendments"
     if not directory.is_dir() or directory.is_symlink():
@@ -1122,25 +1684,77 @@ def _apply_active_artifact_amendment_locked(
     *,
     operator: str = "local-operator",
     failure_injector: FailureInjector | None = None,
+    review_paths: list[str] | None = None,
+    justifications: dict[str, str] | None = None,
+    proposal_id_override: str | None = None,
+    proposal_sha256: str | None = None,
+    authorization: OperationContext | None = None,
 ) -> dict[str, Any]:
     """Apply a CAS-protected, artifact-addition-only active plan amendment."""
 
     recover_plan_amendment(root)
-    proposal_id = _proposal_identity(
+    scope_mode = proposal_id_override is not None
+    proposal_id = proposal_id_override or _proposal_identity(
         phase_id, artifacts, _normalized_sha256(expected_workflow_sha256),
         _normalized_sha256(expected_state_sha256), reason.strip(), operator,
     )
+    stored_proposal: dict[str, Any] | None = None
+    authorization_evidence: dict[str, str] | None = None
+    authorization_sha256: str | None = None
+    if scope_mode:
+        stored_proposal = _validate_active_scope_proposal(root, proposal_id)
+        expected_digest = _active_scope_proposal_digest(stored_proposal)
+        if proposal_sha256 != expected_digest or stored_proposal.get("proposal_sha256") != expected_digest:
+            raise CwError("Proposal SHA-256 does not match the reviewed proposal", ErrorCode.AUTHORIZATION_REQUIRED)
+        if authorization is None:
+            raise CwError("Explicit human authorization is required", ErrorCode.AUTHORIZATION_REQUIRED)
+        grant = validate_authorization(
+            authorization.authorization,
+            action=ACTIVE_AMENDMENT_AUTHORIZATION,
+            resource_id=expected_digest,
+        )
+        if (
+            authorization.requested_capability != ACTIVE_AMENDMENT_AUTHORIZATION
+            or authorization.operation_id != proposal_id
+            or grant.operation_id != proposal_id
+            or authorization.actor != grant.actor
+        ):
+            raise CwError("Authorization is not bound to this proposal operation", ErrorCode.AUTHORIZATION_REQUIRED)
+        authorization_evidence = grant.as_evidence()
+        authorization_sha256 = sha256_bytes(json.dumps(
+            authorization_evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8"))
     replay = _existing_active_amendment(root, proposal_id)
     if replay is not None:
         return replay
+    proposal_operator = (
+        str(stored_proposal["operator"])
+        if stored_proposal is not None else operator
+    )
     prepared = _active_preflight(
         root, phase_id, artifacts, expected_workflow_sha256,
-        expected_state_sha256, reason, operator=operator,
+        expected_state_sha256, reason, operator=proposal_operator,
+        review_paths=review_paths, justifications=justifications,
+        allow_retryable_error=scope_mode,
     )
+    if stored_proposal is not None:
+        current_proposal = _make_active_scope_proposal(prepared, created_at=stored_proposal["created_at"])
+        if current_proposal != stored_proposal:
+            raise CwError(
+                "Active amendment proposal no longer matches the current workflow, evidence, or files",
+                ErrorCode.OPERATION_CONFLICT,
+                "Inspect the current status and create a fresh proposal.",
+                exit_code=4,
+            )
+        prepared["proposal_id"] = proposal_id
     backup = backup_metadata(root)
     backup_relative = backup.relative_to(root).as_posix()
     evidence = prepared["evidence"]
-    from .revisions import plan_revision_directory, supersession_directory, supersession_index
+    from .revisions import (
+        plan_revision_directory,
+        supersession_directory,
+        supersession_index,
+    )
 
     review_supersessions_existed = supersession_directory(root) is not None
     plan_revisions_existed = plan_revision_directory(root) is not None
@@ -1174,9 +1788,14 @@ def _apply_active_artifact_amendment_locked(
     ):
         raise CwError("Workflow or state changed during amendment", ErrorCode.OPERATION_CONFLICT, exit_code=4)
     for value, identity in prepared["artifact_identities"].items():
-        _, observed = _artifact_path(root, value)
-        if observed != identity:
-            raise CwError("Artifact changed during amendment", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+        if scope_mode:
+            observed_hash = _hash_scope_file(root, value, identity)
+            if observed_hash != prepared["added_file_sha256"].get(value):
+                raise CwError("Amended file changed during amendment", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+        else:
+            _, observed_identity = _artifact_path(root, value)
+            if observed_identity != identity:
+                raise CwError("Artifact changed during amendment", ErrorCode.OPERATION_CONFLICT, exit_code=4)
     supersession_index(root)
     if (supersession_directory(root) is not None) != review_supersessions_existed:
         raise CwError(
@@ -1195,8 +1814,8 @@ def _apply_active_artifact_amendment_locked(
         create_plan_revision_directory,
         create_supersession_directory,
         load_revision,
-        plan_revision_directory,
         persist_revision,
+        plan_revision_directory,
         revision_path,
         revision_payload,
     )
@@ -1213,16 +1832,26 @@ def _apply_active_artifact_amendment_locked(
     )
     new_revision = revision_payload(
         root, prepared["document"], parent_revision_id=old_id,
-        actor_id=operator, actor_origin="human_cli",
-        authorization_reference=None,
+        actor_id=operator,
+        actor_origin=(
+            authorization.actor.origin.value
+            if scope_mode and authorization is not None
+            else "human_cli"
+        ),
+        authorization_reference=(
+            f".cw/plan-amendments/{proposal_id}.json" if scope_mode else None
+        ),
     )
     created_at = utc_now()
     result = {
         "amended": True,
-        "operation": "ADD_PHASE_ARTIFACT",
+        "operation": "ADD_PHASE_REVIEW_SCOPE" if scope_mode else "ADD_PHASE_ARTIFACT",
         "proposal_id": prepared["proposal_id"],
         "phase": phase_id,
         "added_artifacts": prepared["added_artifacts"],
+        "added_review_paths": prepared["added_review_paths"],
+        "proposal_sha256": proposal_sha256 if scope_mode else None,
+        "previous_error_context": prepared["error_context"],
         "removed_artifacts": [],
         "other_changes": [],
         "previous_workflow_sha256": prepared["expected_workflow_sha256"],
@@ -1240,6 +1869,8 @@ def _apply_active_artifact_amendment_locked(
         "dry_run": False,
         "superseded_evidence": [item["path"] for item in evidence],
     }
+    if scope_mode:
+        result["authorization_sha256"] = authorization_sha256
     operation_record = {
         "schema_version": 1,
         "kind": "plan_artifact_amendment",
@@ -1251,6 +1882,8 @@ def _apply_active_artifact_amendment_locked(
         "created_at": created_at,
         "result": result,
     }
+    if authorization_evidence is not None:
+        operation_record["authorization"] = authorization_evidence
     operation_directory = safe_directory(
         root / ".cw/plan-amendments", ".cw/plan-amendments", create=True,
     )
@@ -1370,7 +2003,7 @@ def _apply_active_artifact_amendment_locked(
             "infrastructure_error": None,
             "pending_rebaseline": None,
         })
-        state.setdefault("history", []).append({
+        amendment_event = {
             "timestamp": created_at,
             "phase": phase_id,
             "action": "phase_artifacts_amended",
@@ -1382,11 +2015,17 @@ def _apply_active_artifact_amendment_locked(
             "previous_plan_revision": old_id,
             "new_plan_revision": new_revision["plan_revision_id"],
             "added_artifacts": prepared["added_artifacts"],
+            "added_review_paths": prepared["added_review_paths"],
             "superseded_evidence": [item["path"] for item in evidence],
+            "proposal_sha256": proposal_sha256 if scope_mode else None,
+            "authorization_reference": f".cw/plan-amendments/{proposal_id}.json" if scope_mode else None,
             "backup": backup_relative,
             "reason": prepared["reason"],
             "operator": operator,
-        })
+        }
+        if scope_mode:
+            amendment_event["authorization_sha256"] = authorization_sha256
+        state.setdefault("history", []).append(amendment_event)
         save_state(root, state)
         step("state_activated")
         reloaded_workflow = load_workflow(root)
@@ -1438,6 +2077,43 @@ def apply_active_artifact_amendment(
         )
 
 
+def apply_active_review_scope_amendment(
+    root: Path,
+    proposal_id: str,
+    expected_proposal_sha256: str,
+    authorization: OperationContext | None,
+    *,
+    failure_injector: FailureInjector | None = None,
+) -> dict[str, Any]:
+    """Apply one immutable active-scope proposal after exact human authorization."""
+    from .locking import operation_lock
+
+    payload = _validate_active_scope_proposal(root, proposal_id)
+    if authorization is None:
+        raise CwError("Explicit human authorization is required", ErrorCode.AUTHORIZATION_REQUIRED)
+    expected_proposal_sha = _normalized_sha256(expected_proposal_sha256)
+    if expected_proposal_sha != payload["proposal_sha256"]:
+        raise CwError("Proposal SHA-256 does not match the reviewed proposal", ErrorCode.AUTHORIZATION_REQUIRED)
+    actor = authorization.actor
+    with operation_lock(root, "plan-amend-apply"):
+        recover_plan_amendment(root)
+        return _apply_active_artifact_amendment_locked(
+            root,
+            str(payload["phase"]),
+            list(payload["added_artifacts"]),
+            str(payload["expected_workflow_sha256"]),
+            str(payload["expected_state_sha256"]),
+            str(payload["reason"]),
+            operator=actor.actor_id,
+            failure_injector=failure_injector,
+            review_paths=list(payload["added_review_paths"]),
+            justifications=dict(payload["justifications"]),
+            proposal_id_override=proposal_id,
+            proposal_sha256=expected_proposal_sha,
+            authorization=authorization,
+        )
+
+
 def audit_evidence_supersessions(
     root: Path, workflow: Workflow, state: dict[str, Any]
 ) -> int:
@@ -1453,10 +2129,13 @@ def audit_evidence_supersessions(
             payload = load_json(path)
             if (
                 not isinstance(payload, dict)
-                or set(payload) != {
+                or set(payload) not in ({
                     "schema_version", "kind", "proposal_id", "project", "phase",
                     "reason", "operator", "created_at", "result",
-                }
+                }, {
+                    "schema_version", "kind", "proposal_id", "project", "phase",
+                    "reason", "operator", "created_at", "result", "authorization",
+                })
                 or payload.get("schema_version") != 1
                 or payload.get("kind") != "plan_artifact_amendment"
                 or payload.get("proposal_id") != path.stem
@@ -1470,14 +2149,54 @@ def audit_evidence_supersessions(
             ):
                 raise CwError("Plan amendment history is invalid", ErrorCode.SUPERSESSION_INVALID)
             result = payload["result"]
-            expected_proposal = _proposal_identity(
-                str(payload["phase"]), list(result.get("added_artifacts", [])),
-                str(result.get("previous_workflow_sha256")),
-                str(result.get("previous_state_sha256")), str(payload["reason"]),
-                str(payload["operator"]),
-            )
-            if expected_proposal != path.stem:
-                raise CwError("Plan amendment history hash is invalid", ErrorCode.SUPERSESSION_INVALID)
+            if result.get("operation") == "ADD_PHASE_REVIEW_SCOPE":
+                proposal = _validate_active_scope_proposal(root, path.stem)
+                grant = payload.get("authorization")
+                grant_sha256 = (
+                    sha256_bytes(json.dumps(
+                        grant, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                    ).encode("utf-8"))
+                    if isinstance(grant, dict) else None
+                )
+                if (
+                    proposal.get("project") != workflow.id
+                    or proposal.get("phase") != payload.get("phase")
+                    or proposal.get("reason") != payload.get("reason")
+                    or proposal.get("proposal_sha256") != result.get("proposal_sha256")
+                    or proposal.get("added_artifacts") != result.get("added_artifacts")
+                    or proposal.get("added_review_paths") != result.get("added_review_paths")
+                    or not isinstance(grant, dict)
+                    or grant.get("action") != "plan.active_amendment.apply"
+                    or grant.get("resource_id") != result.get("proposal_sha256")
+                    or grant.get("operation_id") != path.stem
+                    or grant.get("actor_origin") not in {"human_cli", "chatgpt_app", "codex_plugin"}
+                    or grant.get("actor_id") != payload.get("operator")
+                    or result.get("authorization_sha256") != grant_sha256
+                    or not isinstance(grant.get("issued_at"), str)
+                    or not isinstance(grant.get("expires_at"), str)
+                    or not isinstance(grant.get("authorization_nonce"), str)
+                    or re.fullmatch(r"[0-9a-f]{32}", str(grant.get("authorization_nonce"))) is None
+                ):
+                    raise CwError("Plan amendment authorization receipt is invalid", ErrorCode.SUPERSESSION_INVALID)
+            else:
+                expected_proposal = _proposal_identity(
+                    str(payload["phase"]), list(result.get("added_artifacts", [])),
+                    str(result.get("previous_workflow_sha256")),
+                    str(result.get("previous_state_sha256")), str(payload["reason"]),
+                    str(payload["operator"]),
+                )
+                if expected_proposal != path.stem:
+                    raise CwError("Plan amendment history hash is invalid", ErrorCode.SUPERSESSION_INVALID)
+    proposal_directory = root / ACTIVE_AMENDMENT_PROPOSALS
+    if proposal_directory.exists():
+        if proposal_directory.is_symlink() or not proposal_directory.is_dir():
+            raise CwError("Active amendment proposal directory is unsafe", ErrorCode.SUPERSESSION_INVALID)
+        for path in sorted(proposal_directory.iterdir()):
+            if path.is_symlink() or not path.is_file() or not re.fullmatch(r"pa-[0-9a-f]{64}\.json", path.name):
+                raise CwError("Unexpected active amendment proposal artifact", ErrorCode.SUPERSESSION_INVALID)
+            proposal = _validate_active_scope_proposal(root, path.stem)
+            if proposal.get("project") != workflow.id or proposal.get("phase") not in {phase.id for phase in workflow.phases}:
+                raise CwError("Active amendment proposal targets another workflow scope", ErrorCode.SUPERSESSION_INVALID)
     directory = root / EVIDENCE_SUPERSESSION_DIRECTORY
     if not directory.exists():
         return 0

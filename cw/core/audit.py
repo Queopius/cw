@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,10 @@ from .models import Workflow
 from .recovery import retry_failure_is_retryable
 from .reviews import validate_reviewer_result
 from .schema import schema_version
-from .utils import load_json, safe_project_path, sha256_file
+from .utils import load_json, safe_project_path, sha256_bytes, sha256_file
 
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+AUTHORIZATION_NONCE = re.compile(r"[0-9a-f]{32}")
 EVENT_ACTIONS = {
     "approved", "human_approved", "human_review_required", "revision_required",
     "protected_path_violation", "reopened", "infrastructure_error",
@@ -500,7 +502,11 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                     "previous_workflow_sha256", "workflow_sha256", "previous_state_sha256",
                 ))
                 or not isinstance(event.get("added_artifacts"), list)
-                or not event["added_artifacts"]
+                or not isinstance(event.get("added_review_paths", []), list)
+                or (
+                    not event["added_artifacts"]
+                    and not event.get("added_review_paths", [])
+                )
                 or not isinstance(event.get("superseded_evidence"), list)
                 or not isinstance(event.get("reason"), str)
                 or not event["reason"].strip()
@@ -520,6 +526,9 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             )
             old_artifacts = previous_phase.get("artifacts", []) if isinstance(previous_phase, dict) else []
             new_artifacts = current_phase.get("artifacts", []) if isinstance(current_phase, dict) else []
+            old_review_paths = previous_phase.get("review_paths", []) if isinstance(previous_phase, dict) else []
+            new_review_paths = current_phase.get("review_paths", []) if isinstance(current_phase, dict) else []
+            added_review_paths = event.get("added_review_paths", [])
             normalized_current = copy.deepcopy(current["workflow"])
             normalized_current["workflow"]["status"] = previous["workflow"]["workflow"]["status"]
             normalized_phase = next(
@@ -527,6 +536,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             )
             if isinstance(normalized_phase, dict):
                 normalized_phase["artifacts"] = copy.deepcopy(old_artifacts)
+                normalized_phase["review_paths"] = copy.deepcopy(old_review_paths)
             expected_contract = contract_hash(workflow.completion_target) if workflow.completion_target else "none"
             if (
                 backup.is_symlink()
@@ -539,9 +549,54 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 or not isinstance(normalized_phase, dict)
                 or [value for value in new_artifacts if value not in old_artifacts] != event["added_artifacts"]
                 or any(value not in new_artifacts for value in old_artifacts)
+                or not isinstance(added_review_paths, list)
+                or any(not isinstance(value, str) for value in added_review_paths)
+                or [value for value in new_review_paths if value not in old_review_paths] != added_review_paths
+                or any(value not in new_review_paths for value in old_review_paths)
                 or normalized_current != previous["workflow"]
             ):
                 raise CwError(f"Active plan amendment evidence is inconsistent: {index}", ErrorCode.INVALID_STATE)
+            if event.get("proposal_sha256") is not None:
+                authorization_reference = event.get("authorization_reference")
+                proposal_id = event.get("proposal_id")
+                if (
+                    not isinstance(authorization_reference, str)
+                    or authorization_reference != f".cw/plan-amendments/{proposal_id}.json"
+                    or not isinstance(proposal_id, str)
+                    or not re.fullmatch(r"pa-[0-9a-f]{64}", proposal_id)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(event.get("proposal_sha256")))
+                    or not isinstance(event.get("authorization_sha256"), str)
+                    or SHA256.fullmatch(str(event.get("authorization_sha256"))) is None
+                ):
+                    raise CwError(f"Active plan amendment authorization is invalid: {index}", ErrorCode.INVALID_STATE)
+                operation = load_json(safe_project_path(root, authorization_reference, must_exist=True))
+                result = operation.get("result") if isinstance(operation, dict) else None
+                grant = operation.get("authorization") if isinstance(operation, dict) else None
+                grant_sha256 = (
+                    sha256_bytes(json.dumps(
+                        grant, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                    ).encode("utf-8"))
+                    if isinstance(grant, dict) else None
+                )
+                if (
+                    not isinstance(result, dict)
+                    or result.get("operation") != "ADD_PHASE_REVIEW_SCOPE"
+                    or result.get("proposal_sha256") != event.get("proposal_sha256")
+                    or result.get("authorization_sha256") != event.get("authorization_sha256")
+                    or not isinstance(grant, dict)
+                    or grant.get("action") != "plan.active_amendment.apply"
+                    or grant.get("resource_id") != event.get("proposal_sha256")
+                    or grant.get("operation_id") != proposal_id
+                    or grant.get("actor_origin") not in {"human_cli", "chatgpt_app", "codex_plugin"}
+                    or grant.get("actor_id") != event.get("operator")
+                    or operation.get("operator") != event.get("operator")
+                    or not isinstance(grant.get("issued_at"), str)
+                    or not isinstance(grant.get("expires_at"), str)
+                    or not isinstance(grant.get("authorization_nonce"), str)
+                    or AUTHORIZATION_NONCE.fullmatch(str(grant.get("authorization_nonce"))) is None
+                    or grant_sha256 != event.get("authorization_sha256")
+                ):
+                    raise CwError(f"Active plan amendment authorization evidence is inconsistent: {index}", ErrorCode.INVALID_STATE)
     from .completion import audit_completion_history
     from .plan_amendment import audit_evidence_supersessions
     from .rebaseline_recovery import _validate_recovery_receipts

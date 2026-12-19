@@ -10,24 +10,40 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import yaml
 
+from cw.agents.reviewer import run_review
+from cw.application.actions import validate_current_phase
+from cw.application.projects import ProjectHandle, ResolvedProject
 from cw.cli.main import main
 from cw.cli.parser import build_parser
+from cw.core.authorization import (
+    Actor,
+    ActorOrigin,
+    OperationContext,
+    issue_user_authorization,
+)
 from cw.core.completion import contract_hash
 from cw.core.errors import CwError, ErrorCode
-from cw.core.initialize import backup_metadata, initialize
-from cw.core.models import WorkflowState
-from cw.core.plan_amendment import TRANSACTION, amend_plan
-from cw.core.plan_amendment import (
-    apply_active_artifact_amendment,
-    audit_evidence_supersessions,
-    prepare_active_artifact_amendment,
-)
 from cw.core.gates import artifact_hashes
+from cw.core.initialize import backup_metadata, initialize
 from cw.core.locking import operation_lock
+from cw.core.models import WorkflowState
+from cw.core.plan_amendment import (
+    ACTIVE_AMENDMENT_AUTHORIZATION,
+    TRANSACTION,
+    amend_plan,
+    apply_active_artifact_amendment,
+    apply_active_review_scope_amendment,
+    audit_evidence_supersessions,
+    create_active_review_scope_proposal,
+    prepare_active_artifact_amendment,
+    recover_plan_amendment,
+    show_active_review_scope_proposal,
+)
 from cw.core.state import bind_plan, load_state, save_state, transition, validate_state
 from cw.core.utils import atomic_json, sha256_file
 from cw.core.workflow import (
@@ -38,9 +54,6 @@ from cw.core.workflow import (
     write_workflow,
 )
 from tests.helpers import FakeAdapter, TempRepo, result
-from cw.agents.reviewer import run_review
-from cw.application.actions import validate_current_phase
-from cw.application.projects import ProjectHandle, ResolvedProject
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan-amend"
 
@@ -962,9 +975,9 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
                 )
                 before_workflow = (case.root / ".codex/workflow/phases.yaml").read_bytes()
                 before_state = (case.root / ".cw/state.json").read_bytes()
-                def fail(name: str) -> None:
-                    if name == stage:
-                        raise RuntimeError(stage)
+                def fail(name: str, expected_stage: str = stage) -> None:
+                    if name == expected_stage:
+                        raise RuntimeError(expected_stage)
                 try:
                     with self.assertRaises(CwError):
                         case.apply(failure_injector=fail)
@@ -1089,9 +1102,9 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
                         *sorted((case.root / ".cw/validation").glob("*.json")),
                     ]
                 }
-                def fail(name: str) -> None:
-                    if name == stage:
-                        raise RuntimeError(stage)
+                def fail(name: str, expected_stage: str = stage) -> None:
+                    if name == expected_stage:
+                        raise RuntimeError(expected_stage)
                 try:
                     with self.assertRaises(CwError):
                         case.apply(failure_injector=fail)
@@ -1233,9 +1246,8 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
             )
         self.assertEqual(ErrorCode.LOCKED, active.exception.code)
         (self.case.root / ".cw/runtime/implementer-session.json").unlink()
-        with operation_lock(self.case.root, "other-operation"):
-            with self.assertRaises(CwError) as locked:
-                self.case.apply()
+        with operation_lock(self.case.root, "other-operation"), self.assertRaises(CwError) as locked:
+            self.case.apply()
         self.assertEqual(ErrorCode.LOCKED, locked.exception.code)
 
     def test_artifact_toctou_change_aborts_before_journal(self) -> None:
@@ -1251,9 +1263,8 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
             return original(root, value)
         workflow_before = (self.case.root / ".codex/workflow/phases.yaml").read_bytes()
         state_before = (self.case.root / ".cw/state.json").read_bytes()
-        with patch("cw.core.plan_amendment._artifact_path", side_effect=replace_on_second):
-            with self.assertRaises(CwError) as raised:
-                self.case.apply()
+        with patch("cw.core.plan_amendment._artifact_path", side_effect=replace_on_second), self.assertRaises(CwError) as raised:
+            self.case.apply()
         self.assertEqual(ErrorCode.OPERATION_CONFLICT, raised.exception.code)
         self.assertEqual(workflow_before, (self.case.root / ".codex/workflow/phases.yaml").read_bytes())
         self.assertEqual(state_before, (self.case.root / ".cw/state.json").read_bytes())
@@ -1316,6 +1327,380 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
         from cw.core.audit import audit_history
 
         audit_history(self.case.root, workflow, state)
+
+
+class ActiveReviewScopeAmendmentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.case = ActiveArtifactRepo()
+        self.addition = "src/security/ipc.test.ts"
+        path = self.case.root / self.addition
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("export const ipcBoundary = true;\n", encoding="utf-8")
+        self.reason = "Declare the existing security contract file for this phase review."
+
+    def tearDown(self) -> None:
+        self.case.close()
+
+    def error_state(self, *, code: str = "IMPLEMENTER_PROCESS_ERROR") -> None:
+        state = load_state(self.case.root)
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = f"{code}: simulated interrupted implementation"
+        state["infrastructure_error"] = {
+            "error_code": code,
+            "retryable": code == "IMPLEMENTER_PROCESS_ERROR",
+            "operation": "implementation",
+            "phase": self.case.phase_id,
+            "occurred_at": "2026-12-19T10:00:00Z",
+        }
+        state.setdefault("history", []).append({
+            "timestamp": "2026-12-19T10:00:00Z",
+            "phase": self.case.phase_id,
+            "action": "infrastructure_error",
+            "error_code": code,
+            "operation": "implementation",
+        })
+        save_state(self.case.root, state)
+
+    def propose(self) -> dict[str, Any]:
+        return create_active_review_scope_proposal(
+            self.case.root,
+            self.case.phase_id,
+            [self.addition],
+            [self.addition],
+            {self.addition: "Implementation adds a test for the IPC boundary required by F1."},
+            self.case.workflow_sha,
+            self.case.state_sha,
+            self.reason,
+        )
+
+    def authorize(self, proposal: dict[str, Any]) -> OperationContext:
+        actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+        grant = issue_user_authorization(
+            action=ACTIVE_AMENDMENT_AUTHORIZATION,
+            resource_id=proposal["proposal_sha256"],
+            operation_id=proposal["proposal_id"],
+            actor=actor,
+        )
+        return OperationContext(proposal["proposal_id"], actor, ACTIVE_AMENDMENT_AUTHORIZATION, grant)
+
+    def test_error_proposal_is_persistent_but_does_not_change_active_plan_state_or_evidence(self) -> None:
+        self.error_state()
+        contract = contract_hash(load_workflow(self.case.root).completion_target)
+        workflow_before = (self.case.root / ".codex/workflow/phases.yaml").read_bytes()
+        state_before = (self.case.root / ".cw/state.json").read_bytes()
+        evidence_before = {
+            path.relative_to(self.case.root).as_posix(): path.read_bytes()
+            for path in [
+                self.case.root / ".cw/runtime/READY_FOR_REVIEW.json",
+                *sorted((self.case.root / ".cw/reviews").glob("*.json")),
+                *sorted((self.case.root / ".cw/validation").glob("*.json")),
+            ]
+        }
+        proposal = self.propose()
+        self.assertEqual("PENDING", proposal["status"])
+        self.assertEqual("ERROR", proposal["expected_state"])
+        self.assertEqual(1, len(proposal["added_artifacts"]))
+        self.assertEqual(1, len(proposal["added_review_paths"]))
+        self.assertEqual(contract, proposal["completion_contract_sha256"])
+        self.assertEqual(workflow_before, (self.case.root / ".codex/workflow/phases.yaml").read_bytes())
+        self.assertEqual(state_before, (self.case.root / ".cw/state.json").read_bytes())
+        for reference, content in evidence_before.items():
+            self.assertEqual(content, (self.case.root / reference).read_bytes())
+        view = show_active_review_scope_proposal(self.case.root, proposal["proposal_id"])
+        self.assertEqual(proposal["proposal_sha256"], view["proposal_sha256"])
+        self.assertEqual("PENDING", view["status"])
+
+    def test_review_scope_apply_requires_exact_authorization_and_never_issues_gate(self) -> None:
+        self.error_state()
+        proposal = self.propose()
+        with self.assertRaises(CwError) as missing:
+            apply_active_review_scope_amendment(
+                self.case.root, proposal["proposal_id"], proposal["proposal_sha256"], None,  # type: ignore[arg-type]
+            )
+        self.assertEqual(ErrorCode.AUTHORIZATION_REQUIRED, missing.exception.code)
+        with self.assertRaises(CwError) as wrong_sha:
+            apply_active_review_scope_amendment(
+                self.case.root, proposal["proposal_id"], "sha256:" + "0" * 64, self.authorize(proposal),
+            )
+        self.assertEqual(ErrorCode.AUTHORIZATION_REQUIRED, wrong_sha.exception.code)
+        mismatched_grant = self.authorize(proposal)
+        other_actor = Actor("other-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+        with self.assertRaises(CwError) as wrong_actor:
+            apply_active_review_scope_amendment(
+                self.case.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                OperationContext(
+                    proposal["proposal_id"], other_actor, ACTIVE_AMENDMENT_AUTHORIZATION,
+                    mismatched_grant.authorization,
+                ),
+            )
+        self.assertEqual(ErrorCode.AUTHORIZATION_REQUIRED, wrong_actor.exception.code)
+        before_contract = contract_hash(load_workflow(self.case.root).completion_target)
+        result = apply_active_review_scope_amendment(
+            self.case.root, proposal["proposal_id"], proposal["proposal_sha256"], self.authorize(proposal),
+        )
+        workflow = load_workflow(self.case.root)
+        state = load_state(self.case.root)
+        self.assertEqual("ADD_PHASE_REVIEW_SCOPE", result["operation"])
+        self.assertEqual("PLAN_PROPOSED", state["status"])
+        self.assertEqual("PROPOSED", workflow.status)
+        self.assertEqual([self.addition], list(workflow.phase(self.case.phase_id).artifacts[-1:]))
+        self.assertEqual([self.addition], list(workflow.phase(self.case.phase_id).review_paths[-1:]))
+        self.assertEqual(before_contract, contract_hash(workflow.completion_target))
+        self.assertFalse((self.case.root / ".cw/gates" / f"{self.case.phase_id}.approved.json").exists())
+        self.assertNotIn("authorization", result)
+        operation_record = json.loads(
+            (self.case.root / ".cw/plan-amendments" / f"{proposal['proposal_id']}.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(ActorOrigin.HUMAN_CLI.value, operation_record["authorization"]["actor_origin"])
+        from cw.core.audit import audit_history
+
+        audit_history(self.case.root, workflow, state)
+        operation_record["authorization"]["actor_id"] = "tampered-actor"
+        atomic_json(
+            self.case.root / ".cw/plan-amendments" / f"{proposal['proposal_id']}.json",
+            operation_record,
+        )
+        with self.assertRaises(CwError):
+            audit_history(self.case.root, workflow, state)
+
+    def test_plan_revision_preserves_authorization_origin(self) -> None:
+        proposal = self.propose()
+        actor = Actor("chatgpt-operator", ActorOrigin.CHATGPT_APP, explicit_user_intent=True)
+        grant = issue_user_authorization(
+            action=ACTIVE_AMENDMENT_AUTHORIZATION,
+            resource_id=proposal["proposal_sha256"],
+            operation_id=proposal["proposal_id"],
+            actor=actor,
+        )
+        result = apply_active_review_scope_amendment(
+            self.case.root,
+            proposal["proposal_id"],
+            proposal["proposal_sha256"],
+            OperationContext(proposal["proposal_id"], actor, ACTIVE_AMENDMENT_AUTHORIZATION, grant),
+        )
+        from cw.core.revisions import load_revision
+
+        revision = load_revision(self.case.root, result["new_plan_revision"])
+        self.assertEqual("chatgpt_app", revision["actor"]["origin"])
+        self.assertEqual(actor.actor_id, revision["actor"]["actor_id"])
+
+    def test_dry_run_and_proposal_query_are_read_only_public_contracts(self) -> None:
+        previous = Path.cwd()
+        os.chdir(self.case.root)
+        try:
+            plan_path = self.case.root / ".codex/workflow/phases.yaml"
+            state_path = self.case.root / ".cw/state.json"
+            before = (plan_path.read_bytes(), state_path.read_bytes())
+            dry_output = io.StringIO()
+            with redirect_stdout(dry_output):
+                self.assertEqual(0, main((
+                    "plan", "amend", "--phase", self.case.phase_id,
+                    "--add-artifact", self.addition, "--add-review-path", self.addition,
+                    "--justification", f"{self.addition}=Add the security test to review.",
+                    "--expected-workflow-sha256", self.case.workflow_sha,
+                    "--expected-state-sha256", self.case.state_sha,
+                    "--reason", self.reason, "--dry-run", "--llm",
+                )))
+            dry = json.loads(dry_output.getvalue())
+            self.assertFalse(dry["changed"])
+            self.assertEqual(load_workflow(self.case.root).id, dry["data"]["workflow_id"])
+            self.assertIn("impact", dry["data"])
+            self.assertEqual(before, (plan_path.read_bytes(), state_path.read_bytes()))
+
+            persisted_output = io.StringIO()
+            with redirect_stdout(persisted_output):
+                self.assertEqual(0, main((
+                    "plan", "amend", "--phase", self.case.phase_id,
+                    "--add-artifact", self.addition, "--add-review-path", self.addition,
+                    "--justification", f"{self.addition}=Add the security test to review.",
+                    "--expected-workflow-sha256", self.case.workflow_sha,
+                    "--expected-state-sha256", self.case.state_sha,
+                    "--reason", self.reason, "--propose", "--llm",
+                )))
+            persisted = json.loads(persisted_output.getvalue())
+            self.assertTrue(persisted["changed"])
+            self.assertEqual(before, (plan_path.read_bytes(), state_path.read_bytes()))
+            proposal_id = persisted["data"]["proposal_id"]
+            self.assertTrue(persisted["data"]["proposal_sha256"].startswith("sha256:"))
+
+            query_output = io.StringIO()
+            with redirect_stdout(query_output):
+                self.assertEqual(0, main(("plan", "amend", "--proposal-id", proposal_id, "--llm")))
+            query = json.loads(query_output.getvalue())
+            self.assertFalse(query["changed"])
+            self.assertEqual("PENDING", query["data"]["status"])
+            self.assertEqual(before, (plan_path.read_bytes(), state_path.read_bytes()))
+        finally:
+            os.chdir(previous)
+
+    def test_managed_run_blocks_proposal_creation(self) -> None:
+        with patch(
+            "cw.execution.runs.load_active_run",
+            return_value={"supervisor_pid": 99999999, "process_pid": 99999999},
+        ), self.assertRaises(CwError) as raised:
+            self.propose()
+        self.assertEqual(ErrorCode.TRANSACTION_RECOVERY_REQUIRED, raised.exception.code)
+
+    def test_stale_cas_modified_proposal_and_unsafe_paths_fail_closed(self) -> None:
+        proposal = self.propose()
+        state = load_state(self.case.root)
+        state["history"].append({
+            "timestamp": "2026-12-19T10:01:00Z", "phase": self.case.phase_id,
+            "action": "revision_required", "attempt": 4, "issues": ["new event"],
+        })
+        save_state(self.case.root, state)
+        self.assertEqual("STALE", show_active_review_scope_proposal(self.case.root, proposal["proposal_id"])["status"])
+
+        fresh_case = ActiveArtifactRepo()
+        try:
+            path = fresh_case.root / "src/security/ipc.test.ts"
+            path.parent.mkdir(parents=True)
+            path.write_text("test\n", encoding="utf-8")
+            fresh = create_active_review_scope_proposal(
+                fresh_case.root, fresh_case.phase_id, ["src/security/ipc.test.ts"],
+                ["src/security/ipc.test.ts"],
+                {"src/security/ipc.test.ts": "Add the boundary test to review."},
+                fresh_case.workflow_sha, fresh_case.state_sha, "Expand review scope.",
+            )
+            path.write_text("changed after proposal\n", encoding="utf-8")
+            self.assertEqual(
+                "STALE",
+                show_active_review_scope_proposal(fresh_case.root, fresh["proposal_id"])["status"],
+            )
+            path.write_text("test\n", encoding="utf-8")
+            proposal_file = fresh_case.root / ".cw/plan-amendment-proposals" / f"{fresh['proposal_id']}.json"
+            stored = json.loads(proposal_file.read_text(encoding="utf-8"))
+            stored["reason"] = "tampered"
+            proposal_file.write_text(json.dumps(stored), encoding="utf-8")
+            with self.assertRaises(CwError) as tampered:
+                show_active_review_scope_proposal(fresh_case.root, fresh["proposal_id"])
+            self.assertEqual(ErrorCode.PLAN_AMEND_INTEGRITY_ERROR, tampered.exception.code)
+        finally:
+            fresh_case.close()
+
+        for value in ("../escape", "/tmp/outside", ".cw/state.json", "src/**/all.ts"):
+            with self.subTest(path=value), self.assertRaises(CwError):
+                create_active_review_scope_proposal(
+                    self.case.root, self.case.phase_id, [], [value], {value: "unsafe"},
+                    self.case.workflow_sha, self.case.state_sha, "Reject unsafe path.",
+                )
+        with self.assertRaises(CwError) as malformed:
+            create_active_review_scope_proposal(
+                self.case.root, self.case.phase_id, [[]], [], {},
+                self.case.workflow_sha, self.case.state_sha, "Reject malformed API input.",
+            )  # type: ignore[list-item]
+        self.assertEqual(ErrorCode.USAGE_ERROR, malformed.exception.code)
+
+        symlink_target = self.case.root / "src/security/ipc.test.ts"
+        symlink_target.parent.mkdir(parents=True, exist_ok=True)
+        symlink_target.write_text("safe target\n", encoding="utf-8")
+        symlink = self.case.root / "src/security/linked.test.ts"
+        try:
+            symlink.symlink_to(symlink_target.name)
+        except (NotImplementedError, OSError):
+            self.skipTest("symlink creation is unavailable on this platform")
+        with self.assertRaises(CwError):
+            create_active_review_scope_proposal(
+                self.case.root, self.case.phase_id, [], ["src/security/linked.test.ts"],
+                {"src/security/linked.test.ts": "Reject symlinked review paths."},
+                self.case.workflow_sha, self.case.state_sha, "Reject linked paths.",
+            )
+
+    def test_non_retryable_error_is_not_an_authority_to_amend(self) -> None:
+        self.error_state(code="PROTECTED_PATH_MODIFIED")
+        with self.assertRaises(CwError) as raised:
+            self.propose()
+        self.assertEqual(ErrorCode.INVALID_STATE, raised.exception.code)
+
+    def test_unfinished_or_mismatched_retry_history_does_not_authorize_amendment(self) -> None:
+        self.error_state()
+        state = load_state(self.case.root)
+        state["history"].append({
+            "timestamp": "2026-12-19T10:01:00Z",
+            "phase": self.case.phase_id,
+            "action": "retry_started",
+            "retry_id": "a" * 32,
+            "operation": "review",
+        })
+        save_state(self.case.root, state)
+        with self.assertRaises(CwError) as raised:
+            self.propose()
+        self.assertEqual(ErrorCode.INVALID_STATE, raised.exception.code)
+
+    def test_interrupted_application_restores_workflow_state_and_evidence(self) -> None:
+        proposal = self.propose()
+        workflow_before = (self.case.root / ".codex/workflow/phases.yaml").read_bytes()
+        state_before = (self.case.root / ".cw/state.json").read_bytes()
+        readiness_before = (self.case.root / ".cw/runtime/READY_FOR_REVIEW.json").read_bytes()
+
+        def fail(name: str) -> None:
+            if name == "state_activated":
+                raise RuntimeError("fault injected after state write")
+
+        with self.assertRaises(CwError):
+            apply_active_review_scope_amendment(
+                self.case.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                self.authorize(proposal), failure_injector=fail,
+            )
+        self.assertEqual(workflow_before, (self.case.root / ".codex/workflow/phases.yaml").read_bytes())
+        self.assertEqual(state_before, (self.case.root / ".cw/state.json").read_bytes())
+        self.assertEqual(readiness_before, (self.case.root / ".cw/runtime/READY_FOR_REVIEW.json").read_bytes())
+        self.assertFalse((self.case.root / TRANSACTION).exists())
+        self.assertEqual("PENDING", show_active_review_scope_proposal(self.case.root, proposal["proposal_id"])["status"])
+
+    def test_scoped_file_change_during_apply_fails_before_transaction(self) -> None:
+        proposal = self.propose()
+        workflow_before = (self.case.root / ".codex/workflow/phases.yaml").read_bytes()
+        state_before = (self.case.root / ".cw/state.json").read_bytes()
+        from cw.core import plan_amendment
+
+        original = plan_amendment._hash_scope_file
+        calls = 0
+
+        def mutate_before_recheck(root: Path, value: str, expected_identity=None) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                (root / value).write_text("changed during apply\n", encoding="utf-8")
+            return original(root, value, expected_identity)
+
+        with patch("cw.core.plan_amendment._hash_scope_file", side_effect=mutate_before_recheck), self.assertRaises(CwError) as changed:
+            apply_active_review_scope_amendment(
+                self.case.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                self.authorize(proposal),
+            )
+        self.assertEqual(ErrorCode.OPERATION_CONFLICT, changed.exception.code)
+        self.assertEqual(workflow_before, (self.case.root / ".codex/workflow/phases.yaml").read_bytes())
+        self.assertEqual(state_before, (self.case.root / ".cw/state.json").read_bytes())
+        self.assertFalse((self.case.root / TRANSACTION).exists())
+
+    def test_durable_journal_recovers_after_commit_before_cleanup(self) -> None:
+        proposal = self.propose()
+        workflow_before = (self.case.root / ".codex/workflow/phases.yaml").read_bytes()
+        state_before = (self.case.root / ".cw/state.json").read_bytes()
+        evidence_before = {
+            path.relative_to(self.case.root).as_posix(): path.read_bytes()
+            for path in [
+                self.case.root / ".cw/runtime/READY_FOR_REVIEW.json",
+                *sorted((self.case.root / ".cw/reviews").glob("*.json")),
+            ]
+        }
+        with patch("cw.core.plan_amendment._remove_transaction", side_effect=RuntimeError("simulated process loss")), self.assertRaises(RuntimeError):
+            apply_active_review_scope_amendment(
+                self.case.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                self.authorize(proposal),
+            )
+        self.assertTrue((self.case.root / TRANSACTION).is_file())
+        self.assertEqual("PLAN_PROPOSED", load_state(self.case.root)["status"])
+        self.assertTrue(recover_plan_amendment(self.case.root))
+        self.assertFalse((self.case.root / TRANSACTION).exists())
+        self.assertEqual(workflow_before, (self.case.root / ".codex/workflow/phases.yaml").read_bytes())
+        self.assertEqual(state_before, (self.case.root / ".cw/state.json").read_bytes())
+        for reference, content in evidence_before.items():
+            self.assertEqual(content, (self.case.root / reference).read_bytes())
+        self.assertEqual("PENDING", show_active_review_scope_proposal(self.case.root, proposal["proposal_id"])["status"])
+
+
 
 
 if __name__ == "__main__":

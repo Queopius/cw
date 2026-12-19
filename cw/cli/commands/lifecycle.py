@@ -22,9 +22,14 @@ from cw.core.initialize import repair as repair_metadata
 from cw.core.locking import operation_lock
 from cw.core.models import WorkflowState
 from cw.core.plan_amendment import (
+    ACTIVE_AMENDMENT_AUTHORIZATION,
     amend_plan,
     apply_active_artifact_amendment,
+    apply_active_review_scope_amendment,
+    create_active_review_scope_proposal,
     prepare_active_artifact_amendment,
+    prepare_active_review_scope_amendment,
+    show_active_review_scope_proposal,
 )
 from cw.core.plan_import import import_plan
 from cw.core.rebaseline_recovery import (
@@ -283,6 +288,7 @@ def command_plan(
         invalid_options = (
             not args.file or args.goal or args.proposal or args.authorize or args.apply or args.reason
             or args.dry_run or args.yes or args.non_interactive or args.phase or args.add_artifact
+            or args.add_review_path or args.justification or args.propose or args.proposal_id or args.proposal_sha256
             or args.expected_workflow_sha256 or args.expected_state_sha256 or args.review_ref
             or args.expected_review_sha256 or args.expected_prior_gate_ref or args.expected_prior_gate_sha256
             or args.no_prior_gate or args.rebaseline_action or args.operation_id
@@ -396,15 +402,20 @@ def command_plan(
         getattr(args, "expected_state_sha256", None),
         getattr(args, "phase", None),
         getattr(args, "add_artifact", None),
+        getattr(args, "add_review_path", None),
+        getattr(args, "justification", None),
+        getattr(args, "propose", False),
+        getattr(args, "proposal_id", None),
+        getattr(args, "proposal_sha256", None),
         getattr(args, "dry_run", False),
         getattr(args, "yes", False),
         getattr(args, "non_interactive", False),
     )
-    rebaseline_options = tuple(
-        getattr(args, name, None)
-        for name in ("proposal", "authorize", "operation_id")
-    )
-    if args.action != "rebaseline" and any(value not in {None, False} for value in rebaseline_options):
+    if args.action != "rebaseline" and (
+        getattr(args, "proposal", None)
+        or getattr(args, "operation_id", None)
+        or (getattr(args, "authorize", False) and args.action != "amend")
+    ):
         raise CwError(
             "Rebaseline options require 'cw plan rebaseline'",
             ErrorCode.USAGE_ERROR,
@@ -426,13 +437,23 @@ def command_plan(
             exit_code=2,
         )
     if args.action == "amend":
-        if any(value not in {None, False} for value in rebaseline_options) or args.goal:
+        if args.proposal or args.operation_id or args.goal:
             raise CwError(
                 "Plan amend received options for another plan action",
                 ErrorCode.USAGE_ERROR,
                 exit_code=2,
             )
-        active_mode = bool(args.phase or args.add_artifact or args.expected_state_sha256 or args.reason or args.dry_run or args.apply is True or args.yes or args.non_interactive)
+        review_additions = getattr(args, "add_review_path", None) or []
+        justifications_raw = getattr(args, "justification", None) or []
+        proposal_id = getattr(args, "proposal_id", None)
+        proposal_sha = getattr(args, "proposal_sha256", None)
+        propose = bool(getattr(args, "propose", False))
+        authorize = bool(getattr(args, "authorize", False))
+        active_mode = bool(
+            args.phase or args.add_artifact or review_additions or justifications_raw
+            or args.expected_state_sha256 or args.reason or args.dry_run or args.apply is True
+            or args.yes or args.non_interactive or propose or proposal_id or proposal_sha or authorize
+        )
         file_mode = bool(args.file)
         if file_mode and active_mode:
             raise CwError(
@@ -449,6 +470,76 @@ def command_plan(
                 )
             with operation_lock(root, "plan-amend"):
                 payload = amend_plan(root, args.file, args.expected_workflow_sha256)
+        elif proposal_id:
+            if (
+                isinstance(args.apply, str) or args.file or propose or args.phase
+                or args.add_artifact or review_additions or justifications_raw or args.reason
+                or args.expected_workflow_sha256 or args.expected_state_sha256 or args.dry_run
+            ):
+                raise CwError("Proposal inspection or apply cannot be combined with proposal creation options", ErrorCode.USAGE_ERROR, exit_code=2)
+            if args.apply is True:
+                if not proposal_sha or not authorize:
+                    raise CwError(
+                        "Applying an active review-scope proposal requires --proposal-sha256 and explicit --authorize",
+                        ErrorCode.AUTHORIZATION_REQUIRED,
+                        exit_code=3,
+                    )
+                if args.non_interactive:
+                    if not args.yes:
+                        raise CwError("Non-interactive apply requires --yes and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                else:
+                    expected = show_active_review_scope_proposal(root, proposal_id)
+                    if expected["status"] != "PENDING" or expected["proposal_sha256"] != proposal_sha:
+                        raise CwError("Proposal is stale or its exact SHA-256 does not match", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                    try:
+                        confirmation = input(f"Type the exact proposal SHA-256 to authorize application ({proposal_sha}): ").strip()
+                    except (EOFError, OSError) as exc:
+                        raise CwError("Interactive authorization is unavailable", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3) from exc
+                    if confirmation != proposal_sha:
+                        raise CwError("Active amendment was not authorized", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                proposal_view = show_active_review_scope_proposal(root, proposal_id)
+                if proposal_view["status"] != "PENDING" or proposal_view["proposal_sha256"] != proposal_sha:
+                    raise CwError("Proposal became stale before authorization", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+                grant = issue_user_authorization(
+                    action=ACTIVE_AMENDMENT_AUTHORIZATION,
+                    resource_id=proposal_view["proposal_sha256"],
+                    operation_id=proposal_id,
+                    actor=actor,
+                )
+                payload = apply_active_review_scope_amendment(
+                    root, proposal_id, proposal_sha,
+                    OperationContext(proposal_id, actor, ACTIVE_AMENDMENT_AUTHORIZATION, grant),
+                )
+            else:
+                if proposal_sha or authorize or args.yes or args.non_interactive:
+                    raise CwError("Proposal inspection does not accept authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+                payload = show_active_review_scope_proposal(root, proposal_id)
+        elif propose or review_additions or justifications_raw:
+            if args.file or args.apply or args.yes or args.non_interactive or authorize or proposal_sha:
+                raise CwError("Proposal creation cannot include apply or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            if not args.phase or not args.expected_workflow_sha256 or not args.expected_state_sha256 or not args.reason:
+                raise CwError("Active review-scope proposal requires phase, both CAS hashes, and reason", ErrorCode.USAGE_ERROR, exit_code=2)
+            if bool(args.dry_run) == propose:
+                raise CwError("Choose exactly one of --dry-run or --propose", ErrorCode.USAGE_ERROR, exit_code=2)
+            justifications: dict[str, str] = {}
+            for item in justifications_raw:
+                path, separator, justification = item.partition("=")
+                if not separator or not path or path in justifications:
+                    raise CwError("Each --justification must be a unique PATH=REASON value", ErrorCode.USAGE_ERROR, exit_code=2)
+                justifications[path] = justification
+            if args.dry_run:
+                payload = prepare_active_review_scope_amendment(
+                    root, args.phase, args.add_artifact or [], review_additions, justifications,
+                    args.expected_workflow_sha256, args.expected_state_sha256, args.reason,
+                )
+                payload["dry_run"] = True
+                payload["persisted"] = False
+            else:
+                payload = create_active_review_scope_proposal(
+                    root, args.phase, args.add_artifact or [], review_additions, justifications,
+                    args.expected_workflow_sha256, args.expected_state_sha256, args.reason,
+                )
         else:
             if isinstance(args.apply, str):
                 raise CwError("Active plan amend --apply does not accept a value", ErrorCode.USAGE_ERROR, exit_code=2)
@@ -482,7 +573,7 @@ def command_plan(
                 )
         if args.json:
             emit_json(payload)
-        else:
+        elif payload.get("amended") is True and payload.get("operation") != "ADD_PHASE_REVIEW_SCOPE":
             console.header("Plan amendment" if payload.get("dry_run") else "Plan amended")
             console.item("✓", "Validated without writes" if payload.get("dry_run") else "Plan changed safely")
             console.field("State", payload["status"])
@@ -503,6 +594,23 @@ def command_plan(
             console.field("Approval required", "YES")
             if not payload.get("dry_run"):
                 console.run("cw plan approve")
+        else:
+            console.header("Plan amendment")
+            console.field("Status", payload.get("status", "APPLIED"))
+            console.field("Project", payload.get("project", ""))
+            console.field("Phase", payload.get("phase", ""))
+            console.field("Proposal", payload.get("proposal_id", ""))
+            console.field("Proposal SHA-256", payload.get("proposal_sha256", ""))
+            console.field("Added artifacts", ", ".join(payload.get("added_artifacts", [])))
+            console.field("Added review paths", ", ".join(payload.get("added_review_paths", [])))
+            if payload.get("backup"):
+                console.field("Backup", payload["backup"])
+            if payload.get("completion_contract_preserved"):
+                console.field("Completion Contract", "preserved")
+            if payload.get("approval_required"):
+                console.field("Human approval required", "YES")
+            if payload.get("next_action"):
+                console.wrapped(payload["next_action"], 2)
         return 0
     project, state, workflow = context(root)
     if args.action == "show":

@@ -63,17 +63,17 @@ def build_parser() -> argparse.ArgumentParser:
         add_help=True,
         description=(
             "Propose, inspect, amend, approve, rebuild, or rebaseline a plan. "
-            "Amend can replace a PLAN_PROPOSED document or add artifacts to an active ungated phase; "
+            "Amend can replace a PLAN_PROPOSED document or propose a governed addition to an active phase's review scope; "
             "it never approves execution."
         ),
         epilog=(
             "Amend example: cw plan amend --file corrected-phases.yaml "
             "--expected-workflow-sha256 sha256:<current-hash>. "
-            "Active example: cw plan amend --phase 01-example --add-artifact docs/example.md "
+            "Scope example: cw plan amend --phase 01-example --add-artifact docs/example.md "
+            "--add-review-path docs/example.md --justification docs/example.md='Why it is in scope' --propose "
             "--expected-workflow-sha256 sha256:<hash> --expected-state-sha256 sha256:<hash> "
-            "--reason 'Declare existing artifact' --dry-run. "
-            "It validates before writing, creates a backup, preserves the Completion Contract, "
-            "and still requires: cw plan approve."
+            "--reason 'Expand the active review scope'. Inspect with --proposal-id <id>; apply requires "
+            "--proposal-sha256 <hash> --apply --authorize and a human confirmation."
         ),
     )
     _common(plan, suppress_defaults=True)
@@ -99,6 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--expected-review-sha256", help="Required SHA-256 of the selected REVISE review")
     plan.add_argument("--phase", help="Current phase for an artifact-only active amendment")
     plan.add_argument("--add-artifact", action="append", help="Existing artifact to add; repeatable")
+    plan.add_argument("--add-review-path", action="append", help="Existing exact file to add to the current phase review scope; repeatable")
+    plan.add_argument("--justification", action="append", metavar="PATH=REASON", help="Per-path reason for an active review-scope addition; repeatable")
+    plan.add_argument("--propose", action="store_true", help="Persist an immutable active review-scope proposal without changing the plan")
+    plan.add_argument("--proposal-id", help="Inspect or apply an immutable active review-scope proposal")
+    plan.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human-authorized apply")
     plan.add_argument("--dry-run", action="store_true", help="Validate and show an amendment without writes")
     plan.add_argument("--yes", action="store_true", help="Confirm the exact active amendment")
     plan.add_argument("--non-interactive", action="store_true", help="Disable confirmation prompts")
