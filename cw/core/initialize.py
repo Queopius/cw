@@ -5,15 +5,35 @@ import shutil
 from pathlib import Path
 
 from cw import __version__
+from cw.core.build import controller_command_prefix, controller_hook_command
+
 from .errors import CwError, ErrorCode
-from .layout import MUTABLE_DIRECTORIES, safe_file, validate_project_layout, validate_tree
-from .project import Project, create_identity, load_project, project_id, repository_fingerprint, stamp_project_metadata
+from .layout import (
+    MUTABLE_DIRECTORIES,
+    safe_file,
+    validate_project_layout,
+    validate_tree,
+)
+from .project import (
+    Project,
+    create_identity,
+    load_project,
+    project_id,
+    repository_fingerprint,
+    stamp_project_metadata,
+)
 from .schema import SCHEMA_VERSION, migrate_legacy_document, schema_version
 from .severity import normalize_legacy_workflow_severities
 from .state import initial_state
-from .utils import atomic_json, atomic_write, load_json, sha256_bytes, sha256_file, utc_now
+from .utils import (
+    atomic_json,
+    atomic_write,
+    load_json,
+    sha256_bytes,
+    sha256_file,
+    utc_now,
+)
 from .workflow import write_workflow
-
 
 MUTABLE_DIRS = MUTABLE_DIRECTORIES
 BEGIN = "<!-- CW:BEGIN -->"
@@ -44,6 +64,35 @@ def _copy_static(root: Path) -> None:
                 shutil.copy2(source, target / source.name)
     safe_file(codex / "hooks.json", ".codex/hooks.json")
     shutil.copy2(template / ".codex" / "hooks.json", codex / "hooks.json")
+    hooks_path = codex / "hooks.json"
+    hooks = load_json(hooks_path)
+    configured = False
+    stop_groups = hooks.get("hooks", {}).get("Stop", []) if isinstance(hooks, dict) else []
+    if isinstance(stop_groups, list):
+        for group in stop_groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                continue
+            for hook in group["hooks"]:
+                if (
+                    isinstance(hook, dict)
+                    and hook.get("type") == "command"
+                    and hook.get("command") == "cw review --hook"
+                ):
+                    hook["command"] = controller_hook_command()
+                    configured = True
+    if not configured:
+        raise CwError("CW Stop hook template is invalid", ErrorCode.INTEGRITY_ERROR)
+    atomic_json(hooks_path, hooks)
+    hook_script = codex / "hooks" / "phase_gate.py"
+    script_source = hook_script.read_text(encoding="utf-8")
+    controller_marker = "CONTROLLER_COMMAND: list[str] = []"
+    if script_source.count(controller_marker) != 1:
+        raise CwError("CW phase hook template is invalid", ErrorCode.INTEGRITY_ERROR)
+    script_source = script_source.replace(
+        controller_marker,
+        f"CONTROLLER_COMMAND: list[str] = {json.dumps(controller_command_prefix(), ensure_ascii=False)}",
+    )
+    atomic_write(hook_script, script_source)
     (codex / "workflow").mkdir(parents=True, exist_ok=True)
 
 

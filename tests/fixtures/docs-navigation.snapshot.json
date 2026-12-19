@@ -50,6 +50,7 @@
     "mcp-runtime.md",
     "mcp-tool-contract.md",
     "operations-recovery/index.md",
+    "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
     "operations/backup-restore.md",
     "operations/gateway-runbook.md",
@@ -142,6 +143,7 @@
     "mcp-runtime.md",
     "mcp-tool-contract.md",
     "operations-recovery/index.md",
+    "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
     "operations/backup-restore.md",
     "operations/gateway-runbook.md",
@@ -275,6 +277,9 @@
       "Operations & Recovery": [
         {
           "Operations & Recovery": "operations-recovery/index.md"
+        },
+        {
+          "Readiness Recovery": "operations-recovery/readiness-recovery.md"
         },
         {
           "Updating": "updating.md"

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +12,7 @@ from .errors import CwError, ErrorCode
 from .models import Phase, ValidationResult, Workflow
 from .schema import SCHEMA_VERSION
 from .session import create_session, load_session, readiness_path, session_path
-from .utils import atomic_json, load_json, utc_now
+from .utils import atomic_json, atomic_json_new, atomic_write_bytes, load_json, sha256_bytes, sha256_file, utc_now
 
 RETRYABLE_OPERATIONS: dict[ErrorCode, str] = {
     ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR: "verification",
@@ -188,6 +191,74 @@ def regenerate_readiness(
         manifest["verification_receipt"] = validation.receipt
     atomic_json(readiness_path(root), manifest)
     return manifest
+
+
+def archive_readiness_inputs_for_recovery(
+    root: Path, workflow: Workflow, phase: Phase,
+) -> tuple[dict[str, Any], dict[Path, bytes]]:
+    """Preserve stale readiness/session files before an authorized retry replaces them."""
+    identity = f"rr-{secrets.token_hex(12)}"
+    inputs: dict[Path, bytes] = {}
+    for path in (readiness_path(root), session_path(root)):
+        if not path.exists() and not path.is_symlink():
+            continue
+        if path.is_symlink():
+            raise CwError("Readiness recovery refuses symlink metadata", ErrorCode.INTEGRITY_ERROR)
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1_048_576:
+            raise CwError("Readiness recovery metadata is not a bounded regular file", ErrorCode.INTEGRITY_ERROR)
+        content = path.read_bytes()
+        if path == session_path(root):
+            try:
+                session = json.loads(content.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                session = None
+            owner_pid = session.get("owner_pid") if isinstance(session, dict) else None
+            if isinstance(owner_pid, int) and not isinstance(owner_pid, bool):
+                from .platform import process_is_alive
+                if process_is_alive(owner_pid):
+                    raise CwError("Readiness recovery cannot replace a live implementer session", ErrorCode.LOCKED)
+        inputs[path] = content
+    history_root = root / ".cw" / "readiness-history"
+    if history_root.is_symlink():
+        raise CwError("Readiness recovery history path is unsafe", ErrorCode.INTEGRITY_ERROR)
+    history_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not history_root.is_dir():
+        raise CwError("Readiness recovery history path is not a directory", ErrorCode.INTEGRITY_ERROR)
+    directory = history_root / identity
+    directory.mkdir(mode=0o700)
+    archived: dict[str, dict[str, str]] = {}
+    for path, content in inputs.items():
+        reference = f".cw/readiness-history/{identity}/{path.name}"
+        archive_path = root / reference
+        descriptor = os.open(archive_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            archive_path.unlink(missing_ok=True)
+            raise
+        archived[path.name] = {"reference": reference, "sha256": sha256_bytes(content)}
+    for path in inputs:
+        path.unlink()
+    return {
+        "recovery_id": identity,
+        "workflow": workflow.id,
+        "phase": phase.id,
+        "workflow_sha256": sha256_file(root / ".codex" / "workflow" / "phases.yaml"),
+        "state_sha256_before": sha256_file(root / ".cw" / "state.json"),
+        "archived_inputs": archived,
+        "created_at": utc_now(),
+    }, inputs
+
+
+def restore_readiness_inputs_after_failed_recovery(root: Path, original: dict[Path, bytes]) -> None:
+    for path in (readiness_path(root), session_path(root)):
+        path.unlink(missing_ok=True)
+        if path in original:
+            atomic_write_bytes(path, original[path])
 
 
 def recover_orphan_revision_readiness(

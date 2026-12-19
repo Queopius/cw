@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from cw.checks.deterministic import inspect_completed_work, validate_phase
+from cw.core.build import configured_controller_hook
 from cw.core.diagnostics import state_error
 from cw.core.errors import CwError, ErrorCode
 from cw.core.gates import gate_path, validate_dependencies, validate_gate
@@ -20,15 +21,29 @@ from cw.core.locking import operation_lock
 from cw.core.models import WorkflowState
 from cw.core.progress import derive_effective_workflow_state
 from cw.core.recovery import (
+    archive_readiness_inputs_for_recovery,
     mark_infrastructure_error,
     migrate_legacy_reviewer_error,
     readiness_is_valid,
     regenerate_readiness,
+    restore_readiness_inputs_after_failed_recovery,
     retryable_infrastructure_error,
 )
-from cw.core.session import create_session, finish_session, load_session, readiness_path
-from cw.core.state import advance_after_approval, load_state, save_state, transition
-from cw.core.utils import utc_now
+from cw.core.session import (
+    create_session,
+    finish_session,
+    load_session,
+    readiness_path,
+    session_path,
+)
+from cw.core.state import (
+    advance_after_approval,
+    load_state,
+    save_state,
+    transition,
+    validate_state,
+)
+from cw.core.utils import atomic_json_new, atomic_write_bytes, sha256_file, utc_now
 from cw.execution.context import execution_event_sink
 from cw.execution.events import (
     ExecutionEvent,
@@ -182,6 +197,12 @@ def command_start(
             exit_code=3,
         )
     phase = current_resolver(workflow, state)
+    if not configured_controller_hook(root):
+        raise CwError(
+            "CW Stop hook is not pinned to the active controller",
+            ErrorCode.HOOK_UNTRUSTED,
+            "Run: cw init, then check: cw doctor",
+        )
     required_integrations = project_requirements(root) | set(phase.required_integrations)
     IntegrationManager().preflight(root, required_integrations)
     with operation_lock(root, "start"):
@@ -487,8 +508,15 @@ def command_review(
     human_approver: HumanApprover,
     completion_reviewer: Callable[[Path, Any, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> int:
+    action = getattr(args, "action", None)
+    if getattr(args, "dry_run", False) and action not in {"authorize-retry", "recover-infrastructure"}:
+        if getattr(args, "human_approve", False):
+            message = "--dry-run cannot be combined with --human-approve; human approval is a mutating operation"
+        else:
+            message = "--dry-run is supported only by explicit review recovery actions"
+        raise CwError(message, ErrorCode.USAGE_ERROR, exit_code=2)
     root = root_resolver()
-    if getattr(args, "action", None) == "authorize-retry":
+    if action == "authorize-retry":
         from cw.core.review_infrastructure_recovery import authorize_legacy_retry
 
         required = (
@@ -524,7 +552,7 @@ def command_review(
             console.field("Changed", str(report["changed"]).lower())
             console.action(report["next_action"], "Run a fresh deterministic verification")
         return 0
-    if getattr(args, "action", None) == "recover-infrastructure":
+    if action == "recover-infrastructure":
         from cw.core.review_infrastructure_recovery import (
             apply_review_infrastructure_recovery,
             preview_review_infrastructure_recovery,
@@ -619,12 +647,16 @@ def command_review(
             "changed": True,
             "mutation": "semantic-review+state" + ("+gate" if report.get("gate") else ""),
             "retryable": False,
-            "classification": retry_context.get("error_code"),
+            "classification": "SEMANTIC_REVIEW",
+            "recovered_error_code": retry_context.get("error_code"),
             "retry_operation": retry_context.get("operation"),
             "review_reference": load_state(root).get("last_review"),
             "readiness_available": readiness_path(root).is_file(),
             "idempotent_replay": False,
-            "next_action": "cw status" if report.get("decision") == "APPROVE" else "Revise the implementation",
+            "next_action": (
+                "cw status" if report.get("decision") in {"APPROVE", "HUMAN_REVIEW_REQUIRED"}
+                else "Revise the implementation"
+            ),
         }
     if args.hook:
         _require_review_hook_postcondition(root, workflow, phase, report)
@@ -669,34 +701,49 @@ def command_retry(
 ) -> int:
     root = root_resolver()
     _, state, workflow = context(root)
+    candidate_error = retryable_infrastructure_error(state)
+    readiness_recovery_candidate = candidate_error is not None and candidate_error.get("operation") in {"review", "verification"}
+    if (
+        candidate_error is not None and candidate_error.get("operation") == "codex"
+        and readiness_path(root).exists()
+    ):
+        readiness_recovery_candidate = True
+    if workflow.phases:
+        validate_state(root, state, workflow, allow_readiness_mismatch=readiness_recovery_candidate)
+    elif state.get("workflow_id") != workflow.id or workflow.status != "NOT_CREATED":
+        raise CwError("Planning recovery project identity is inconsistent", ErrorCode.INVALID_STATE)
     from cw.core.review_infrastructure_recovery import pending_legacy_authorization
 
     status = WorkflowState(state["status"])
     if status is WorkflowState.PLANNING:
-        recoverable = (
-            not workflow.phases
-            and workflow.status == "NOT_CREATED"
-            and state.get("current_phase") is None
-            and state.get("workflow_version") is None
-            and state.get("workflow_sha256") is None
-            and isinstance(state.get("pending_goal"), str)
-            and bool(state["pending_goal"].strip())
-            and state.get("last_review") is None
-            and state.get("last_gate") is None
-        )
-        if not recoverable:
-            raise CwError(
-                "Interrupted planning state is not safe to retry automatically",
-                ErrorCode.INVALID_STATE,
-                "Run: cw repair",
-            )
-        recovered = CwError(
-            "Planning was interrupted before a plan was persisted",
-            ErrorCode.PLANNER_TRANSPORT_ERROR,
-            "Run: cw retry",
-            details="stage=planning_recovery provider=codex mode=stdin retry_safe=true",
-        )
         with operation_lock(root, "retry-planning-recovery"):
+            _, state, workflow = context(root)
+            recoverable = (
+                state.get("status") == WorkflowState.PLANNING.value
+                and not workflow.phases
+                and workflow.status == "NOT_CREATED"
+                and state.get("current_phase") is None
+                and state.get("workflow_version") is None
+                and state.get("workflow_sha256") is None
+                and isinstance(state.get("pending_goal"), str)
+                and bool(state["pending_goal"].strip())
+                and state.get("last_review") is None
+                and state.get("last_gate") is None
+                and state.get("last_error") is None
+                and state.get("infrastructure_error") is None
+            )
+            if not recoverable:
+                raise CwError(
+                    "Interrupted planning state is not safe to retry automatically",
+                    ErrorCode.INVALID_STATE,
+                    "Run: cw repair",
+                )
+            recovered = CwError(
+                "Planning was interrupted before a plan was persisted",
+                ErrorCode.PLANNER_TRANSPORT_ERROR,
+                "Run: cw retry",
+                details="stage=planning_recovery provider=codex mode=stdin retry_safe=true",
+            )
             state["last_error"] = state_error(recovered)
             mark_infrastructure_error(state, recovered, operation="planning", phase=None)
             state.setdefault("history", []).append({
@@ -802,19 +849,42 @@ def command_retry(
                         "Restore the required artifacts or checks, then run: cw retry",
                         details="\n".join(validation.errors),
                     )
-                if status is WorkflowState.ERROR:
+                recovery, original_files = archive_readiness_inputs_for_recovery(root, workflow, phase)
+                state_path = root / ".cw" / "state.json"
+                original_state = state_path.read_bytes()
+                try:
                     transition(root, state, WorkflowState.IN_PROGRESS)
-                else:
-                    transition(root, state, WorkflowState.IN_PROGRESS)
-                regenerate_readiness(root, workflow, phase, validation)
-                state.setdefault("history", []).append({
-                    "timestamp": utc_now(),
-                    "phase": phase.id,
-                    "action": "readiness_resume_started",
-                    "operation": "review",
-                })
-                state["last_error"] = None
-                transition(root, state, WorkflowState.READY_FOR_REVIEW)
+                    manifest = regenerate_readiness(root, workflow, phase, validation)
+                    recovery.update({
+                        "status": "RECOVERED",
+                        "session_id": manifest["session_id"],
+                        "readiness_sha256": sha256_file(readiness_path(root)),
+                        "verification_receipt": manifest.get("verification_receipt"),
+                    })
+                    state.setdefault("history", []).append({
+                        "timestamp": utc_now(),
+                        "phase": phase.id,
+                        "action": "readiness_resume_started",
+                        "operation": "review",
+                        "recovery_id": recovery["recovery_id"],
+                    })
+                    state["last_error"] = None
+                    state["infrastructure_error"] = None
+                    transition(root, state, WorkflowState.READY_FOR_REVIEW)
+                    receipt_dir = root / ".cw" / "readiness-recoveries"
+                    if receipt_dir.is_symlink():
+                        raise CwError("Readiness recovery receipt path is unsafe", ErrorCode.INTEGRITY_ERROR)
+                    receipt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    if not receipt_dir.is_dir():
+                        raise CwError("Readiness recovery receipt path is not a directory", ErrorCode.INTEGRITY_ERROR)
+                    receipt_path = receipt_dir / f"{recovery['recovery_id']}.json"
+                    atomic_json_new(receipt_path, recovery)
+                except BaseException:
+                    readiness_path(root).unlink(missing_ok=True)
+                    session_path(root).unlink(missing_ok=True)
+                    restore_readiness_inputs_after_failed_recovery(root, original_files)
+                    atomic_write_bytes(state_path, original_state)
+                    raise
         args.hook = False
         args.human_approve = False
         args.retry_context = metadata

@@ -168,6 +168,40 @@ class LegacyReviewerRecoveryTests(unittest.TestCase):
         actions = [event["action"] for event in load_state(self.repo.root)["history"]]
         self.assertIn("readiness_resume_started", actions)
 
+    def test_retry_archives_invalid_readiness_and_stale_session_before_recovery(self):
+        self.prepare_legacy_error(readiness=True)
+        readiness = readiness_path(self.repo.root)
+        session_path = self.repo.root / ".cw/runtime/implementer-session.json"
+        original_readiness = b'{"schema_version":1,"phase":"wrong","status":"BROKEN"}\n'
+        readiness.write_bytes(original_readiness)
+        session = json.loads(session_path.read_text(encoding="utf-8"))
+        session["owner_pid"] = 2_000_000_000
+        session_path.write_text(json.dumps(session), encoding="utf-8")
+        original_session = session_path.read_bytes()
+
+        reviewed_readiness = []
+        def capture_readiness(_args, _console):
+            reviewed_readiness.append(json.loads(readiness.read_text(encoding="utf-8")))
+            return 0
+
+        with patch("cw.cli.main.CodexAdapter.run_implementer") as implementer, patch(
+            "cw.cli.main.command_review", side_effect=capture_readiness,
+        ) as reviewer:
+            code, output = self.invoke("retry", "--json")
+
+        self.assertEqual(0, code, output)
+        implementer.assert_not_called()
+        reviewer.assert_called_once()
+        receipts = list((self.repo.root / ".cw/readiness-recoveries").glob("*.json"))
+        self.assertEqual(1, len(receipts))
+        receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
+        self.assertEqual("RECOVERED", receipt["status"])
+        archived_manifest = self.repo.root / receipt["archived_inputs"]["READY_FOR_REVIEW.json"]["reference"]
+        archived_session = self.repo.root / receipt["archived_inputs"]["implementer-session.json"]["reference"]
+        self.assertEqual(original_readiness, archived_manifest.read_bytes())
+        self.assertEqual(original_session, archived_session.read_bytes())
+        self.assertEqual("READY_FOR_REVIEW", reviewed_readiness[0]["status"])
+
     def test_retry_fails_closed_without_readiness_or_completed_artifacts(self):
         self.prepare_legacy_error(readiness=False)
         (self.repo.root / "docs/phase-2.md").unlink()

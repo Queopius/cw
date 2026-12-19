@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import json
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +14,12 @@ from cw.adapters.codex import CodexAdapter
 from cw.adapters.prompt_transport import MAX_PROMPT_BYTES, PromptTransport
 from cw.adapters.result import CodexRunResult
 from cw.core.errors import CwError, ErrorCode
+
+REVIEWER_PHASE_FIXTURE = (
+    Path(__file__).parent
+    / "fixtures"
+    / "codex-0.177.4-reviewer-agent-message-sanitized.jsonl"
+)
 
 
 class CodexAdapterTests(unittest.TestCase):
@@ -106,6 +112,13 @@ class CodexAdapterTests(unittest.TestCase):
                 self.assertIn("read-only", command)
                 self.assertIn("--ephemeral", command)
                 self.assertIn(["--disable", "hooks"], [command[index:index + 2] for index in range(len(command) - 1)])
+                self.assertIn("--ignore-user-config", command)
+                self.assertGreater(command.index("--ignore-user-config"), command.index("exec"))
+                self.assertIn("--no-daemon", command)
+                self.assertLess(command.index("--no-daemon"), command.index("exec"))
+                option_pairs = [command[index:index + 2] for index in range(len(command) - 1)]
+                self.assertIn(["--disable", "apps"], option_pairs)
+                self.assertIn(["--disable", "shell_tool"], option_pairs)
                 self.assertFalse(any("mcp_servers." in value for value in command))
                 self.assertIn('web_search="disabled"', command)
                 self.assertIn("project_doc_max_bytes=0", command)
@@ -120,33 +133,38 @@ class CodexAdapterTests(unittest.TestCase):
             self.assertIsInstance(result, CodexRunResult)
             self.assertEqual("APPROVE", result.payload["decision"])
 
-    def test_reviewer_accepts_current_agent_message_stream_and_structured_result(self):
+    def test_completion_reviewer_ignores_user_config(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             schema = root / "schema.json"
             schema.write_text("{}", encoding="utf-8")
 
             def fake_run(command, **_kwargs):
+                self.assertIn("--ignore-user-config", command)
                 output = Path(command[command.index("--output-last-message") + 1])
+                output.write_text("{}", encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"), patch(
+                "cw.adapters.codex.subprocess.run", side_effect=fake_run,
+            ):
+                result = CodexAdapter().run_completion_reviewer(root, "review", schema, 10)
+
+        self.assertEqual({}, result.payload)
+
+    def test_reviewer_accepts_current_agent_message_stream_and_structured_result(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            schema = root / "schema.json"
+            schema.write_text("{}", encoding="utf-8")
+            # Shape comes from recovered 0.177.4 events; identifiers and text are redacted.
+            stdout = REVIEWER_PHASE_FIXTURE.read_text(encoding="utf-8").strip()
+
+            def fake_run(command, **_kwargs):
+                output = Path(command[command.index("--output-last-message") + 1])
+                # This local schema result is a test fixture, not reviewer evidence.
                 output.write_text(
                     json.dumps({"decision": "APPROVE"}), encoding="utf-8"
-                )
-                stdout = "\n".join(
-                    (
-                        json.dumps({"type": "thread.started", "thread_id": "synthetic"}),
-                        json.dumps({"type": "turn.started"}),
-                        json.dumps(
-                            {
-                                "type": "item.completed",
-                                "item": {
-                                    "id": "item_0",
-                                    "type": "agent_message",
-                                    "text": "{\"decision\":\"APPROVE\"}",
-                                },
-                            }
-                        ),
-                        json.dumps({"type": "turn.completed", "usage": {}}),
-                    )
                 )
                 return subprocess.CompletedProcess(command, 0, stdout, "")
 
@@ -158,6 +176,34 @@ class CodexAdapterTests(unittest.TestCase):
                 )
 
         self.assertEqual("APPROVE", result.payload["decision"])
+
+    def test_reviewer_accepts_only_the_supported_agent_message_phase(self):
+        invalid_streams = {
+            "unexpected phase": json.dumps({
+                "type": "item.completed",
+                "item": {"id": "item_1", "type": "agent_message", "phase": "analysis", "text": "redacted"},
+            }) + "\n" + json.dumps({"type": "turn.completed"}),
+            "commentary without final answer": json.dumps({
+                "type": "item.completed",
+                "item": {"id": "item_1", "type": "agent_message", "phase": "commentary", "text": "redacted"},
+            }) + "\n" + json.dumps({"type": "turn.completed"}),
+            "unknown field": json.dumps({
+                "type": "item.completed",
+                "item": {"id": "item_1", "type": "agent_message", "phase": "final_answer", "text": "redacted", "tool": "shell"},
+            }) + "\n" + json.dumps({"type": "turn.completed"}),
+            "malformed event": '{"type":"item.completed","item":',
+        }
+        for label, stream in invalid_streams.items():
+            with self.subTest(label=label), self.assertRaises(CwError) as raised:
+                CodexAdapter._reviewer_executed_command(stream)
+            self.assertEqual(ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR, raised.exception.code)
+
+    def test_reviewer_rejects_tool_execution_events(self):
+        stream = json.dumps({
+            "type": "item.started",
+            "item": {"id": "item_2", "type": "command_execution", "command": "redacted"},
+        })
+        self.assertTrue(CodexAdapter._reviewer_executed_command(stream))
 
     def test_reviewer_discards_apparent_approval_when_runtime_cleanup_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -193,6 +239,7 @@ class CodexAdapterTests(unittest.TestCase):
                 self.assertIn("--ignore-rules", command)
                 self.assertIn(["--disable", "hooks"], [command[index:index + 2] for index in range(len(command) - 1)])
                 self.assertFalse(any("mcp_servers." in value for value in command))
+                self.assertNotIn("--ignore-user-config", command)
                 self.assertIn('web_search="disabled"', command)
                 self.assertIn("project_doc_max_bytes=0", command)
                 self.assertEqual("-", command[-1])
