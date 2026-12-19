@@ -967,10 +967,30 @@ class AcceptanceHarnessTests(unittest.TestCase):
             with patch("scripts.run_acceptance.process_is_alive", return_value=False):
                 self.assertFalse(_managed_child_is_running(991, proc_root=proc_root.parent))
             (proc_root / "stat").unlink()
-            with patch("scripts.run_acceptance.process_is_alive", side_effect=[True, False]):
+            empty_process_table = subprocess.CompletedProcess(["ps"], 0, "", "")
+            with patch(
+                "scripts.run_acceptance.process_is_alive", side_effect=[True, False],
+            ), patch(
+                "scripts.run_acceptance.subprocess.run", return_value=empty_process_table,
+            ) as ps:
+                # The fake procfs file is gone, so the helper must use its
+                # macOS-style process-table fallback. Keep that probe isolated
+                # from whichever process happens to own PID 991 on the runner.
                 self.assertFalse(_managed_child_is_running(991, proc_root=proc_root.parent))
-            with patch("scripts.run_acceptance.process_is_alive", side_effect=[True, True]):
+                ps.assert_called_once_with(
+                    ["ps", "-o", "state=", "-p", "991"],
+                    text=True, encoding="utf-8", errors="replace",
+                    capture_output=True, timeout=1, check=False,
+                )
+            with patch(
+                "scripts.run_acceptance.process_is_alive", side_effect=[True, True],
+            ), patch(
+                "scripts.run_acceptance.subprocess.run", return_value=empty_process_table,
+            ) as ps:
+                # If the empty process-table result races with a still-live
+                # (or reused) PID, the conservative liveness recheck wins.
                 self.assertTrue(_managed_child_is_running(991, proc_root=proc_root.parent))
+                ps.assert_called_once()
 
     def test_missing_procfs_uses_process_table_state(self):
         with tempfile.TemporaryDirectory() as temporary:
