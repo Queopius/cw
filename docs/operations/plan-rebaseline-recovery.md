@@ -120,6 +120,15 @@ readiness, reviews, validations and a stale session byte-for-byte and removes
 only files created by the incomplete transaction. Do not edit or delete the
 journal manually.
 
+When a later human-authorized active-scope amendment supersedes the selected
+`REVISE` review, history audit accepts the review reference in earlier reopen
+and rebaseline-recovery receipts only when the evidence-supersession record,
+its amendment operation, exactly one matching amendment history event, and the
+complete set of operation-declared supersession records validate together with
+the archived review hash. The historical review remains
+non-active; its supersession does not restore readiness, a review decision, or
+a gate.
+
 Rebaseline writes a verified backup before activation and records a transaction
 journal at `.cw/runtime/plan-rebaseline-transaction.json`. Individual evidence
 files are append-only; active workflow/state writes are atomic.

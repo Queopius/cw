@@ -111,6 +111,14 @@ def _audit_review(path: Path, workflow: Workflow, state: dict[str, Any]) -> dict
 
 
 def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict[str, int]:
+    from .plan_amendment import verified_evidence_supersession_index
+
+    evidence_supersessions = verified_evidence_supersession_index(root, workflow, state)
+    superseded_review_hashes = {
+        reference: str(payload["original_sha256"])
+        for reference, payload in evidence_supersessions.items()
+        if reference.startswith(".cw/reviews/") and payload.get("evidence_kind") == "review"
+    }
     review_files = _files(root / ".cw" / "reviews", "Reviews")
     gate_files = _files(root / ".cw" / "gates", "Gates")
     review_references: set[str] = set()
@@ -189,21 +197,31 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                     raise CwError(f"Workflow reopen receipt is invalid: {index}", ErrorCode.INVALID_STATE)
                 receipt_payload = load_json(safe_project_path(root, receipt, must_exist=True))
                 receipt_sha256 = event.get("receipt_sha256")
+                review_reference = receipt_payload.get("review_reference") if isinstance(receipt_payload, dict) else None
+                review_sha256 = receipt_payload.get("review_sha256") if isinstance(receipt_payload, dict) else None
+                active_review_matches = (
+                    isinstance(review_reference, str)
+                    and review_reference in review_references
+                    and isinstance(review_sha256, str)
+                    and SHA256.fullmatch(review_sha256) is not None
+                    and sha256_file(safe_project_path(root, review_reference, must_exist=True)) == review_sha256
+                )
+                superseded_review_matches = (
+                    isinstance(review_reference, str)
+                    and superseded_review_hashes.get(review_reference) == review_sha256
+                )
                 if (
                     not isinstance(receipt_payload, dict)
                     or receipt_payload.get("kind") != "repair_reopen_receipt"
                     or receipt_payload.get("phase") != phase
                     or receipt_payload.get("backup") != backup
-                    or not isinstance(receipt_payload.get("review_reference"), str)
-                    or receipt_payload.get("review_reference") not in review_references
-                    or not isinstance(receipt_payload.get("review_sha256"), str)
-                    or SHA256.fullmatch(receipt_payload["review_sha256"]) is None
+                    or not isinstance(review_reference, str)
+                    or not (active_review_matches or superseded_review_matches)
+                    or not isinstance(review_sha256, str)
+                    or SHA256.fullmatch(review_sha256) is None
                     or not isinstance(receipt_sha256, str)
                     or SHA256.fullmatch(receipt_sha256) is None
                     or sha256_file(safe_project_path(root, receipt, must_exist=True)) != receipt_sha256
-                    or sha256_file(safe_project_path(
-                        root, receipt_payload["review_reference"], must_exist=True,
-                    )) != receipt_payload["review_sha256"]
                 ):
                     raise CwError(f"Workflow reopen receipt is inconsistent: {index}", ErrorCode.INVALID_STATE)
         if action == "rebaseline_recovery_applied":
@@ -218,9 +236,13 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 not isinstance(recovery, str)
                 or not recovery.startswith(".cw/rebaseline-recoveries/")
                 or not isinstance(review, str)
-                or review not in review_references
                 or not isinstance(digest, str)
                 or SHA256.fullmatch(digest) is None
+                or not (
+                    review in review_references
+                    and sha256_file(safe_project_path(root, review, must_exist=True)) == digest
+                    or superseded_review_hashes.get(review) == digest
+                )
                 or not isinstance(backup, str)
                 or not backup.startswith(".cw/backups/")
                 or not isinstance(operation_id, str)
@@ -745,14 +767,12 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 ErrorCode.INVALID_STATE,
             )
     from .completion import audit_completion_history
-    from .plan_amendment import audit_evidence_supersessions
     from .rebaseline_recovery import _validate_recovery_receipts
     from .revisions import audit_revisions
 
     _validate_recovery_receipts(root, state)
     completion = audit_completion_history(root, workflow)
     revision_audit = audit_revisions(root, workflow, state)
-    evidence_supersessions = audit_evidence_supersessions(root, workflow, state)
     result = {"reviews": len(review_files), "gates": len(gate_files), "events": len(history)}
     if not revision_audit["legacy_derived"] or revision_audit["superseded_reviews"]:
         result.update({
@@ -762,5 +782,5 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
     if workflow.completion_target is not None or any(completion.values()):
         result.update(completion)
     if evidence_supersessions:
-        result["superseded_evidence"] = evidence_supersessions
+        result["superseded_evidence"] = len(evidence_supersessions)
     return result

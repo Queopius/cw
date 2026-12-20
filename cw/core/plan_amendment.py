@@ -2114,12 +2114,24 @@ def apply_active_review_scope_amendment(
         )
 
 
-def audit_evidence_supersessions(
+def verified_evidence_supersession_index(
     root: Path, workflow: Workflow, state: dict[str, Any]
-) -> int:
-    """Validate append-only evidence moved out of the active namespace."""
+) -> dict[str, dict[str, Any]]:
+    """Validate append-only evidence supersessions and index them by source path."""
 
     operations = root / ".cw/plan-amendments"
+    operation_records: dict[str, dict[str, Any]] = {}
+    amendment_events: dict[str, list[dict[str, Any]]] = {}
+    history = state.get("history", [])
+    if not isinstance(history, list):
+        raise CwError("Workflow history is invalid for evidence supersession audit", ErrorCode.SUPERSESSION_INVALID)
+    for event in history:
+        if (
+            isinstance(event, dict)
+            and event.get("action") == "phase_artifacts_amended"
+            and isinstance(event.get("proposal_id"), str)
+        ):
+            amendment_events.setdefault(event["proposal_id"], []).append(event)
     if operations.exists():
         if operations.is_symlink() or not operations.is_dir():
             raise CwError("Plan amendment history is unsafe", ErrorCode.SUPERSESSION_INVALID)
@@ -2148,6 +2160,7 @@ def audit_evidence_supersessions(
                 or payload["result"].get("proposal_id") != path.stem
             ):
                 raise CwError("Plan amendment history is invalid", ErrorCode.SUPERSESSION_INVALID)
+            operation_records[path.stem] = payload
             result = payload["result"]
             if result.get("operation") == "ADD_PHASE_REVIEW_SCOPE":
                 proposal = _validate_active_scope_proposal(root, path.stem)
@@ -2187,6 +2200,16 @@ def audit_evidence_supersessions(
                 )
                 if expected_proposal != path.stem:
                     raise CwError("Plan amendment history hash is invalid", ErrorCode.SUPERSESSION_INVALID)
+    expected_by_operation: dict[str, set[str]] = {}
+    for proposal_id, operation in operation_records.items():
+        superseded = operation["result"].get("superseded_evidence")
+        if (
+            not isinstance(superseded, list)
+            or any(not isinstance(reference, str) for reference in superseded)
+            or len(superseded) != len(set(superseded))
+        ):
+            raise CwError("Plan amendment supersession list is invalid", ErrorCode.SUPERSESSION_INVALID)
+        expected_by_operation[proposal_id] = set(superseded)
     proposal_directory = root / ACTIVE_AMENDMENT_PROPOSALS
     if proposal_directory.exists():
         if proposal_directory.is_symlink() or not proposal_directory.is_dir():
@@ -2199,12 +2222,15 @@ def audit_evidence_supersessions(
                 raise CwError("Active amendment proposal targets another workflow scope", ErrorCode.SUPERSESSION_INVALID)
     directory = root / EVIDENCE_SUPERSESSION_DIRECTORY
     if not directory.exists():
-        return 0
+        if any(expected_by_operation.values()):
+            raise CwError("Plan amendment evidence supersession records are missing", ErrorCode.SUPERSESSION_INVALID)
+        return {}
     if directory.is_symlink() or not directory.is_dir():
         raise CwError("Evidence supersession directory is unsafe", ErrorCode.SUPERSESSION_INVALID)
     seen: set[str] = set()
+    observed_by_operation: dict[str, set[str]] = {}
     historical = set(state.get("superseded_plan_revisions", []))
-    count = 0
+    verified: dict[str, dict[str, Any]] = {}
     for path in sorted(directory.iterdir()):
         if path.is_symlink() or not path.is_file() or not re.fullmatch(r"es-[0-9a-f]{64}\.json", path.name):
             raise CwError("Unexpected evidence supersession artifact", ErrorCode.SUPERSESSION_INVALID)
@@ -2236,6 +2262,45 @@ def audit_evidence_supersessions(
             or payload.get("supersession_id") != path.stem
         ):
             raise CwError("Evidence supersession is invalid", ErrorCode.SUPERSESSION_INVALID)
+        operation = operation_records.get(str(payload.get("proposal_id")))
+        operation_result = operation.get("result") if isinstance(operation, dict) else None
+        matching_events = amendment_events.get(str(payload.get("proposal_id")), [])
+        amendment_event = matching_events[0] if len(matching_events) == 1 else None
+        if (
+            not isinstance(operation, dict)
+            or operation.get("proposal_id") != payload.get("proposal_id")
+            or operation.get("project") != payload.get("project")
+            or operation.get("phase") != payload.get("phase")
+            or operation.get("reason") != payload.get("reason")
+            or operation.get("operator") != payload.get("operator")
+            or not isinstance(operation_result, dict)
+            or operation_result != payload.get("result")
+            or original not in operation_result.get("superseded_evidence", [])
+            or operation_result.get("previous_plan_revision") != payload.get("previous_plan_revision")
+            or operation_result.get("new_plan_revision") != payload.get("new_plan_revision")
+            or not isinstance(amendment_event, dict)
+            or amendment_event.get("phase") != operation.get("phase")
+            or amendment_event.get("reason") != operation.get("reason")
+            or amendment_event.get("operator") != operation.get("operator")
+            or amendment_event.get("timestamp") != operation.get("created_at")
+            or amendment_event.get("previous_workflow_sha256") != operation_result.get("previous_workflow_sha256")
+            or amendment_event.get("workflow_sha256") != operation_result.get("workflow_sha256")
+            or amendment_event.get("previous_state_sha256") != operation_result.get("previous_state_sha256")
+            or amendment_event.get("previous_plan_revision") != operation_result.get("previous_plan_revision")
+            or amendment_event.get("new_plan_revision") != operation_result.get("new_plan_revision")
+            or amendment_event.get("added_artifacts") != operation_result.get("added_artifacts")
+            or amendment_event.get("added_review_paths") != operation_result.get("added_review_paths")
+            or amendment_event.get("superseded_evidence") != operation_result.get("superseded_evidence")
+            or amendment_event.get("backup") != operation_result.get("backup")
+            or amendment_event.get("proposal_sha256") != operation_result.get("proposal_sha256")
+            or amendment_event.get("authorization_sha256") != operation_result.get("authorization_sha256")
+            or amendment_event.get("completion_contract_sha256")
+            != operation_result.get("completion_contract_sha256_before")
+        ):
+            raise CwError(
+                "Evidence supersession is not bound to its amendment operation",
+                ErrorCode.SUPERSESSION_INVALID,
+            )
         body = {key: value for key, value in payload.items() if key != "supersession_id"}
         expected_identifier = "es-" + sha256_bytes(
             json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -2250,5 +2315,18 @@ def audit_evidence_supersessions(
         if safe_project_path(root, original).exists():
             raise CwError("Superseded evidence remains active", ErrorCode.SUPERSESSION_INVALID)
         seen.add(original)
-        count += 1
-    return count
+        observed_by_operation.setdefault(str(payload.get("proposal_id")), set()).add(original)
+        verified[original] = payload
+    if any(
+        observed_by_operation.get(proposal_id, set()) != expected
+        for proposal_id, expected in expected_by_operation.items()
+    ):
+        raise CwError("Plan amendment evidence supersession records are incomplete", ErrorCode.SUPERSESSION_INVALID)
+    return verified
+
+
+def audit_evidence_supersessions(
+    root: Path, workflow: Workflow, state: dict[str, Any]
+) -> int:
+    """Validate append-only evidence moved out of the active namespace."""
+    return len(verified_evidence_supersession_index(root, workflow, state))
