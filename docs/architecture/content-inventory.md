@@ -2,12 +2,17 @@
 
 ## Status and scope
 
-This document describes the internal `cw.content-inventory.v1` candidate
-introduced during C1.5.6-B.2. It is not a public CLI/API promise and is not
-connected to Artifact Adoption, readiness, reviews, gates, or Completion. The
-engine measures filesystem content and structure; it does not classify
-dependencies, establish authenticity or provenance, establish writer
-exclusivity, or prove offline dependency closure.
+This document describes the internal `cw.content-inventory.v1` engine
+introduced during C1.5.6-B.2 and the closed Cargo snapshot adapter from B.3.
+The engine remains an internal evidence format and is not connected to
+Artifact Adoption, readiness, reviews, gates, or Completion. B.4.1 adds a
+separate governed-reference record that binds a B.3 Cargo snapshot and its
+hierarchical entries to an exact existing phase scope. It does not yet compare
+an adopted candidate through Artifact Adoption. The engine and reference
+record measure or identify content; they do not establish authenticity or
+provenance, writer exclusivity, or offline dependency closure. See
+[Governed content references](../operations-recovery/governed-content-references.md)
+for the B.4.1 authorization boundary.
 
 The engine has no technology adapters, project-controlled commands, AI calls,
 network access, installation behavior, or workflow authority. A digest over an

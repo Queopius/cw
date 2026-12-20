@@ -288,6 +288,54 @@ scope. The CW project lock coordinates CW operations but cannot exclude
 uncooperative external writers; exact state, index and file hashes are checked
 at the proposal/application and validation/review boundaries.
 
+## cw content-reference
+
+**Syntax:** `cw content-reference propose --phase ID --file ABSOLUTE_PATH --reason TEXT [--dry-run] | cw content-reference show (--proposal-id ID | --reference-id ID) | cw content-reference apply --proposal-id ID --proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive] | cw content-reference recover`
+
+- `propose` accepts one bounded reference bundle from an absolute path outside
+  the inspected project. It supports the closed synthetic/static Cargo vendor
+  reference contract only; unsupported reference kinds fail closed.
+- Safe proposal input requires descriptor-relative, no-follow file opens.
+  Platforms without `openat`/`O_NOFOLLOW` support fail closed; native Windows
+  is currently unsupported for this command.
+- `--phase`, `--file` and `--reason` identify the existing phase, external
+  bundle and auditable reason for a proposal.
+- `--dry-run` builds a read-only proposal preview. Without it, the immutable
+  proposal is persisted under `.cw/` for inspection.
+- `--proposal-id` and `--reference-id` select exactly one proposal or
+  authorized reference for `show`.
+- A proposal is bound to the exact project, active phase, workflow and plan
+  revision, Completion Contract, existing approved scope, reference metadata,
+  policy, and state hash. It cannot expand the approved scope.
+- `show --proposal-id` reports whether that exact proposal remains current.
+  `show --reference-id` checks the durable receipt and reports whether its
+  governing workflow context remains current.
+- `apply` requires the full proposal SHA-256 and explicit human authorization.
+  Interactive use requires typing the full digest. Non-interactive use also
+  requires `--yes --non-interactive`. The application uses the existing
+  operation lock, state CAS, metadata backup, durable transaction and receipt.
+- `--proposal-sha256`, `--apply` and `--authorize` are mandatory for apply;
+  `--yes` and `--non-interactive` are required together when prompts are not
+  available.
+- `recover` completes only an exact already-authorized pending reference
+  transaction. It fails closed if proposal, backup, context, or receipt data
+  do not match.
+
+An authorized reference identifies comparison content only. Its local source
+claim is operator-declared; authenticity, provenance, dependency closure and
+offline availability are not established. Reference authorization does not
+authorize candidate adoption, create readiness, approve code, run a reviewer,
+or create a gate. See [Governed content references](operations-recovery/governed-content-references.md).
+
+```bash
+cw content-reference propose --phase 01-example --file /absolute/path/reference.json --reason "Bind the reviewed vendor baseline" --dry-run --json
+cw content-reference propose --phase 01-example --file /absolute/path/reference.json --reason "Bind the reviewed vendor baseline" --json
+cw content-reference show --proposal-id gcrp-<64-hex-digits> --json
+cw content-reference apply --proposal-id gcrp-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
+cw content-reference show --reference-id gcr-<64-hex-digits> --json
+cw content-reference recover
+```
+
 ## cw completion
 
 **Syntax:** `cw completion [show|review|approve|reject|adopt] [--target TYPE]`
@@ -351,9 +399,12 @@ capabilities without reading or modifying a project.
 
 ## cw schema
 
-**Syntax:** `cw schema show cw.output.v1 [--output=json|jsonl] [--llm] [--fields LIST]`
+**Syntax:** `cw schema show NAME [--output=json|jsonl] [--llm] [--fields LIST]`
 
-Returns the closed JSON Schema for the selected public output contract.
+Returns the closed JSON Schema for a supported contract, including
+`cw.output.v1`, `cw.preflight.policy.v1`, `cw.preflight.v1`,
+`cw.content-reference-input.v1`, `cw.content-reference-proposal.v1`,
+`cw.governed-content-reference.v1`, and `cw.content-reference-receipt.v1`.
 
 ## cw run
 

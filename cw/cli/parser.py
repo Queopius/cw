@@ -182,6 +182,24 @@ def build_parser() -> argparse.ArgumentParser:
     candidate.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact proposal SHA-256")
     candidate.add_argument("--yes", action="store_true", help="Confirm the exact proposal in non-interactive mode")
     candidate.add_argument("--non-interactive", action="store_true", help="Disable interactive authorization prompts")
+    content_reference = subcommands.add_parser(
+        "content-reference",
+        add_help=True,
+        description="Propose, inspect, or explicitly authorize an immutable external content reference.",
+    )
+    _common(content_reference, suppress_defaults=True)
+    content_reference.add_argument("action", choices=("propose", "show", "apply", "recover"))
+    content_reference.add_argument("--phase", help="Exact active phase to which the reference is bound")
+    content_reference.add_argument("--file", metavar="ABSOLUTE_PATH", help="External JSON reference bundle outside the project tree")
+    content_reference.add_argument("--reason", help="Auditable reason for authorizing this comparison reference")
+    content_reference.add_argument("--proposal-id", help="Immutable reference proposal ID")
+    content_reference.add_argument("--reference-id", help="Authorized governed content reference ID")
+    content_reference.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
+    content_reference.add_argument("--dry-run", action="store_true", help="Build a read-only proposal preview")
+    content_reference.add_argument("--apply", action="store_true", help="Apply the exact human-authorized reference proposal")
+    content_reference.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact proposal SHA-256")
+    content_reference.add_argument("--yes", action="store_true", help="Confirm the exact proposal in non-interactive mode")
+    content_reference.add_argument("--non-interactive", action="store_true", help="Disable interactive authorization prompts")
     error = subcommands.add_parser("error", add_help=True)
     _common(error, suppress_defaults=True)
     error.add_argument("--raw", action="store_true")
@@ -232,7 +250,11 @@ def build_parser() -> argparse.ArgumentParser:
     schema = subcommands.add_parser("schema", add_help=True)
     _common(schema, suppress_defaults=True)
     schema.add_argument("action", choices=("show",))
-    schema.add_argument("schema_name", choices=("cw.output.v1", "cw.preflight.policy.v1", "cw.preflight.v1"))
+    schema.add_argument("schema_name", choices=(
+        "cw.output.v1", "cw.preflight.policy.v1", "cw.preflight.v1",
+        "cw.content-reference-input.v1", "cw.content-reference-proposal.v1",
+        "cw.governed-content-reference.v1", "cw.content-reference-receipt.v1",
+    ))
     mcp = subcommands.add_parser("mcp", add_help=True)
     _common(mcp, suppress_defaults=True)
     mcp.add_argument(

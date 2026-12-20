@@ -1,0 +1,477 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import time
+from contextlib import redirect_stdout
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+
+import cw.core.governed_content_references as governed
+from cw.checks.cargo_vendor_inventory import (
+    CARGO_REFERENCE_SCHEMA,
+    cargo_reference_sha256,
+)
+from cw.cli.main import main
+from cw.core.authorization import (
+    Actor,
+    ActorOrigin,
+    OperationContext,
+    issue_user_authorization,
+)
+from cw.core.content_inventory import inventory_content_tree, reference_manifest_sha256
+from cw.core.errors import CwError, ErrorCode
+from cw.core.state import bind_plan, load_state
+from cw.core.utils import sha256_file
+from cw.core.workflow import load_workflow, write_workflow
+from tests.helpers import TempRepo
+
+
+class GovernedReferenceRepo:
+    registry = "registry+https://github.com/rust-lang/crates.io-index"
+    package_checksum = "a" * 64
+
+    def __init__(self) -> None:
+        self.repo = TempRepo(name="governed-reference-fixture", phases=1)
+        self.root = self.repo.root
+        self._write_project()
+        document = json.loads((self.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8"))
+        phase = document["phases"][0]
+        phase["artifacts"].extend(["Cargo.toml", "Cargo.lock", ".cargo/config.toml"])
+        phase["review_paths"].extend(["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "vendor/**"])
+        write_workflow(self.root / ".codex/workflow/phases.yaml", document)
+        self.workflow = load_workflow(self.root)
+        bind_plan(self.root, load_state(self.root), self.workflow)
+        self.workflow = load_workflow(self.root)
+        self.source = self.root.parent / "cargo-reference.json"
+        self.reference_document = self._reference_document()
+
+    def _write_project(self) -> None:
+        (self.root / ".cargo").mkdir()
+        (self.root / ".cargo/config.toml").write_text(
+            '[source.crates-io]\nreplace-with = "vendored-sources"\n'
+            '[source.vendored-sources]\ndirectory = "vendor"\n', encoding="utf-8",
+        )
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "fixture"\nversion = "1.0.0"\nedition = "2021"\n'
+            '[dependencies]\nserde = "1.0"\n', encoding="utf-8",
+        )
+        (self.root / "Cargo.lock").write_text(
+            'version = 4\n\n[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
+            'dependencies = ["serde 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"]\n\n'
+            '[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+            f'source = "{self.registry}"\nchecksum = "{self.package_checksum}"\n', encoding="utf-8",
+        )
+        package = self.root / "vendor/serde-1.0.0"
+        (package / "src").mkdir(parents=True)
+        file_path = package / "src/lib.rs"
+        file_path.write_text("pub fn fixture() {}\n", encoding="utf-8")
+        file_digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        (package / ".cargo-checksum.json").write_text(
+            json.dumps({"package": self.package_checksum, "files": {"src/lib.rs": file_digest}}, sort_keys=True),
+            encoding="utf-8",
+        )
+
+    def _reference_document(self) -> dict[str, object]:
+        vendor_root = self.root / "vendor"
+        entries = []
+        inventory = inventory_content_tree(vendor_root, root_reference="vendor", entry_sink=entries.append)
+        assert inventory["status"] == "COMPLETE"
+        reference: dict[str, object] = {
+            "schema": CARGO_REFERENCE_SCHEMA,
+            "reference_id": "operator-supplied-synthetic-reference",
+            "manifest_path": "Cargo.toml",
+            "manifest_sha256": hashlib.sha256((self.root / "Cargo.toml").read_bytes()).hexdigest(),
+            "lock_path": "Cargo.lock",
+            "lock_sha256": hashlib.sha256((self.root / "Cargo.lock").read_bytes()).hexdigest(),
+            "config_path": ".cargo/config.toml",
+            "config_sha256": hashlib.sha256((self.root / ".cargo/config.toml").read_bytes()).hexdigest(),
+            "vendor_path": "vendor",
+            "vendor_root_sha256": inventory["root"]["sha256"],
+            "vendor_manifest_sha256": reference_manifest_sha256(entries, root_sha256=inventory["root"]["sha256"]),
+            "packages": [{
+                "name": "serde", "version": "1.0.0", "source": self.registry,
+                "checksum": self.package_checksum,
+            }],
+        }
+        reference["reference_sha256"] = cargo_reference_sha256(reference)
+        self.source.write_text(json.dumps({
+            "schema": governed.CONTENT_REFERENCE_INPUT_SCHEMA,
+            "reference": reference,
+            "expected_entries": [asdict(item) for item in entries],
+            "source_claim": "synthetic fixture only; authenticity is not asserted",
+        }, sort_keys=True), encoding="utf-8")
+        return reference
+
+    def propose(self):
+        return governed.create_content_reference_proposal(
+            self.root, self.workflow.phases[0].id, self.source, "Authorize this exact synthetic comparison baseline",
+        )
+
+    def authorize(self, proposal, *, lifetime_seconds: int = 300):
+        actor = Actor("fixture-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+        grant = issue_user_authorization(
+            action=governed.CONTENT_REFERENCE_AUTHORIZATION,
+            resource_id=proposal["proposal_sha256"],
+            operation_id=proposal["proposal_id"],
+            actor=actor,
+            lifetime_seconds=lifetime_seconds,
+        )
+        return OperationContext(
+            proposal["proposal_id"], actor, governed.CONTENT_REFERENCE_AUTHORIZATION, grant,
+        )
+
+    def close(self) -> None:
+        self.repo.close()
+
+
+def test_proposal_binds_external_reference_to_exact_plan_context_without_state_change() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        before_state = sha256_file(repo.root / ".cw/state.json")
+        before_workflow = sha256_file(repo.root / ".codex/workflow/phases.yaml")
+        proposal = repo.propose()
+        assert proposal["schema"] == governed.CONTENT_REFERENCE_PROPOSAL_SCHEMA
+        assert proposal["reference_kind"] == "cargo-vendor"
+        assert proposal["scope"]["review_paths"][-1] == "vendor/**"
+        assert proposal["reference_paths"] == [".cargo/config.toml", "Cargo.lock", "Cargo.toml", "vendor"]
+        assert proposal["source"]["authenticity"] == "NOT_ASSESSED"
+        assert proposal["source"]["provenance"] == "OPERATOR_DECLARED_ONLY"
+        assert proposal["authority_effect"] == "none"
+        assert proposal["approval_required"] is True
+        assert proposal["persisted"] is True
+        assert sha256_file(repo.root / ".cw/state.json") == before_state
+        assert sha256_file(repo.root / ".codex/workflow/phases.yaml") == before_workflow
+        assert governed.show_content_reference_proposal(repo.root, proposal["proposal_id"])["status"] == "PENDING"
+    finally:
+        repo.close()
+
+
+def test_external_reference_inside_project_and_symlink_are_rejected() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        inside = repo.root / "reference.json"
+        inside.write_bytes(repo.source.read_bytes())
+        with pytest.raises(CwError) as error:
+            governed.prepare_content_reference_proposal(repo.root, repo.workflow.phases[0].id, inside, "test")
+        assert error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+        if hasattr(os, "symlink"):
+            linked = repo.root.parent / "linked-reference.json"
+            linked.symlink_to(repo.source)
+            with pytest.raises(CwError) as error:
+                governed.prepare_content_reference_proposal(repo.root, repo.workflow.phases[0].id, linked, "test")
+            assert error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+    finally:
+        repo.close()
+
+
+def test_apply_requires_exact_human_authorization_and_creates_receipt_without_gate() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        actor = Actor("fixture-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+        with pytest.raises(CwError) as error:
+            governed.apply_content_reference_proposal(
+                repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                OperationContext(proposal["proposal_id"], actor, governed.CONTENT_REFERENCE_AUTHORIZATION, None),
+            )
+        assert error.value.code is ErrorCode.AUTHORIZATION_REQUIRED
+
+        before_state = sha256_file(repo.root / ".cw/state.json")
+        applied = governed.apply_content_reference_proposal(
+            repo.root, proposal["proposal_id"], proposal["proposal_sha256"], repo.authorize(proposal),
+        )
+        assert applied["status"] == "AUTHORIZED_REFERENCE"
+        assert applied["authority_effect"] == "none"
+        assert applied["receipt_sha256"].startswith("sha256:")
+        assert not (repo.root / ".cw/gates" / f"{repo.workflow.phases[0].id}.approved.json").exists()
+        assert sha256_file(repo.root / ".cw/state.json") == before_state
+        reference = governed.show_governed_content_reference(repo.root, applied["reference_id"])
+        assert reference["status"] == "CURRENT"
+        assert reference["receipt"]["backup_state_sha256"] == before_state
+        assert reference["receipt"]["authority_effect"] == "none"
+        loaded = governed.load_current_governed_content_reference(
+            repo.root, applied["reference_id"],
+            project_id=reference["context"]["project_id"],
+            phase_id=reference["context"]["phase_id"],
+            workflow_sha256=reference["context"]["workflow_sha256"],
+            plan_revision_id=reference["context"]["plan_revision_id"],
+            plan_revision_sha256=reference["context"]["plan_revision_sha256"],
+            completion_contract_sha256=reference["context"]["completion_contract_sha256"],
+            scope=reference["context"]["scope"],
+        )
+        assert loaded["reference_id"] == applied["reference_id"]
+    finally:
+        repo.close()
+
+
+def test_exact_authorized_replay_is_idempotent() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        authorization = repo.authorize(proposal)
+        first = governed.apply_content_reference_proposal(
+            repo.root, proposal["proposal_id"], proposal["proposal_sha256"], authorization,
+        )
+        second = governed.apply_content_reference_proposal(
+            repo.root, proposal["proposal_id"], proposal["proposal_sha256"], authorization,
+        )
+        assert first["status"] == "AUTHORIZED_REFERENCE"
+        assert second["status"] == "ALREADY_AUTHORIZED"
+        assert second["idempotent_replay"] is True
+        assert first["receipt_sha256"] == second["receipt_sha256"]
+    finally:
+        repo.close()
+
+
+def test_stale_state_and_wrong_proposal_authorization_fail_closed() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        authorization = repo.authorize(proposal)
+        wrong = governed.create_content_reference_proposal(
+            repo.root, repo.workflow.phases[0].id, repo.source, "Different exact proposal reason",
+        )
+        with pytest.raises(CwError) as error:
+            governed.apply_content_reference_proposal(
+                repo.root, proposal["proposal_id"], wrong["proposal_sha256"], authorization,
+            )
+        assert error.value.code in {ErrorCode.AUTHORIZATION_REQUIRED, ErrorCode.OPERATION_CONFLICT}
+        from cw.core.state import save_state
+
+        state = load_state(repo.root)
+        state["test_observation"] = "state changed after proposal"
+        save_state(repo.root, state)
+        with pytest.raises(CwError) as error:
+            governed.apply_content_reference_proposal(
+                repo.root, proposal["proposal_id"], proposal["proposal_sha256"], authorization,
+            )
+        assert error.value.code is ErrorCode.OPERATION_CONFLICT
+        assert not list((repo.root / ".cw/adoptions/content-references").glob("*.json"))
+    finally:
+        repo.close()
+
+
+def test_missing_recursive_scope_blocks_reference_proposal() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        document = json.loads((repo.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8"))
+        document["phases"][0]["review_paths"].remove("vendor/**")
+        write_workflow(repo.root / ".codex/workflow/phases.yaml", document)
+        repo.workflow = load_workflow(repo.root)
+        bind_plan(repo.root, load_state(repo.root), repo.workflow)
+        repo.workflow = load_workflow(repo.root)
+        with pytest.raises(CwError) as error:
+            governed.prepare_content_reference_proposal(repo.root, repo.workflow.phases[0].id, repo.source, "missing scope")
+        assert error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+    finally:
+        repo.close()
+
+
+def test_reference_entry_cannot_escape_its_vendor_root() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        document = json.loads(repo.source.read_text(encoding="utf-8"))
+        document["expected_entries"][0]["path"] = "../Cargo.toml"
+        with pytest.raises(CwError) as error:
+            governed._validate_input_document(document)
+        assert error.value.code is ErrorCode.INTEGRITY_ERROR
+    finally:
+        repo.close()
+
+
+def test_interrupted_apply_recovers_from_exact_durable_transaction(monkeypatch) -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        authorization = repo.authorize(proposal)
+        original_atomic_json_new = governed.atomic_json_new
+
+        def fail_record_creation(path, payload):
+            if Path(path).parent.name == "content-references":
+                raise OSError("synthetic interruption before record link")
+            return original_atomic_json_new(path, payload)
+
+        monkeypatch.setattr(governed, "atomic_json_new", fail_record_creation)
+        with pytest.raises(OSError):
+            governed.apply_content_reference_proposal(
+                repo.root, proposal["proposal_id"], proposal["proposal_sha256"], authorization,
+            )
+        assert (repo.root / ".cw/runtime/content-reference-transaction.json").is_file()
+        monkeypatch.setattr(governed, "atomic_json_new", original_atomic_json_new)
+        recovered = governed.recover_content_reference_transaction(repo.root)
+        assert recovered is not None
+        assert recovered["status"] == "RECOVERED"
+        assert not (repo.root / ".cw/runtime/content-reference-transaction.json").exists()
+        assert governed.show_governed_content_reference(repo.root, recovered["reference_id"])["status"] == "CURRENT"
+        assert governed.recover_content_reference_transaction(repo.root) is None
+    finally:
+        repo.close()
+
+
+@pytest.mark.parametrize("mutation", ("authorization", "previous_state", "applied_at"))
+def test_recovery_rejects_inconsistent_durable_transaction(monkeypatch, mutation: str) -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        authorization = repo.authorize(proposal)
+        original_atomic_json_new = governed.atomic_json_new
+
+        def fail_record_creation(path, payload):
+            if Path(path).parent.name == "content-references":
+                raise OSError("synthetic interruption before record link")
+            return original_atomic_json_new(path, payload)
+
+        monkeypatch.setattr(governed, "atomic_json_new", fail_record_creation)
+        with pytest.raises(OSError):
+            governed.apply_content_reference_proposal(
+                repo.root, proposal["proposal_id"], proposal["proposal_sha256"], authorization,
+            )
+        transaction_path = repo.root / ".cw/runtime/content-reference-transaction.json"
+        transaction = json.loads(transaction_path.read_text(encoding="utf-8"))
+        if mutation == "authorization":
+            transaction["authorization"]["actor_origin"] = "reviewer"
+        elif mutation == "previous_state":
+            transaction["previous_state_sha256"] = "sha256:" + "0" * 64
+        else:
+            transaction["applied_at"] = "not-a-date-time"
+        transaction["transaction_sha256"] = governed._digest({
+            key: value for key, value in transaction.items() if key != "transaction_sha256"
+        })
+        transaction_path.write_text(json.dumps(transaction), encoding="utf-8")
+        monkeypatch.setattr(governed, "atomic_json_new", original_atomic_json_new)
+        with pytest.raises(CwError) as error:
+            governed.recover_content_reference_transaction(repo.root)
+        assert error.value.code is ErrorCode.TRANSACTION_RECOVERY_REQUIRED
+        assert transaction_path.exists()
+        assert not list((repo.root / ".cw/adoptions/content-references").glob("*.json"))
+    finally:
+        repo.close()
+
+
+def test_authorization_expiring_during_backup_is_rejected(monkeypatch) -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        authorization = repo.authorize(proposal, lifetime_seconds=1)
+        original_backup = governed.backup_metadata
+
+        def delayed_backup(root):
+            backup = original_backup(root)
+            time.sleep(1.05)
+            return backup
+
+        monkeypatch.setattr(governed, "backup_metadata", delayed_backup)
+        with pytest.raises(CwError) as error:
+            governed.apply_content_reference_proposal(
+                repo.root, proposal["proposal_id"], proposal["proposal_sha256"], authorization,
+            )
+        assert error.value.code is ErrorCode.AUTHORIZATION_REQUIRED
+        assert not (repo.root / ".cw/runtime/content-reference-transaction.json").exists()
+        assert not list((repo.root / ".cw/adoptions/content-references").glob("*.json"))
+    finally:
+        repo.close()
+
+
+def test_record_rejects_content_rewritten_after_reference_authorization() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        applied = governed.apply_content_reference_proposal(
+            repo.root, proposal["proposal_id"], proposal["proposal_sha256"], repo.authorize(proposal),
+        )
+        path = repo.root / ".cw/adoptions/content-references" / f"{applied['reference_id']}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["source"]["source_claim"] = "rewritten after authorization"
+        record["record_sha256"] = governed._record_digest(record)
+        record["receipt"]["record_sha256"] = record["record_sha256"]
+        record["receipt"]["receipt_sha256"] = governed._receipt_digest(record["receipt"])
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with pytest.raises(CwError) as error:
+            governed.show_governed_content_reference(repo.root, applied["reference_id"])
+        assert error.value.code is ErrorCode.INTEGRITY_ERROR
+    finally:
+        repo.close()
+
+
+def test_public_reference_schemas_are_discoverable_in_output_envelope(monkeypatch) -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        monkeypatch.chdir(repo.root)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(("capabilities", "--output=json"))
+        assert code == 0
+        envelope = json.loads(output.getvalue())
+        assert envelope["schema"] == "cw.output.v1"
+        schemas = envelope["data"]["schemas"]
+        assert schemas["content_reference_input"] == governed.CONTENT_REFERENCE_INPUT_SCHEMA
+        assert schemas["content_reference_proposal"] == governed.CONTENT_REFERENCE_PROPOSAL_SCHEMA
+        assert schemas["governed_content_reference"] == governed.GOVERNED_CONTENT_REFERENCE_SCHEMA
+        assert schemas["content_reference_receipt"] == governed.CONTENT_REFERENCE_RECEIPT_SCHEMA
+
+        for name in (
+            governed.CONTENT_REFERENCE_INPUT_SCHEMA,
+            governed.CONTENT_REFERENCE_PROPOSAL_SCHEMA,
+            governed.GOVERNED_CONTENT_REFERENCE_SCHEMA,
+            governed.CONTENT_REFERENCE_RECEIPT_SCHEMA,
+        ):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = main(("schema", "show", name, "--output=json"))
+            assert code == 0
+            schema_envelope = json.loads(output.getvalue())
+            assert schema_envelope["schema"] == "cw.output.v1"
+            assert schema_envelope["data"]["name"] == name
+            schema = schema_envelope["data"]["schema"]
+            assert schema["$id"].startswith("https://cwcli.dev/schemas/")
+            pending = [schema]
+            refs = []
+            while pending:
+                value = pending.pop()
+                if isinstance(value, dict):
+                    if "$ref" in value:
+                        refs.append(value["$ref"])
+                    pending.extend(value.values())
+                elif isinstance(value, list):
+                    pending.extend(value)
+            assert all(ref.startswith("#/") for ref in refs)
+    finally:
+        repo.close()
+
+
+def test_reference_becomes_stale_after_plan_context_changes() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        applied = governed.apply_content_reference_proposal(
+            repo.root, proposal["proposal_id"], proposal["proposal_sha256"], repo.authorize(proposal),
+        )
+        document = json.loads((repo.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8"))
+        document["phases"][0]["name"] = "Changed after reference authorization"
+        write_workflow(repo.root / ".codex/workflow/phases.yaml", document)
+        repo.workflow = load_workflow(repo.root)
+        bind_plan(repo.root, load_state(repo.root), repo.workflow)
+        assert governed.show_governed_content_reference(repo.root, applied["reference_id"])["status"] == "STALE"
+    finally:
+        repo.close()
+
+
+def test_unsupported_reference_input_is_rejected_without_authority() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        repo.source.write_text(json.dumps({
+            "schema": governed.CONTENT_REFERENCE_INPUT_SCHEMA,
+            "reference": {"schema": "cw.unknown-reference.v9"},
+            "expected_entries": [],
+        }), encoding="utf-8")
+        with pytest.raises(CwError) as error:
+            governed.prepare_content_reference_proposal(repo.root, repo.workflow.phases[0].id, repo.source, "unsupported")
+        assert error.value.code is ErrorCode.SCHEMA_VALIDATION_ERROR
+        assert not (repo.root / ".cw/adoptions/content-reference-proposals").exists()
+    finally:
+        repo.close()

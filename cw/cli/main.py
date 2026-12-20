@@ -15,6 +15,7 @@ from cw.cli.commands import batch as batch_commands
 from cw.cli.commands import candidate as candidate_commands
 from cw.cli.commands import completion as completion_commands
 from cw.cli.commands import config as config_commands
+from cw.cli.commands import content_reference as content_reference_commands
 from cw.cli.commands import execution as execution_commands
 from cw.cli.commands import governance as governance_commands
 from cw.cli.commands import lifecycle as lifecycle_commands
@@ -121,6 +122,10 @@ def command_capabilities(args: argparse.Namespace, console: Console) -> int:
             "output": "cw.output.v1",
             "preflight_policy": "cw.preflight.policy.v1",
             "preflight_result": "cw.preflight.v1",
+            "content_reference_input": "cw.content-reference-input.v1",
+            "content_reference_proposal": "cw.content-reference-proposal.v1",
+            "governed_content_reference": "cw.governed-content-reference.v1",
+            "content_reference_receipt": "cw.content-reference-receipt.v1",
         },
         "output": {
             "modes": ["human", "json", "jsonl", "llm"],
@@ -155,6 +160,10 @@ def command_schema(args: argparse.Namespace, console: Console) -> int:
         schema_name = {
             "cw.preflight.policy.v1": "preflight-policy-v1.schema.json",
             "cw.preflight.v1": "preflight-v1.schema.json",
+            "cw.content-reference-input.v1": "content-reference-input-v1.schema.json",
+            "cw.content-reference-proposal.v1": "content-reference-proposal-v1.schema.json",
+            "cw.governed-content-reference.v1": "governed-content-reference-v1.schema.json",
+            "cw.content-reference-receipt.v1": "content-reference-receipt-v1.schema.json",
         }[args.schema_name]
         schema_path = Path(__file__).resolve().parents[1] / "schemas" / schema_name
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
@@ -247,6 +256,12 @@ def command_preflight(args: argparse.Namespace, console: Console) -> int:
 def command_candidate(args: argparse.Namespace, console: Console) -> int:
     return candidate_commands.command_candidate(
         args, console, root_resolver=_root, context=_raw_context,
+    )
+
+
+def command_content_reference(args: argparse.Namespace, console: Console) -> int:
+    return content_reference_commands.command_content_reference(
+        args, console, root_resolver=_root,
     )
 
 
@@ -492,6 +507,7 @@ COMMANDS = {
     "start": command_start, "status": command_status,
     "validate": command_validate, "review": command_review, "retry": command_retry,
     "candidate": command_candidate,
+    "content-reference": command_content_reference,
     "history": command_history, "doctor": command_doctor, "preflight": command_preflight, "error": command_error,
     "repair": command_repair, "config": command_config, "governance": command_governance,
     "version": command_version,

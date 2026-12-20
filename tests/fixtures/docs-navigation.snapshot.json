@@ -52,6 +52,7 @@
     "mcp-runtime.md",
     "mcp-tool-contract.md",
     "operations-recovery/artifact-adoption.md",
+    "operations-recovery/governed-content-references.md",
     "operations-recovery/index.md",
     "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
@@ -150,6 +151,7 @@
     "mcp-runtime.md",
     "mcp-tool-contract.md",
     "operations-recovery/artifact-adoption.md",
+    "operations-recovery/governed-content-references.md",
     "operations-recovery/index.md",
     "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
@@ -299,6 +301,9 @@
         },
         {
           "Governed Candidate Adoption": "operations-recovery/artifact-adoption.md"
+        },
+        {
+          "Governed Content References": "operations-recovery/governed-content-references.md"
         },
         {
           "Updating": "updating.md"
