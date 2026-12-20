@@ -45,6 +45,7 @@ nav:
   - Using CW:
       - Using CW: using-cw/index.md
       - CLI Reference: cli-reference.md
+      - Declarative Preflight: preflight.md
       - Agent Output Protocol: llm-output.md
       - Configuration: configuration.md
       - Batch Execution: batch-execution.md

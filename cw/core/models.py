@@ -170,6 +170,7 @@ class Workflow:
     protected_paths: tuple[str, ...] = ()
     human_gate_categories: tuple[str, ...] = ()
     completion_target: CompletionContract | None = None
+    preflight: dict[str, Any] | None = None
 
     def phase(self, phase_id: str) -> Phase:
         for phase in self.phases:

@@ -158,6 +158,13 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--codex", action="store_true", help="Show the latest sanitized managed Codex invocation")
     doctor.add_argument("--performance", action="store_true", help="Show measured managed Codex startup timings")
     doctor.add_argument("--processes", action="store_true", help="Show CW-managed process state")
+    preflight = subcommands.add_parser(
+        "preflight", add_help=True,
+        description="Read-only checks of declared project and phase prerequisites; does not authorize workflow progress.",
+    )
+    _common(preflight, suppress_defaults=True)
+    preflight.add_argument("--operation", required=True, choices=("start", "validate", "review"))
+    preflight.add_argument("--phase", help="Evaluate phase-scoped checks for this exact phase (defaults to the current phase)")
     error = subcommands.add_parser("error", add_help=True)
     _common(error, suppress_defaults=True)
     error.add_argument("--raw", action="store_true")
@@ -208,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     schema = subcommands.add_parser("schema", add_help=True)
     _common(schema, suppress_defaults=True)
     schema.add_argument("action", choices=("show",))
-    schema.add_argument("schema_name", choices=("cw.output.v1",))
+    schema.add_argument("schema_name", choices=("cw.output.v1", "cw.preflight.policy.v1", "cw.preflight.v1"))
     mcp = subcommands.add_parser("mcp", add_help=True)
     _common(mcp, suppress_defaults=True)
     mcp.add_argument(

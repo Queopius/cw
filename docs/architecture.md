@@ -99,6 +99,16 @@ completion, current phase, approved/remaining/active counts, and final
 gate/review references. Status, repair, start, retry, and batch execution consume
 this result; persisted `current_phase` can never override completed evidence.
 
+## Declarative preflight
+
+`cw.core.preflight` validates `cw.preflight.policy.v1`, selects requirements
+for the requested operation and phase, and aggregates the `cw.preflight.v1`
+result. Closed probe adapters under `cw.preflight.adapters` own their bounded
+observations; they cannot grant readiness, approval, review, or gate authority.
+Core reruns applicable probes at each operation boundary and does not reuse
+results across invocations. See [Declarative preflight](preflight.md) for the
+public contract and its npm offline-closure limitation.
+
 For a contract-aware workflow, `EffectiveWorkflowState` derives planned-scope
 completion separately from semantic completion. `.cw/completion` contains
 append-only system reviews, extension proposals, human authorizations, and a

@@ -129,6 +129,43 @@ the archived review hash. The historical review remains
 non-active; its supersession does not restore readiness, a review decision, or
 a gate.
 
+### C1.5.2 receipt compatibility defect record
+
+The confirmed defect was an audit assumption: reopen and rebaseline receipts
+required the referenced historical review to remain at its active review path
+with the original bytes. A later authorized additive amendment correctly moved
+incompatible evidence to the superseded archive, so a valid earlier receipt
+was rejected even though its historical review bytes remained archived. This
+was a false rejection during history audit, not permission to reuse the review
+as current evidence.
+
+Three approaches were considered. Leaving superseded evidence at its active
+path would make stale evidence appear current. Accepting any missing review
+reference would weaken receipt integrity. Rewriting old receipts or events
+would alter history. The implemented correction instead verifies a complete
+chain: the supersession record, the exact amendment operation record, exactly
+one matching `phase_artifacts_amended` event, the declared supersession set,
+and the archived original SHA-256. Audit accepts the earlier receipt as
+historically intact while keeping the review non-active and non-authoritative.
+
+The correction is preserved in commit
+`c154bbec11dda68e47bc6f7218a713d0c7ae2576` (baseline for this candidate).
+Regression evidence is in
+`tests/test_legacy_workflow_recovery_acceptance.py`:
+`test_exact_legacy_history_recovers_revise_without_synthetic_closures` and
+`test_additive_amendment_supersedes_incompatible_evidence_only_after_exact_authorization`.
+The candidate's recorded independent review found no actionable issue in this
+correction. The tests cover the valid authorized supersession and rejection
+without exact authorization; they do not prove recovery of the original
+CW Desktop host workflow or establish any of its seven indeterminate retry
+identities.
+
+Quality impact: Q-SEC / SEC-02 and SEC-03 require proof-bound supersession and
+preserved human authorization; Q-RES / RES-02 preserves historical receipts
+without reactivating them; Q-PERF / PERF-02 avoids repeating valid work; and
+Q-ECO / ECO-01 avoids unnecessary implementation reruns. This defect record
+does not claim performance or cost measurements.
+
 Rebaseline writes a verified backup before activation and records a transaction
 journal at `.cw/runtime/plan-rebaseline-transaction.json`. Individual evidence
 files are append-only; active workflow/state writes are atomic.

@@ -45,6 +45,7 @@ returns `3`; and an interrupted foreground operation returns `130`.
 | `cw inspect` / `cw logs` | Inspect managed executions and structured events. |
 | `cw mcp` | Serve the optional governed local MCP adapter over stdio. |
 | `cw doctor` / `cw error` | Diagnose the environment or the latest failure. |
+| `cw preflight` | Read-only checks of bounded, declared tool prerequisites. |
 | `cw repair` | Reconcile CW metadata from validated evidence. |
 | `cw config` / `cw integrations` | Inspect policy and integration state. |
 | `cw governance` | Configure and validate release review governance. |
@@ -347,6 +348,21 @@ cw validate --verbose
 ```
 
 Returns human-action exit `3` when there is nothing ready to validate.
+
+## cw preflight
+
+**Syntax:** `cw preflight --operation OPERATION [--phase ID]`
+
+`--operation` is required and `OPERATION` is `start`, `validate`, or `review`.
+`--phase` selects an explicit plan phase for the read-only inspection.
+
+Evaluates only closed prerequisites declared in the approved workflow for the
+selected operation and phase. Omitting `--phase` uses the current phase; for
+`start` after an approval, it selects the next phase that `cw start` would
+begin. Output is read-only and uses the `cw.preflight.v1` result inside the
+unchanged `cw.output.v1` envelope in structured modes. Required `BLOCKED` or
+`UNKNOWN` checks exit `3`. This diagnostic result is not cached or reusable
+authority. See [Declarative preflight](preflight.md).
 
 ## cw review
 

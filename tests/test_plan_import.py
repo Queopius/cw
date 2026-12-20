@@ -81,13 +81,24 @@ class PlanImportTests(unittest.TestCase):
         phase["blocking_criteria"] = ["No unresolved safety regression"]
         phase["required_integrations"] = ["vercel"]
         phase["expected_evidence"] = ["Focused test report", "Reviewer evidence bundle"]
+        self.document["preflight"] = {
+            "schema": "cw.preflight.policy.v1",
+            "requirements": [{
+                "id": "python-runtime",
+                "target": {"scope": "project"},
+                "operations": ["start"],
+                "enforcement": "required",
+                "probe": {"type": "executable.present", "tool": "python"},
+            }],
+        }
         self.write_source()
 
         code, output = self.invoke("plan", "import", "--file", "candidate.json", "--output=json", "--expand")
         self.assertEqual(0, code, output)
         code, output = self.invoke("plan", "show", "--json")
         self.assertEqual(0, code, output)
-        phase_output = json.loads(output)["phases"][0]
+        plan_output = json.loads(output)
+        phase_output = plan_output["phases"][0]
 
         self.assertEqual(["src/**/*.py", "docs/**"], phase_output["review_paths"])
         self.assertEqual(["python3 -m pytest -q"], phase_output["required_commands"])
@@ -99,6 +110,14 @@ class PlanImportTests(unittest.TestCase):
         self.assertEqual(["vercel"], phase_output["required_integrations"])
         self.assertEqual(["Focused test report", "Reviewer evidence bundle"], phase_output["expected_evidence"])
         self.assertEqual(["FUNCTIONAL"], phase_output["completion_requirements"])
+        self.assertEqual(self.document["preflight"], plan_output["preflight"])
+
+    def test_plan_show_omits_absent_preflight_for_legacy_plan_projection(self):
+        code, output = self.invoke("plan", "import", "--file", "candidate.json")
+        self.assertEqual(0, code, output)
+        code, output = self.invoke("plan", "show", "--json")
+        self.assertEqual(0, code, output)
+        self.assertNotIn("preflight", json.loads(output))
 
     def test_invalid_import_leaves_state_and_workflow_unchanged(self):
         self.document["phases"][0]["artifacts"] = ["docs/*.md"]

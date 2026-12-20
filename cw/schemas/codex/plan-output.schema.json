@@ -2,8 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["completion_target", "phases"],
+  "required": ["completion_target", "phases", "preflight"],
   "properties": {
+    "preflight": {"anyOf":[{"type":"object","additionalProperties":false,"required":["schema","requirements"],"properties":{"schema":{"const":"cw.preflight.policy.v1"},"requirements":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["id","target","operations","enforcement","probe"],"properties":{"id":{"type":"string","pattern":"^[a-z][a-z0-9._-]{0,63}$"},"target":{"oneOf":[{"type":"object","additionalProperties":false,"required":["scope"],"properties":{"scope":{"const":"project"}}},{"type":"object","additionalProperties":false,"required":["scope","phase_id"],"properties":{"scope":{"const":"phase"},"phase_id":{"type":"string","pattern":"^[0-9]{2,4}-[a-z0-9][a-z0-9-]*$"}}}]},"operations":{"type":"array","minItems":1,"items":{"enum":["start","validate","review"]}},"enforcement":{"enum":["required","recommended"]},"probe":{"oneOf":[{"type":"object","additionalProperties":false,"required":["type","tool"],"properties":{"type":{"const":"executable.present"},"tool":{"enum":["cargo","codex","git","node","npm","python","rustc"]}}},{"type":"object","additionalProperties":false,"required":["type","tool","minimum","maximum_exclusive"],"properties":{"type":{"const":"executable.version"},"tool":{"enum":["cargo","codex","git","node","npm","python","rustc"]},"minimum":{"type":["string","null"],"pattern":"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"},"maximum_exclusive":{"type":["string","null"],"pattern":"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"}}}]}}}}}},{"type":"null"}]},
     "completion_target": {
       "type": "object",
       "additionalProperties": false,

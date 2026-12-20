@@ -4,30 +4,32 @@ import argparse
 import asyncio
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from cw.adapters.codex import CodexAdapter
-from cw.application.context import load_project_context
 from cw.agents.reviewer import human_approve, run_review
-from cw.cli.commands import config as config_commands
+from cw.application.context import load_project_context
+from cw.cli.commands import batch as batch_commands
 from cw.cli.commands import completion as completion_commands
+from cw.cli.commands import config as config_commands
 from cw.cli.commands import execution as execution_commands
 from cw.cli.commands import governance as governance_commands
 from cw.cli.commands import lifecycle as lifecycle_commands
+from cw.cli.commands import preflight as preflight_commands
 from cw.cli.commands import read as read_commands
 from cw.cli.commands import update as update_commands
-from cw.cli.commands import batch as batch_commands
-from cw.core.session import readiness_path
 from cw.cli.parser import build_parser, parse_args
 from cw.cli.runner import run
 from cw.core.diagnostics import record_diagnostic, record_global_diagnostic
 from cw.core.errors import CwError
 from cw.core.platform import interrupt_bridge
 from cw.core.project import repository_root
+from cw.core.session import readiness_path
 from cw.core.state import validate_state
-from cw.ui.console import Console, emit_json
 from cw.output_protocol import output_schema_document
+from cw.ui.console import Console, emit_json
 
 
 def parser() -> argparse.ArgumentParser:
@@ -116,6 +118,8 @@ def command_capabilities(args: argparse.Namespace, console: Console) -> int:
             "project": 1,
             "governance_evidence": 2,
             "output": "cw.output.v1",
+            "preflight_policy": "cw.preflight.policy.v1",
+            "preflight_result": "cw.preflight.v1",
         },
         "output": {
             "modes": ["human", "json", "jsonl", "llm"],
@@ -144,7 +148,16 @@ def command_capabilities(args: argparse.Namespace, console: Console) -> int:
 
 
 def command_schema(args: argparse.Namespace, console: Console) -> int:
-    payload = {"name": args.schema_name, "schema": output_schema_document()}
+    if args.schema_name == "cw.output.v1":
+        schema = output_schema_document()
+    else:
+        schema_name = {
+            "cw.preflight.policy.v1": "preflight-policy-v1.schema.json",
+            "cw.preflight.v1": "preflight-v1.schema.json",
+        }[args.schema_name]
+        schema_path = Path(__file__).resolve().parents[1] / "schemas" / schema_name
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    payload = {"name": args.schema_name, "schema": schema}
     if args.json:
         emit_json(payload)
     else:
@@ -221,6 +234,12 @@ def _doctor(
 def command_doctor(args: argparse.Namespace, console: Console) -> int:
     return read_commands.command_doctor(
         args, console, root_resolver=_root, checks_provider=_doctor,
+    )
+
+
+def command_preflight(args: argparse.Namespace, console: Console) -> int:
+    return preflight_commands.command_preflight(
+        args, console, root_resolver=_root, context=_raw_context,
     )
 
 
@@ -465,7 +484,7 @@ COMMANDS = {
     "init": command_init, "plan": command_plan, "completion": command_completion,
     "start": command_start, "status": command_status,
     "validate": command_validate, "review": command_review, "retry": command_retry,
-    "history": command_history, "doctor": command_doctor, "error": command_error,
+    "history": command_history, "doctor": command_doctor, "preflight": command_preflight, "error": command_error,
     "repair": command_repair, "config": command_config, "governance": command_governance,
     "version": command_version,
     "update": command_update, "changelog": command_changelog,

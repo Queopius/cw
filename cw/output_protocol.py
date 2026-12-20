@@ -60,6 +60,11 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
     }),
     "doctor": frozenset({"checks", "result", "performance", "run", "process_alive"}),
     "doctor.reviewer": frozenset({"checks", "result", "performance", "run", "process_alive"}),
+    "preflight": frozenset({
+        "schema", "workflow_id", "workflow_sha256", "policy_sha256", "phase_id", "operation",
+        "evaluated_at", "environment", "status", "operation_allowed", "authority_effect",
+        "deduplicated_probe_count", "checks",
+    }),
     "history": frozenset({"workflow", "phases", "events", "completion_cycles"}),
     "explain": frozenset({
         "consistent", "current_phase", "expected_phase", "approved_through", "issues", "recovery",
@@ -71,7 +76,7 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "retry_operation", "retry_session_id", "readiness_available", "semantic_attempt",
         "revision_attempt", "reason",
     }),
-    "plan.show": frozenset({"workflow", "state", "revision", "proposal", "completion_contract", "phases"}),
+    "plan.show": frozenset({"workflow", "state", "revision", "proposal", "completion_contract", "phases", "preflight"}),
     "plan.amend": frozenset({
         "project", "workflow_id", "phase", "status", "proposal_id", "proposal_sha256",
         "expected_workflow_sha256", "expected_state_sha256", "active_plan_revision_id",
@@ -144,6 +149,9 @@ _LLM_FIELDS = {
         "planned_scope_complete", "completion_satisfied", "ready", "readiness", "gate", "consistent",
     ),
     "doctor": ("result", "checks"),
+    "preflight": (
+        "schema", "workflow_id", "phase_id", "operation", "status", "operation_allowed", "checks",
+    ),
     "history": ("workflow", "phases", "completion_cycles"),
     "explain": (
         "consistent", "current_phase", "expected_phase", "approved_through", "issues", "recovery",
@@ -187,7 +195,7 @@ _LLM_FIELDS = {
 
 _READ_COMMANDS = frozenset({
     "status", "doctor", "history", "explain", "plan.show", "completion.show", "inspect", "logs",
-    "capabilities", "schema.show", "version", "changelog", "config", "integrations", "error",
+    "preflight", "capabilities", "schema.show", "version", "changelog", "config", "integrations", "error",
 })
 
 
@@ -438,6 +446,7 @@ def compact_llm_data(command: str, data: Any) -> Any:
             key: data[key] for key in (
                 "project", "workflow", "status", "current_phase", "goal", "state",
                 "active_plan_revision", "active_plan_revision_sha256", "completion_contract",
+                "preflight",
             ) if key in data
         }
         phases = data.get("phases")

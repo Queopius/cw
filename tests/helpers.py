@@ -6,15 +6,20 @@ import tempfile
 from pathlib import Path
 
 from cw.adapters.codex import CodexResult
-from cw.core.initialize import initialize
 from cw.core.gates import artifact_hashes
+from cw.core.initialize import initialize
 from cw.core.models import WorkflowState
 from cw.core.state import bind_plan, load_state, transition
-from cw.core.workflow import load_workflow, set_plan_status, write_workflow, workflow_hash
+from cw.core.workflow import (
+    load_workflow,
+    set_plan_status,
+    workflow_hash,
+    write_workflow,
+)
 
 
 class TempRepo:
-    def __init__(self, name: str = "sample-app", phases: int = 2) -> None:
+    def __init__(self, name: str = "sample-app", phases: int = 2, preflight=None) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="cw-test-")
         self.root = Path(self.temporary.name) / name
         self.root.mkdir()
@@ -39,6 +44,8 @@ class TempRepo:
             "reviewer": {"command": "codex", "timeout_seconds": 30, "sandbox": "read-only"},
             "phases": plan_phases,
         }
+        if preflight is not None:
+            payload["preflight"] = preflight
         write_workflow(self.root / ".codex" / "workflow" / "phases.yaml", payload)
         self.workflow = load_workflow(self.root)
         state = load_state(self.root)

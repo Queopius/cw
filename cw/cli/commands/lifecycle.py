@@ -129,6 +129,8 @@ def _plan_payload(workflow: Any) -> dict[str, Any]:
             for phase in workflow.phases
         ],
     }
+    if workflow.preflight is not None:
+        payload["preflight"] = workflow.preflight
     if workflow.completion_target is not None:
         from cw.core.completion import contract_payload
 

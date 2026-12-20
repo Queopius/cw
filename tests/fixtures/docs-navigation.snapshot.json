@@ -77,6 +77,7 @@
     "plugin-security.md",
     "plugin-submission.md",
     "plugin-support.md",
+    "preflight.md",
     "project-layout.md",
     "project/index.md",
     "release-process.md",
@@ -172,6 +173,7 @@
     "plugin-security.md",
     "plugin-submission.md",
     "plugin-support.md",
+    "preflight.md",
     "project-layout.md",
     "project/index.md",
     "release-process.md",
@@ -231,6 +233,9 @@
         },
         {
           "CLI Reference": "cli-reference.md"
+        },
+        {
+          "Declarative Preflight": "preflight.md"
         },
         {
           "Agent Output Protocol": "llm-output.md"

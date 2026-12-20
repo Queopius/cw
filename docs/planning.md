@@ -19,6 +19,11 @@ targets. Tests assert that POC, controlled-pilot, and production intent produce
 appropriately different evidence contracts without asserting incidental wording
 or a fixed number of phases.
 
+Plans may also carry an optional `cw.preflight.policy.v1` declaration for
+explicit, evidence-backed executable availability or version requirements.
+CW does not infer a requirement from stack detection. The closed policy and
+read-only result are documented in [Declarative preflight](preflight.md).
+
 Recognized stacks include PHP/Composer, Laravel, Node.js, Next.js, Python, Rust,
 and Go. Stack detection provides planning hints and evidence-backed deterministic
 commands; for example, `npm test` requires a real non-placeholder package script

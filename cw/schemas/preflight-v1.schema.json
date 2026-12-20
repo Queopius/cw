@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cwcli.dev/schemas/cw.preflight.v1.json",
+  "title": "CW preflight result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "workflow_id", "workflow_sha256", "policy_sha256", "phase_id", "operation", "evaluated_at", "environment", "status", "operation_allowed", "authority_effect", "deduplicated_probe_count", "checks"],
+  "properties": {
+    "schema": {"const": "cw.preflight.v1"},
+    "workflow_id": {"type": "string", "minLength": 1},
+    "workflow_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "policy_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+    "phase_id": {"type": ["string", "null"]},
+    "operation": {"enum": ["start", "validate", "review"]},
+    "evaluated_at": {"type": "string", "format": "date-time"},
+    "environment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["platform", "architecture"],
+      "properties": {"platform": {"type": "string"}, "architecture": {"type": "string"}}
+    },
+    "status": {"enum": ["PASS", "BLOCKED", "UNKNOWN", "NOT_APPLICABLE"]},
+    "operation_allowed": {"type": "boolean"},
+    "authority_effect": {"const": "none"},
+    "deduplicated_probe_count": {"type": "integer", "minimum": 0},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "scope", "phase_id", "operations", "enforcement", "probe", "status", "diagnostic_code", "message", "observed"],
+        "properties": {
+          "id": {"type": "string"},
+          "scope": {"enum": ["project", "phase"]},
+          "phase_id": {"type": ["string", "null"]},
+          "operations": {"type": "array", "items": {"enum": ["start", "validate", "review"]}},
+          "enforcement": {"enum": ["required", "recommended"]},
+          "probe": {"type": "object"},
+          "status": {"enum": ["PASS", "BLOCKED", "UNKNOWN", "NOT_APPLICABLE"]},
+          "diagnostic_code": {"type": ["string", "null"]},
+          "message": {"type": ["string", "null"]},
+          "observed": {"type": "object"}
+        }
+      }
+    }
+  }
+}

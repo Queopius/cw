@@ -370,6 +370,26 @@
       "positionals": []
     },
     {
+      "name": "preflight",
+      "options": [
+        "--all",
+        "--cursor",
+        "--debug",
+        "--expand",
+        "--fields",
+        "--json",
+        "--limit",
+        "--llm",
+        "--no-color",
+        "--operation",
+        "--output",
+        "--phase",
+        "--quiet",
+        "--verbose"
+      ],
+      "positionals": []
+    },
+    {
       "name": "error",
       "options": [
         "--all",
@@ -624,7 +644,9 @@
         {
           "name": "schema_name",
           "choices": [
-            "cw.output.v1"
+            "cw.output.v1",
+            "cw.preflight.policy.v1",
+            "cw.preflight.v1"
           ],
           "required": true
         }
