@@ -38,6 +38,11 @@ operations and change-safety expectations. The project goal and repository
 evidence still determine the exact criteria; phase count is never a readiness
 metric.
 
+Engineering-quality checks must be selected for that project's scope and
+baseline under the [engineering quality policy](architecture/quality-attributes.md).
+This policy does not silently add universal criteria to an existing Completion
+Contract; changing a contract still requires its explicit governed process.
+
 The declaration lives with the static workflow in
 `.codex/workflow/phases.yaml`. Mutable review, proposal, authorization, and
 completion evidence lives under `.cw/completion/`.

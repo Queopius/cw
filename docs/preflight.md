@@ -5,6 +5,11 @@ environment prerequisites before a costly start, validation, or review. This
 contract adds only closed executable presence/version probes. It is not a
 general command runner or a package-manager dependency solver.
 
+Any future technology profile must select only the bounded probes and trusted
+adapters defined by ENG-06 in the [engineering quality policy](architecture/quality-attributes.md).
+Profiles do not enlarge this contract or grant command, network, installation,
+or environment-modification authority.
+
 `cw.preflight.policy.v1` declares bounded prerequisites in an approved workflow.
 `cw.preflight.v1` reports one read-only evaluation. Both are carried inside the
 existing `cw.output.v1` envelope in machine output; the envelope itself is

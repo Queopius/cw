@@ -92,7 +92,7 @@ Estado: incorporada como política normativa de Core el 19 de diciembre de 2026.
 
 ## 9. Trazabilidad de implementación y evidencia
 
-Esta tabla identifica puntos de control del Core 0.19.1. «En progreso» significa que el requisito aún no cuenta con toda su evidencia de aceptación; no es una declaración de conformidad ni de aceptación de release. La suite local completa del candidato obtuvo 1.125 aprobadas, 2 skips y 3 warnings. Permanecen pendientes el artefacto instalado, actualización/rollback, la revisión independiente final y la recuperación de CW Desktop con sus dependencias offline disponibles.
+Esta tabla identifica puntos de control del Core 0.19.1. «En progreso» significa que el requisito aún no cuenta con toda su evidencia de aceptación; no es una declaración de conformidad ni de aceptación de release. El informe de cierre de C1.5.3 atribuye al baseline `9242cab0cc6f794c5badc680d0dbad8cb6c166b1` una suite local con 1204 aprobadas, 2 skips y 0 fallos. La fecha y salida bruta del run no están preservadas en este checkout; la cifra es una referencia reportada, no una ejecución reproducida aquí. No es evidencia de paquete instalado ni aceptación multiplataforma. Permanecen pendientes la aceptación de instalación/actualización/rollback y la recuperación de CW Desktop con dependencias offline disponibles.
 
 | Requisito | Puntos de control | Evidencia verificable | Estado de esta etapa |
 |---|---|---|---|
@@ -107,5 +107,261 @@ Esta tabla identifica puntos de control del Core 0.19.1. «En progreso» signifi
 | Q-ECO / ECO-03 | Benchmark de esta etapa y `docs/performance/cw-0.19.0-baseline.md` | Métricas locales de CW Desktop | Pendiente; no hay coste fiable ni consumo por fase aprobada. |
 | Q-RES / RES-01 | `cw/core/recovery.py`, `cw/cli/commands/execution.py` | `tests/test_legacy_recovery.py`, `tests/test_sessions_and_hooks.py` | En progreso; recuperación conserva el fallo original y valida trabajo antes de reanudar review. |
 | Q-RES / RES-02 | `cw/core/audit.py`, `cw/core/plan_amendment.py`, `cw/core/integrity.py` | `tests/test_plan_amendment.py`, `tests/test_plan_revisions.py`, `tests/test_legacy_workflow_recovery_acceptance.py` | En progreso; el historial puede validar un receipt previo cuando su revisión REVISE fue superseded por una enmienda aditiva ligada a la operación y al único evento de historial correspondiente, y coincide el hash archivado. No reactiva la evidencia. |
-| Q-RES / RES-03 | `cw/core/rebaseline_recovery.py`, `cw/core/plan_amendment.py`, `cw/cli/commands/execution.py`, `cw/core/preflight.py` | `tests/test_plan_amendment.py`, `tests/test_legacy_recovery.py`, `tests/test_legacy_workflow_recovery_acceptance.py`, `tests/test_preflight_policy.py` | Parcial. `make check docs-check` aprobó la suite local completa: 1204 tests, 2 skips; las regresiones preflight cubren cambio de plan durante sonda, cambio de estado antes del lock, rechazo de start sin aprobación, UNKNOWN bloqueante y ausencia de efectos de autoridad. La suite contiene pruebas de interrupción, recuperación y concurrencia a nivel de Core, pero no demuestra recuperación del host Desktop ni reinicios de plataforma. Los siete retries históricos siguen INDETERMINATE; C1.6 y aceptación multiplataforma quedan pendientes. |
+| Q-RES / RES-03 | `cw/core/rebaseline_recovery.py`, `cw/core/plan_amendment.py`, `cw/cli/commands/execution.py`, `cw/core/preflight.py` | `tests/test_plan_amendment.py`, `tests/test_legacy_recovery.py`, `tests/test_legacy_workflow_recovery_acceptance.py`, `tests/test_preflight_policy.py` | Parcial. El informe de cierre C1.5.3 para SHA `9242cab0cc6f794c5badc680d0dbad8cb6c166b1` registra 1204 tests aprobados, 2 skips y 0 fallos; el log bruto no está versionado aquí. Las regresiones preflight cubren cambio de plan durante sonda, cambio de estado antes del lock, rechazo de start sin aprobación, UNKNOWN bloqueante y ausencia de efectos de autoridad. La suite contiene pruebas de interrupción, recuperación y concurrencia a nivel de Core, pero no demuestra recuperación del host Desktop ni reinicios de plataforma. Los siete retries históricos siguen INDETERMINATE; C1.6 y aceptación multiplataforma quedan pendientes. |
 | Q-RES / RES-04 | Herramientas nativas de Python, pytest, Ruff y MkDocs | `make check`, `make docs-check` | En progreso; el mantenimiento y la aceptación se ejecutan directamente, fuera de CW CLI. |
+
+## 10. Norma de calidad de ingeniería
+
+Esta sección establece los requisitos normativos ENG-01 a ENG-08 para Core,
+adapters, contratos, documentación, pruebas y herramientas de aceptación. Se
+aplica junto con Q-SEC, Q-PERF, Q-ECO y Q-RES. Una solución puede cumplir un
+requisito documentado sin que su cumplimiento esté automatizado o medido; el
+estado de implementación se registra en la matriz de trazabilidad de la
+sección 13.
+
+### ENG-01 — Clean Code
+
+- Los nombres DEBEN describir el concepto, la autoridad y el efecto relevante
+  con terminología coherente con los contratos públicos. Las abreviaturas solo
+  se usan cuando sean convencionales y no creen ambigüedad.
+- Las funciones, módulos y tipos DEBEN mantener responsabilidades acotadas y
+  cohesivas. Las responsabilidades de estado, seguridad, transporte,
+  persistencia y presentación no se mezclan solo para reducir el número de
+  archivos.
+- Los errores y estados relevantes DEBEN ser explícitos, clasificables y
+  accionables. No se ocultarán fallos, ni se convertirán resultados
+  desconocidos en éxito.
+- El código muerto solo se elimina con evidencia de que no forma parte de un
+  contrato, ruta de compatibilidad, extensión soportada o recuperación.
+- La documentación explica decisiones, límites y comportamientos que no son
+  evidentes a partir del contrato; no copia comentarios que repiten literalmente
+  el código.
+- DRY se aplica a semántica realmente compartida, no a coincidencias
+  superficiales. KISS favorece la solución menos compleja que conserva las
+  garantías. YAGNI evita abstracciones sin un consumidor o necesidad demostrable.
+- El formato consistente ayuda a leer, pero no demuestra corrección,
+  mantenibilidad ni calidad semántica. No se fijan umbrales universales de
+  longitud, complejidad o duplicación: los límites dependen del baseline,
+  perfil, riesgo y evidencia del proyecto.
+
+### ENG-02 — SOLID e integridad arquitectónica
+
+Los cinco principios SOLID SE DEBEN considerar al diseñar o modificar
+responsabilidades y límites; no son una orden de convertir todo diseño en
+orientado a objetos:
+
+- **Single Responsibility:** cada módulo, unidad o componente tiene una razón
+  coherente para cambiar.
+- **Open/Closed:** las variaciones previstas se expresan mediante contratos y
+  extensiones confiables; no se crean puntos de extensión arbitrarios.
+- **Liskov Substitution:** una implementación sustituta conserva el contrato,
+  las precondiciones y las garantías observables de su abstracción.
+- **Interface Segregation:** consumidores dependen de la superficie mínima que
+  necesitan, no de contratos amplios por comodidad.
+- **Dependency Inversion:** las políticas de workflow y dominio no dependen
+  directamente de proveedores, frameworks ni detalles de plataforma cuando
+  una frontera pequeña y estable resuelve la dependencia.
+
+Clean Architecture, arquitectura hexagonal, módulos funcionales u otras
+estructuras son opciones, no requisitos universales. Cada cambio DEBE mantener
+cohesión, acoplamiento razonable, dirección de dependencias y separación entre
+dominio, interfaces, infraestructura y presentación según resulte idiomático
+para la tecnología. Añadir una capa, interfaz, clase o patrón requiere una
+necesidad verificable.
+
+### ENG-03 — Refactorización controlada
+
+Toda refactorización de alcance material DEBE:
+
+1. indicar la causa, el alcance, el riesgo y el baseline exacto;
+2. preservar comportamiento y contratos públicos, o identificar y autorizar
+   explícitamente el cambio contractual;
+3. separar deuda técnica preexistente de regresiones introducidas por el
+   cambio;
+4. usar pruebas de caracterización o regresión proporcionales al impacto;
+5. comparar antes/después cuando la comparación permita detectar riesgo,
+   coste o cambios de comportamiento;
+6. registrar resultados, límites conocidos y una estrategia de reversión;
+7. solicitar revisión independiente para cambios de arquitectura o límites de
+   confianza.
+
+Una excepción documenta la razón, responsable, riesgo y condición de cierre.
+No puede debilitar una garantía obligatoria de seguridad, integridad o
+autorización. La limpieza oportunista o una reescritura masiva sin baseline y
+criterios de aceptación no constituye una refactorización aceptable.
+
+### ENG-04 — Gobernanza independiente de tecnología
+
+Los contratos de workflow, estado, evidencia, autorización y completion DEBEN
+seguir siendo independientes de lenguajes, frameworks, proveedores de IA,
+sistemas operativos, runtimes, gestores de dependencias y herramientas de
+calidad. Core puede estar implementado en una tecnología concreta; esa
+implementación no debe filtrarse al significado de los contratos de
+gobernanza.
+
+Los detalles de ecosistema se resuelven mediante adapters confiables detrás de
+interfaces acotadas. Un adapter no cambia quién tiene autoridad, cómo se
+aprueba un plan ni qué evidencia satisface un gate. La portabilidad debe
+respaldarse con contratos y pruebas en los entornos declarados; una descripción
+de arquitectura no equivale a aceptación de plataforma.
+
+### ENG-05 — Perfiles tecnológicos y de framework
+
+Un futuro perfil será un descriptor declarativo, versionado y verificable que
+identifique, para un componente o raíz de proyecto:
+
+- fuentes de detección y su procedencia, como manifests, configuración,
+  estructura y selección explícita del operador;
+- lenguaje, framework y rangos de versión observados, distinguiendo detección
+  de confirmación;
+- herramientas de calidad y requisitos clasificados como obligatorios,
+  recomendados o no aplicables;
+- adapters y parámetros cerrados que pueden comprobar cada requisito;
+- identidad/hash del descriptor y condiciones que invalidan sus resultados.
+
+La detección automática propone candidatos; no concede autoridad ni infiere
+una arquitectura cuando la evidencia es ambigua. En caso de ambigüedad, CW
+DEBE pedir confirmación explícita. Los monorepos y proyectos híbridos pueden
+asociar perfiles distintos a componentes con raíces confinadas y relaciones
+declaradas; un perfil de raíz no puede ocultar un componente no evaluado.
+
+Los ejemplos son posibilidades arquitectónicas, no capacidades implementadas,
+certificadas ni afiliaciones oficiales. Los nombres de frameworks no implican
+que el proyecto pertenezca o esté respaldado por otro ecosistema.
+
+| Ecosistema | Ejemplos no exhaustivos | Herramientas de calidad posibles |
+| --- | --- | --- |
+| PHP | Laravel, Symfony, Slim, Laminas | Pint, PHPStan, Psalm, Deptrac |
+| Rust | Loco.rs, Axum, Actix, Rocket, Tauri | Clippy, rustfmt |
+| Go | Goravel, Gin, Fiber, Echo, Chi | go vet, Staticcheck |
+| Python | Django, FastAPI, Flask | Ruff, mypy |
+| JavaScript/TypeScript | React, Next.js, Vue, Angular, NestJS | ESLint, TypeScript |
+| Java | Spring, Quarkus | PMD, ArchUnit |
+| .NET | ASP.NET Core | Roslyn analyzers |
+| Ruby | Rails | RuboCop |
+| Kotlin | Ktor, Android | Detekt |
+| Swift | SwiftUI, Vapor | SwiftLint |
+| Dart | Flutter | Dart Analyze |
+| C/C++ | Qt y proyectos nativos | Clang-Tidy |
+
+Esta sección define arquitectura futura; C1.5.4 no introduce motor, formato de
+perfil, autodetección adicional ni certificación de herramientas.
+
+### ENG-06 — Aplicación determinista y segura
+
+Los perfiles solo podrán referenciar capacidades cerradas, adapters confiables
+y parámetros validados. Declarar un perfil NO autoriza por sí solo comandos,
+instalaciones, scripts, red, elevación de privilegios, cambios de entorno ni
+excepciones de confinamiento.
+
+La futura integración DEBE respetar `cw.preflight.policy.v1`, `cw.preflight.v1`
+y el sobre `cw.output.v1`, sin cambiar silenciosamente su semántica. Un
+requisito obligatorio no demostrado queda `UNKNOWN` o bloqueado según el
+contrato; nunca es `PASS`. Recomendaciones, requisitos obligatorios y
+comprobaciones no aplicables se informan por separado. Resultados obsoletos,
+configuración manipulada o herramientas no soportadas fallan cerrados.
+
+### ENG-07 — Responsabilidades a través del workflow
+
+| Actor o límite | Responsabilidad de calidad |
+| --- | --- |
+| Planner | Identificar evidencia de arquitectura y perfiles; fijar baseline, criterios, riesgos y comprobaciones proporcionales. No autorizar su propia propuesta. |
+| Implementer | Respetar alcance y contratos; aplicar ENG-01/02 idiomáticamente; evitar regresiones, cambios innecesarios y pérdida de trabajo válido. |
+| Deterministic Validation | Ejecutar, según el perfil y plan autorizado, formato/lint, tipos, análisis estático, pruebas, dependencias y reglas arquitectónicas cerradas. No inferir aceptación desde una sola herramienta. |
+| Independent Reviewer | Evaluar corrección semántica, responsabilidades, acoplamiento, cohesión, mantenibilidad y regresiones arquitectónicas pertinentes. Un lint exitoso no demuestra por sí solo SOLID. |
+| Core y Completion Contract | Mantener autoridad determinista, vincular evidencia con criterios y revisiones, conservar requisitos blocking y exigir autorización explícita para cambios contractuales. |
+
+Las comprobaciones y responsabilidades se ajustan al alcance aprobado. El
+reviewer no obtiene permisos de ejecución ni de modificación por evaluar
+calidad arquitectónica.
+
+### ENG-08 — Evidencia, regresión y mejora continua
+
+La evidencia de calidad registra cuando corresponda la identidad/versiones de
+herramientas, configuración y perfil, baseline, entradas pertinentes, artefactos,
+comandos, resultados reales, limitaciones, regresiones y excepciones
+autorizadas. No se atribuye PASS a un archivo que solo afirma éxito. Los
+umbrales dependen del perfil, contexto y baseline; una métrica ausente se
+declara no disponible.
+
+La evidencia válida se reutiliza solo cuando sus dependencias, identidad,
+revisión, entorno y política conservan compatibilidad verificable. No se
+repiten suite, build, llamadas de IA o refactorizaciones sin causa de
+invalidación o requisito de aceptación. Los casos futuros deben cubrir perfiles
+desconocidos, monorepos, herramientas ausentes, configuración alterada,
+evidencia obsoleta, regresiones estructurales y excepciones no autorizadas.
+
+## 11. Preservación de trabajo verificable
+
+CW DEBE preservar y recuperar trabajo existente verificable sin exigir
+automáticamente una nueva implementación. Esto no significa adoptar código
+por su mera presencia ni convertir evidencia histórica en aprobación vigente.
+
+La futura capacidad **Governed Artifact Adoption & Workflow Recovery** deberá
+considerar inventario y procedencia de artefactos, identidad y hashes,
+compatibilidad con el plan autorizado, validez de evidencia, adopción
+explícitamente autorizada, continuidad desde la operación realmente necesaria,
+corrección focalizada, preservación histórica y reversibilidad. No podrá
+fabricar sesiones, readiness, reviews, autorizaciones ni gates. Las pruebas
+deben mostrar tanto adopción legítima como rechazo de artefactos o evidencia
+incompatibles.
+
+Esta capacidad es un requisito arquitectónico futuro para aceptar CW CLI
+0.19.1; **no está implementada ni aceptada** por su sola inclusión en esta
+norma. C1.5.5 deberá analizarla antes de diseñarla o implementarla y reutilizar
+los mecanismos existentes de plan amendment, readiness, revisión, receipts,
+supersession, rebaseline y recovery, evitando un segundo sistema de
+gobernanza.
+
+## 12. Calidad e I+D+i
+
+Aplicar esta norma y corregir defectos conocidos constituye mantenimiento
+ordinario. Solo se clasifica como I+D+i una actividad que contenga incertidumbre
+técnica real, alternativas no resueltas y evidencia experimental que pueda
+confirmar o refutar una hipótesis. Una tecnología nueva, un perfil listado o
+una tarea de documentación no bastan por sí solos.
+
+Cada investigación registra hipótesis, baseline, método, resultados positivos
+y negativos, decisión, limitaciones y relación con Q/ENG. Por ejemplo, el
+cierre offline de npm permanece una limitación tecnológica no resuelta; no se
+presenta como capacidad probada. Un perfil futuro debe usar las mismas
+distinciones entre hecho implementado, experimento, incertidumbre y roadmap.
+
+## 13. Matriz de trazabilidad ENG-01 a ENG-08
+
+El estado describe la **cobertura ejecutable y evidencia del Core en el
+baseline**, no el hecho de que esta política se haya escrito. Una norma
+documentada no prueba implementación.
+
+| Requisito | Norma canónica y evidencia actual | Cobertura | Carencia / desarrollo futuro | Pilares relacionados |
+| --- | --- | --- | --- | --- |
+| ENG-01 Clean Code | Esta política; `CONTRIBUTING.md`; límites de módulos en `docs/architecture.md`. | DOCUMENTED_ONLY | No hay un control que mida calidad semántica; no imponer métricas universales. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+| ENG-02 SOLID e integridad | `docs/architecture.md`, `docs/adr/0001-multi-adapter-engine.md`, `cw/application.py` y `cw/adapters/`. Hay separación e inyección en áreas concretas. | PARTIAL | Los cinco principios no se comprueban de forma sistemática; evaluar contratos arquitectónicos por perfil. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+| ENG-03 Refactorización | Esta política y `CONTRIBUTING.md`. | DOCUMENTED_ONLY | No existe un procedimiento automático común ni evidencia antes/después para toda refactorización. Aplicar caso por caso. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+| ENG-04 Independencia tecnológica | `docs/architecture.md`, `docs/adr/0001-multi-adapter-engine.md`, `cw/application.py` y `cw/adapters/`; Core conserva control de workflow. | PARTIAL | El producto tiene implementación Python y dependencias de Codex en flujos actuales; la aceptación de plataforma no es universal. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+| ENG-05 Perfiles tecnológicos | `docs/planning.md` detecta stacks como pistas; no afirma arquitectura. | NOT_IMPLEMENTED | No existe formato/versionado de perfil ni selección por componente, monorepo o framework. Requiere análisis posterior. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+| ENG-06 Aplicación segura | `docs/preflight.md`, `cw/core/preflight.py`, `cw/preflight/adapters/executable.py`, schemas `cw/schemas/preflight-policy-v1.schema.json`, `cw/schemas/preflight-v1.schema.json` y `cw/schemas/output-v1.schema.json`. | PARTIAL | Solo están implementadas sondas de ejecutables; no hay perfiles, cierre offline npm ni catálogo general de adaptadores. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+| ENG-07 Responsabilidades de workflow | `docs/planning.md`, `docs/gates-and-reviews.md`, `docs/completion-contracts.md` y la separación Core/reviewer/validator descrita en `docs/architecture.md`. | PARTIAL | Falta una evaluación arquitectónica repetible vinculada a perfiles y criterios específicos de proyecto. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+| ENG-08 Evidencia y regresión | Q-SEC/Q-PERF/Q-ECO/Q-RES, receipts, hashes, gates y checks `make check`/`make docs-check`. | PARTIAL | No se registran perfiles tecnológicos generales ni baselines/umbrales de todas las herramientas; la recuperación Desktop no está aceptada. | Q-SEC, Q-PERF, Q-ECO, Q-RES |
+
+La cobertura puede cambiar solo con implementación o evidencia identificable;
+no se eleva por actualizar esta tabla.
+
+## 14. Límites pendientes de aceptación
+
+La norma de ingeniería no cierra por sí sola la aceptación de Core 0.19.1. En
+esta etapa siguen pendientes o fuera de verificación:
+
+- El cierre completo de dependencias offline (`dependency.offline_closure`),
+  que no está implementado ni demostrado.
+- La identidad criptográfica y la inmutabilidad del ejecutable, que no se
+  establecen mediante esta etapa documental.
+- La aceptación multiplataforma del candidato.
+- El aislamiento efectivo de los entornos de ejecución.
+- La reconciliación de los siete retries históricos de CW Desktop; todos
+  permanecen `INDETERMINATE` y no se reconstruyen identidades ni cierres.
+- Las observaciones preexistentes de Ruff, que quedan fuera de alcance y no
+  fueron reanalizadas ni corregidas en C1.5.4.
+
+Estos límites no se convierten en PASS por aparecer en documentación. Deben
+resolverse o aceptarse explícitamente en la etapa de aceptación correspondiente.

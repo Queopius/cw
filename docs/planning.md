@@ -28,7 +28,9 @@ Recognized stacks include PHP/Composer, Laravel, Node.js, Next.js, Python, Rust,
 and Go. Stack detection provides planning hints and evidence-backed deterministic
 commands; for example, `npm test` requires a real non-placeholder package script
 and pytest requires repository configuration that declares pytest. Detection
-does not assert an architecture.
+does not assert a framework architecture or an authoritative technology
+profile. Future profile detection and explicit confirmation requirements are
+described by ENG-05 in the [engineering quality policy](architecture/quality-attributes.md).
 
 The internal deterministic planner preserves explicit phase headings when used
 for offline tests and diagnostics. It is dependency-injected and does not make

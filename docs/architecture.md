@@ -107,7 +107,11 @@ result. Closed probe adapters under `cw.preflight.adapters` own their bounded
 observations; they cannot grant readiness, approval, review, or gate authority.
 Core reruns applicable probes at each operation boundary and does not reuse
 results across invocations. See [Declarative preflight](preflight.md) for the
-public contract and its npm offline-closure limitation.
+public contract and its npm offline-closure limitation. Future technology
+profiles are an architectural proposal only; they do not add framework
+autodetection, arbitrary commands, or installed capabilities today. See the
+[engineering quality policy](architecture/quality-attributes.md) for ENG-04 to
+ENG-06 and the profile model.
 
 For a contract-aware workflow, `EffectiveWorkflowState` derives planned-scope
 completion separately from semantic completion. `.cw/completion` contains
