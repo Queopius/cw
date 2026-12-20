@@ -183,6 +183,17 @@ def validate_readiness(root: Path, workflow: Workflow, phase: Phase) -> dict[str
             ErrorCode.SCHEMA_VALIDATION_ERROR,
             details=f"expected={phase.artifacts}; received={artifacts}",
         )
+    if manifest.get("schema_version") == 2:
+        receipt = manifest.get("verification_receipt")
+        if receipt is not None:
+            if not isinstance(receipt, dict) or set(receipt) != {
+                "reference", "sha256", "digest", "receipt_id",
+            }:
+                raise CwError("Readiness verification receipt reference is invalid", ErrorCode.SCHEMA_VALIDATION_ERROR)
+            from cw.checks.verification import validate_verification_receipt
+
+            validate_verification_receipt(root, workflow, phase, receipt["reference"], receipt["sha256"])
+        return manifest
     session = load_session(root, workflow, phase)
     if session is None or manifest["session_id"] != session["session_id"]:
         raise CwError(
@@ -236,6 +247,7 @@ def derive_readiness_from_plan(
     root: Path,
     workflow: Workflow,
     phase: Phase,
+    adopted_candidate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create session-bound readiness from Core-verified plan artifacts.
 
@@ -257,13 +269,29 @@ def derive_readiness_from_plan(
                 ErrorCode.INVALID_STATE,
             )
     manifest = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": 1,
         "session_id": session["session_id"],
         "phase": phase.id,
         "status": "READY_FOR_REVIEW",
         "artifacts": list(phase.artifacts),
         "checks_executed": [],
     }
+    if adopted_candidate is not None:
+        from cw.core.artifact_adoption import (
+            active_candidate,
+            build_candidate_inventory,
+            candidate_context,
+        )
+
+        from .state import load_state
+
+        state = load_state(root)
+        receipt = active_candidate(root, workflow, state, phase)
+        if receipt is None or receipt.get("receipt_sha256") != adopted_candidate.get("receipt_sha256"):
+            raise CwError("Adopted candidate changed before readiness was recorded", ErrorCode.OPERATION_CONFLICT)
+        inventory = build_candidate_inventory(root, workflow, state, phase)
+        manifest["schema_version"] = 2
+        manifest["candidate_context"] = candidate_context(receipt, inventory["inventory_sha256"])
     atomic_json(readiness_path(root), manifest)
     return manifest
 
@@ -400,6 +428,10 @@ def recover_orphan_revision_readiness(
     try:
         orphan = load_readiness(root, phase)
     except CwError:
+        return False
+    if orphan.get("schema_version") == 2:
+        # Candidate readiness is bound to an immutable adoption receipt, not a
+        # session. The legacy orphan-session repair path must not replace it.
         return False
     if set(orphan.get("artifacts", [])) != set(phase.artifacts):
         return False

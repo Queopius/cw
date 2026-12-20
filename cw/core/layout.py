@@ -8,6 +8,7 @@ MUTABLE_DIRECTORIES = (
     "runtime", "reviews", "gates", "completion", "validation", "logs", "locks", "backups",
     "plan-revisions", "plan-proposals", "plan-approvals", "supersessions", "evidence-supersessions",
     "plan-amendments",
+    "adoption-proposals", "adoptions",
     "repair-receipts", "rebaseline-recoveries", "retry-reconciliations",
     "governance",
 )
@@ -22,6 +23,7 @@ CRITICAL_FILES = (
     ".cw/runtime/plan-rebaseline-transaction.json",
     ".cw/runtime/plan-amend-transaction.json",
     ".cw/runtime/rebaseline-recovery-transaction.json",
+    ".cw/runtime/candidate-adoption-transaction.json",
     ".codex/hooks.json",
     ".codex/hooks/phase_gate.py",
     ".codex/workflow/phases.yaml",

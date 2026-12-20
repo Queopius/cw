@@ -390,6 +390,43 @@
       "positionals": []
     },
     {
+      "name": "candidate",
+      "options": [
+        "--all",
+        "--apply",
+        "--authorize",
+        "--cursor",
+        "--debug",
+        "--dry-run",
+        "--expand",
+        "--fields",
+        "--json",
+        "--limit",
+        "--llm",
+        "--no-color",
+        "--non-interactive",
+        "--output",
+        "--phase",
+        "--proposal-id",
+        "--proposal-sha256",
+        "--propose",
+        "--quiet",
+        "--reason",
+        "--verbose",
+        "--yes"
+      ],
+      "positionals": [
+        {
+          "name": "action",
+          "choices": [
+            "adopt",
+            "recover"
+          ],
+          "required": true
+        }
+      ]
+    },
+    {
       "name": "error",
       "options": [
         "--all",

@@ -13,6 +13,11 @@ product target remains unsatisfied. This does not invalidate an earlier gate:
 the phase reviewer proved its bounded phase, while the completion reviewer
 evaluates the composed final system.
 
+Candidate adoption binds existing work to an authorized phase but does not
+change or satisfy the Completion Contract. Every blocking requirement remains
+in force and must be established through the ordinary evidence, phase review
+and completion review paths.
+
 > **No satisfied Completion Contract. No semantic product completion.**
 
 ## The contract

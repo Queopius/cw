@@ -165,6 +165,23 @@ def build_parser() -> argparse.ArgumentParser:
     _common(preflight, suppress_defaults=True)
     preflight.add_argument("--operation", required=True, choices=("start", "validate", "review"))
     preflight.add_argument("--phase", help="Evaluate phase-scoped checks for this exact phase (defaults to the current phase)")
+    candidate = subcommands.add_parser(
+        "candidate",
+        add_help=True,
+        description="Inspect, explicitly authorize, or recover an immutable adopted-candidate operation.",
+    )
+    _common(candidate, suppress_defaults=True)
+    candidate.add_argument("action", choices=("adopt", "recover"))
+    candidate.add_argument("--phase", help="Exact active phase for candidate adoption")
+    candidate.add_argument("--reason", help="Auditable reason for proposing this candidate")
+    candidate.add_argument("--proposal-id", help="Inspect or apply an immutable candidate proposal")
+    candidate.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
+    candidate.add_argument("--dry-run", action="store_true", help="Build a read-only candidate proposal preview")
+    candidate.add_argument("--propose", action="store_true", help="Persist an immutable candidate adoption proposal")
+    candidate.add_argument("--apply", action="store_true", help="Apply the exact human-authorized candidate proposal")
+    candidate.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact proposal SHA-256")
+    candidate.add_argument("--yes", action="store_true", help="Confirm the exact proposal in non-interactive mode")
+    candidate.add_argument("--non-interactive", action="store_true", help="Disable interactive authorization prompts")
     error = subcommands.add_parser("error", add_help=True)
     _common(error, suppress_defaults=True)
     error.add_argument("--raw", action="store_true")

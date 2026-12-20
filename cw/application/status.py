@@ -122,6 +122,38 @@ def readiness_status(root: Path, workflow: Any, phase_id: str | None) -> dict[st
             "checked": True,
             "reason_code": "ARTIFACT_INVENTORY_MISMATCH",
         }
+    if manifest.get("schema_version") == 2:
+        if manifest.get("verification_receipt") is None:
+            return {
+                "marker_present": True,
+                "validity": "UNKNOWN",
+                "checked": False,
+                "source": "adopted_candidate",
+                "reason_code": "DETERMINISTIC_VALIDATION_PENDING",
+            }
+        try:
+            receipt = manifest.get("verification_receipt")
+            if not isinstance(receipt, dict):
+                raise CwError("Readiness verification receipt is unavailable", ErrorCode.SCHEMA_VALIDATION_ERROR)
+            from cw.checks.verification import validate_verification_receipt
+
+            validate_verification_receipt(root, workflow, phase, receipt["reference"], receipt["sha256"])
+        except CwError as exc:
+            return {
+                "marker_present": True,
+                "validity": "INCOMPATIBLE",
+                "checked": True,
+                "source": "adopted_candidate",
+                "reason_code": exc.code.value,
+            }
+        return {
+            "marker_present": True,
+            "validity": "VALID",
+            "checked": True,
+            "source": "adopted_candidate",
+            "adoption_id": manifest["candidate_context"]["adoption_id"],
+            "reason_code": "DETERMINISTIC_VALIDATION_PASSED",
+        }
     try:
         session = load_session(root, workflow, phase)
     except CwError as exc:
@@ -167,6 +199,47 @@ def readiness_status(root: Path, workflow: Any, phase_id: str | None) -> dict[st
         "validity": "VALID",
         "checked": True,
         "reason_code": None,
+    }
+
+
+def candidate_adoption_status(root: Path, state: dict[str, Any], phase_id: str | None) -> dict[str, Any] | None:
+    """Project the durable adoption receipt without claiming current quality."""
+    if not isinstance(phase_id, str):
+        return None
+    event = next((
+        item for item in reversed(state.get("history", []))
+        if isinstance(item, dict)
+        and item.get("action") == "artifact_candidate_adopted"
+        and item.get("phase") == phase_id
+    ), None)
+    if not isinstance(event, dict):
+        return None
+    from cw.core.artifact_adoption import validate_adoption_event
+
+    try:
+        receipt = validate_adoption_event(root, event)
+    except CwError as exc:
+        return {
+            "record_status": "INCOMPATIBLE",
+            "candidate_status": "NOT_RECHECKED",
+            "adoption_id": event.get("proposal_id"),
+            "reason_code": exc.code.value,
+            "quality_approved": False,
+            "gate_created": False,
+        }
+    return {
+        "record_status": "VALID_RECEIPT",
+        "candidate_status": "NOT_RECHECKED",
+        "adoption_id": receipt["adoption_id"],
+        "receipt_reference": event["receipt"],
+        "receipt_sha256": receipt["receipt_sha256"],
+        "inventory_sha256": receipt["inventory_sha256"],
+        "compatibility": receipt["compatibility"],
+        "continuation": receipt["continuation"],
+        "plan_revision_id": receipt["plan_revision_id"],
+        "quality_approved": False,
+        "gate_created": False,
+        "next_action": "Recheck the candidate with cw candidate adopt --proposal-id, then use cw validate or a focused cw start as indicated.",
     }
 
 
@@ -295,6 +368,7 @@ def project_status(root: Path, context: ContextLoader) -> dict[str, Any]:
         "max_attempts": workflow.max_review_attempts,
         "ready": (root / ".cw/runtime/READY_FOR_REVIEW.json").is_file(),
         "readiness": readiness_status(root, workflow, current),
+        "candidate_adoption": candidate_adoption_status(root, state, current),
         "gate": gates.get(current, False) if current else False,
         "gates": gates,
         "gate_states": gate_states,

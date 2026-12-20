@@ -30,6 +30,8 @@ EVENT_ACTIONS = {
     "plan_amended",
     "plan_approved",
     "phase_artifacts_amended",
+    "artifact_candidate_adopted",
+    "candidate_continuation_started",
     "rebaseline_recovery_applied",
     "semantic_review_superseded_as_infrastructure",
 }
@@ -107,6 +109,28 @@ def _audit_review(path: Path, workflow: Workflow, state: dict[str, Any]) -> dict
         )
     ):
         raise CwError(f"Semantic review is inconsistent: {path.name}", ErrorCode.SCHEMA_VALIDATION_ERROR)
+    if isinstance(embedded_validation, dict) and "candidate_context" in embedded_validation:
+        context = embedded_validation.get("candidate_context")
+        from .artifact_adoption import (
+            candidate_context_matches_receipt,
+            validate_adoption_event,
+        )
+
+        adoption_id = context.get("adoption_id") if isinstance(context, dict) else None
+        adoption_event = next((
+            event for event in state.get("history", [])
+            if isinstance(event, dict) and event.get("action") == "artifact_candidate_adopted"
+            and event.get("proposal_id") == adoption_id
+        ), None)
+        if not isinstance(adoption_event, dict):
+            raise CwError(f"Candidate review adoption identity is invalid: {path.name}", ErrorCode.INTEGRITY_ERROR)
+        adoption_receipt = validate_adoption_event(path.parents[2], adoption_event)
+        if (
+            not candidate_context_matches_receipt(context, adoption_receipt)
+            or adoption_receipt["phase"] != phase_id
+            or adoption_receipt["plan_revision_id"] != resolved_revision
+        ):
+            raise CwError(f"Candidate review evidence is inconsistent: {path.name}", ErrorCode.INTEGRITY_ERROR)
     return {**data, "_superseded": superseded, "_resolved_plan_revision_id": resolved_revision}
 
 
@@ -766,6 +790,64 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 "Retry reconciliation diagnostic is attached to a non-interrupted retry",
                 ErrorCode.INVALID_STATE,
             )
+    adoption_events = [
+        event for event in history
+        if isinstance(event, dict) and event.get("action") == "artifact_candidate_adopted"
+    ]
+    adoption_references: set[str] = set()
+    if adoption_events:
+        from .artifact_adoption import validate_adoption_event
+
+        for event in adoption_events:
+            receipt = validate_adoption_event(root, event)
+            adoption_references.add(f".cw/adoptions/{receipt['adoption_id']}.json")
+    from .artifact_adoption import validate_adoption_event
+
+    for index, event in enumerate(history):
+        if not isinstance(event, dict) or event.get("action") != "candidate_continuation_started":
+            continue
+        proposal_id = event.get("proposal_id")
+        adoption_event = next((
+            prior for prior in history[:index]
+            if isinstance(prior, dict)
+            and prior.get("action") == "artifact_candidate_adopted"
+            and prior.get("proposal_id") == proposal_id
+        ), None)
+        if (
+            not isinstance(adoption_event, dict)
+            or not isinstance(event.get("session_id"), str)
+            or re.fullmatch(r"[0-9a-f]{32}", event["session_id"]) is None
+            or not isinstance(event.get("run_id"), str)
+            or re.fullmatch(r"run_[0-9a-f]{32}", event["run_id"]) is None
+            or event.get("focused") is not True
+        ):
+            raise CwError(f"Candidate continuation identity is invalid: {index}", ErrorCode.INVALID_STATE)
+        receipt = validate_adoption_event(root, adoption_event)
+        if (
+            event.get("phase") != receipt["phase"]
+            or event.get("receipt_sha256") != receipt["receipt_sha256"]
+            or event.get("inventory_sha256") != receipt["inventory_sha256"]
+        ):
+            raise CwError(f"Candidate continuation does not match its adoption: {index}", ErrorCode.INTEGRITY_ERROR)
+    adoption_directory = root / ".cw/adoptions"
+    if adoption_directory.exists() or adoption_directory.is_symlink():
+        if adoption_directory.is_symlink() or not adoption_directory.is_dir():
+            raise CwError("Candidate adoption receipt directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        for entry in adoption_directory.iterdir():
+            reference = entry.relative_to(root).as_posix()
+            if entry.is_symlink() or not entry.is_file() or entry.suffix != ".json" or reference not in adoption_references:
+                raise CwError("Unexpected or unreferenced candidate adoption receipt", ErrorCode.INTEGRITY_ERROR)
+    proposal_directory = root / ".cw/adoption-proposals"
+    if proposal_directory.exists() or proposal_directory.is_symlink():
+        if proposal_directory.is_symlink() or not proposal_directory.is_dir():
+            raise CwError("Candidate adoption proposal directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        from .artifact_adoption import _validate_proposal
+
+        for entry in proposal_directory.iterdir():
+            if entry.is_symlink() or not entry.is_file() or entry.suffix != ".json":
+                raise CwError("Unexpected candidate adoption proposal", ErrorCode.INTEGRITY_ERROR)
+            _validate_proposal(root, entry.stem)
+
     from .completion import audit_completion_history
     from .rebaseline_recovery import _validate_recovery_receipts
     from .revisions import audit_revisions
@@ -774,6 +856,8 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
     completion = audit_completion_history(root, workflow)
     revision_audit = audit_revisions(root, workflow, state)
     result = {"reviews": len(review_files), "gates": len(gate_files), "events": len(history)}
+    if adoption_events:
+        result["artifact_adoptions"] = len(adoption_events)
     if not revision_audit["legacy_derived"] or revision_audit["superseded_reviews"]:
         result.update({
             "plan_revisions": 1 + len(revision_audit["superseded_plan_revisions"]),

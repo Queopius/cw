@@ -22,7 +22,7 @@ from cw.core.reviews import validate_reviewer_result
 from cw.core.revisions import artifact_revision_metadata
 from cw.core.schema import SCHEMA_VERSION
 from cw.core.session import finish_session, load_session, readiness_path
-from cw.core.state import advance_after_approval, save_state, transition
+from cw.core.state import advance_after_approval, load_state, save_state, transition
 from cw.core.utils import atomic_json_new, utc_now
 from cw.execution.context import current_event_sink
 from cw.execution.events import ExecutionEvent, ExecutionEventType
@@ -149,9 +149,21 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
     )
     readiness = load_readiness(root, phase)
     implementation_session = load_session(root, workflow, phase)
-    observed_changes = observed_change_evidence(
-        root, workflow, phase, implementation_session,
-    )
+    adopted_receipt = None
+    if readiness.get("schema_version") == 2:
+        from cw.core.artifact_adoption import active_candidate, adopted_review_changes
+
+        adopted_receipt = active_candidate(root, workflow, state, phase)
+        if adopted_receipt is None:
+            raise CwError("Adopted candidate context is no longer active", ErrorCode.INTEGRITY_ERROR)
+        observed_changes = adopted_review_changes(
+            root, adopted_receipt,
+            str(readiness["candidate_context"]["candidate_inventory_sha256"]),
+        )
+    else:
+        observed_changes = observed_change_evidence(
+            root, workflow, phase, implementation_session,
+        )
     bundle = build_semantic_review_evidence_bundle(
         root,
         workflow,
@@ -169,7 +181,13 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
             summary=f"{len(validation.checks)} deterministic checks passed",
         ))
     current = WorkflowState(state["status"])
-    if current is WorkflowState.REVISION_REQUIRED:
+    if current is WorkflowState.READY and adopted_receipt is not None:
+        # A newly approved phase may already have compatible work. Adoption
+        # permits the normal validation/review path without inventing an
+        # Implementer session; use the existing lifecycle transitions.
+        transition(root, state, WorkflowState.IN_PROGRESS)
+        current = WorkflowState.IN_PROGRESS
+    elif current is WorkflowState.REVISION_REQUIRED:
         transition(root, state, WorkflowState.IN_PROGRESS)
         current = WorkflowState.IN_PROGRESS
     if current is WorkflowState.IN_PROGRESS or current is WorkflowState.ERROR:
@@ -191,6 +209,14 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
         response = reviewer.run_reviewer(
             root, reviewer_prompt(bundle), schema, workflow.review_timeout
         )
+        if adopted_receipt is not None:
+            from cw.core.artifact_adoption import validate_candidate_context
+
+            validate_candidate_context(
+                root, workflow, load_state(root), phase,
+                readiness["candidate_context"],
+                session_id=readiness.get("session_id"),
+            )
         decision, criteria, blocking_criteria, issues = validate_reviewer_result(
             phase,
             response.payload,
@@ -242,6 +268,7 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
             "status": "PASSED",
             "artifact_hashes": validation.artifact_hashes,
             "verification_receipt": validation.receipt,
+            **({"candidate_context": readiness["candidate_context"]} if adopted_receipt is not None else {}),
             **revision_metadata,
         },
         "kind": "semantic_review", "decision": decision.value, "summary": response.payload["summary"],
@@ -263,6 +290,14 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
             readiness_path(root).unlink(missing_ok=True)
             finish_session(root)
             return report
+        if adopted_receipt is not None:
+            from cw.core.artifact_adoption import validate_candidate_context
+
+            validate_candidate_context(
+                root, workflow, load_state(root), phase,
+                readiness["candidate_context"],
+                session_id=readiness.get("session_id"),
+            )
         gate = create_gate(root, workflow, phase, state["last_review"])
         gate_reference = gate.relative_to(root).as_posix()
         if sink is not None:
@@ -314,6 +349,12 @@ def human_approve(root: Path, workflow: Workflow, phase: Phase, state: dict[str,
     if not state.get("last_review"):
         raise CwError("Human approval has no review reference", ErrorCode.INVALID_STATE)
     review = validate_approval_review(root, workflow, phase, str(state["last_review"]))
+    validation_evidence = review.get("validation_evidence") if isinstance(review, dict) else None
+    candidate_context = validation_evidence.get("candidate_context") if isinstance(validation_evidence, dict) else None
+    if candidate_context is not None:
+        from cw.core.artifact_adoption import validate_candidate_context
+
+        validate_candidate_context(root, workflow, state, phase, candidate_context)
     expected = review["artifact_hashes"]
     current = artifact_hashes(root, phase.artifacts)
     if not isinstance(expected, dict) or expected != current:

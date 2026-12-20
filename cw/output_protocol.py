@@ -55,7 +55,7 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "planned_scope_complete", "completion_mode", "completion_satisfied", "attempt", "revision_attempt",
         "validation_attempt", "active_plan_revision", "active_plan_revision_sha256", "superseded_plan_revisions",
         "superseded_reviews", "active_review", "rebaseline", "ready", "readiness", "gate", "gate_states", "invalid_gates",
-        "last_error", "infrastructure_error", "batch", "run", "consistent", "consistency_issues",
+        "last_error", "infrastructure_error", "candidate_adoption", "batch", "run", "consistent", "consistency_issues",
         "expected_phase", "approved_through", "phases",
     }),
     "doctor": frozenset({"checks", "result", "performance", "run", "process_alive"}),
@@ -116,6 +116,17 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "authorization_id", "authorization_status", "verification_required",
         "next_action",
     }),
+    "candidate.adopt": frozenset({
+        "schema_version", "kind", "proposal_id", "proposal_sha256", "project_id", "phase",
+        "expected_status", "expected_workflow_sha256", "expected_state_sha256", "plan_revision_id",
+        "plan_revision_sha256", "completion_contract_sha256", "inventory", "inventory_sha256",
+        "compatibility", "missing_artifacts", "continuation", "evidence_policy", "authorization_required",
+        "adoption_is_quality_approval", "gate_created", "reason", "operator", "created_at", "status",
+        "approval_required", "automatic_approval", "next_action", "proposal_reference", "persisted",
+        "current_workflow_sha256", "current_state_sha256", "stale_reasons", "adopted", "idempotent_replay",
+        "receipt", "receipt_sha256", "changed",
+    }),
+    "candidate.recover": frozenset({"status", "recovery", "changed", "next_action"}),
     "retry": frozenset({
         "result", "decision", "changed", "mutation", "retryable", "classification",
         "retry_operation", "recovered_error_code", "phase", "attempt", "revision_attempt", "review_reference",
@@ -265,6 +276,8 @@ def resolve_output_mode(args: argparse.Namespace) -> OutputMode:
 def command_name(args: argparse.Namespace) -> str:
     command = str(getattr(args, "command", None) or "help")
     action = getattr(args, "action", None)
+    if command == "candidate" and action in {"adopt", "recover"}:
+        return f"candidate.{action}"
     if command == "plan" and action == "rebaseline" and getattr(args, "rebaseline_action", None):
         return f"plan.rebaseline.{args.rebaseline_action}"
     if command in {"plan", "completion", "governance", "schema", "review"} and action:
@@ -597,6 +610,12 @@ def changed_for(command: str, status: OutputStatus, data: Any) -> bool:
         return data.get("changed") is True and data.get("idempotent_replay") is not True
     if command == "review.authorize-retry" and isinstance(data, dict):
         return data.get("changed") is True and data.get("idempotent_replay") is not True
+    if command == "candidate.adopt" and isinstance(data, dict):
+        if data.get("idempotent_replay") is True:
+            return False
+        return data.get("persisted") is True or data.get("adopted") is True
+    if command == "candidate.recover" and isinstance(data, dict):
+        return data.get("changed") is True
     return True
 
 

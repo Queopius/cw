@@ -12,6 +12,7 @@ from cw.adapters.codex import CodexAdapter
 from cw.agents.reviewer import human_approve, run_review
 from cw.application.context import load_project_context
 from cw.cli.commands import batch as batch_commands
+from cw.cli.commands import candidate as candidate_commands
 from cw.cli.commands import completion as completion_commands
 from cw.cli.commands import config as config_commands
 from cw.cli.commands import execution as execution_commands
@@ -239,6 +240,12 @@ def command_doctor(args: argparse.Namespace, console: Console) -> int:
 
 def command_preflight(args: argparse.Namespace, console: Console) -> int:
     return preflight_commands.command_preflight(
+        args, console, root_resolver=_root, context=_raw_context,
+    )
+
+
+def command_candidate(args: argparse.Namespace, console: Console) -> int:
+    return candidate_commands.command_candidate(
         args, console, root_resolver=_root, context=_raw_context,
     )
 
@@ -484,6 +491,7 @@ COMMANDS = {
     "init": command_init, "plan": command_plan, "completion": command_completion,
     "start": command_start, "status": command_status,
     "validate": command_validate, "review": command_review, "retry": command_retry,
+    "candidate": command_candidate,
     "history": command_history, "doctor": command_doctor, "preflight": command_preflight, "error": command_error,
     "repair": command_repair, "config": command_config, "governance": command_governance,
     "version": command_version,

@@ -42,6 +42,7 @@ TRANSACTION = ".cw/runtime/plan-amend-transaction.json"
 _SHA256 = re.compile(r"(?:sha256:)?([0-9a-fA-F]{64})")
 FailureInjector = Callable[[str], None]
 MAX_PLAN_AMENDMENT_BYTES = 1024 * 1024
+MAX_ACTIVE_EVIDENCE_BYTES = 16 * 1024 * 1024
 ACTIVE_AMENDMENT_PROPOSALS = ".cw/plan-amendment-proposals"
 ACTIVE_AMENDMENT_AUTHORIZATION = "plan.active_amendment.apply"
 
@@ -757,6 +758,164 @@ def _state_hash(root: Path) -> str:
     return sha256_file(root / ".cw/state.json")
 
 
+def _read_windows_active_phase_evidence(root: Path, path: Path, parts: tuple[str, ...]) -> bytes:
+    """Use Windows file identities and before/after reparse checks for a safe open."""
+    canonical_root = root.resolve(strict=True)
+    if os.path.normcase(os.fspath(canonical_root)) != os.path.normcase(os.fspath(root)):
+        raise CwError("Phase evidence project root is not canonical", ErrorCode.SUPERSESSION_INVALID)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    def metadata_for(candidate: Path, *, directory: bool) -> os.stat_result:
+        try:
+            metadata = candidate.lstat()
+        except OSError as exc:
+            raise CwError("Phase evidence path changed during inspection", ErrorCode.OPERATION_CONFLICT) from exc
+        attributes = getattr(metadata, "st_file_attributes", 0)
+        if (
+            stat.S_ISLNK(metadata.st_mode)
+            or bool(attributes & reparse_flag)
+            or (directory and not stat.S_ISDIR(metadata.st_mode))
+            or (not directory and not stat.S_ISREG(metadata.st_mode))
+            or (not directory and metadata.st_nlink != 1)
+        ):
+            raise CwError("Phase evidence path is unsafe", ErrorCode.SUPERSESSION_INVALID)
+        return metadata
+
+    directories: list[tuple[Path, tuple[int, int, int, int, int]]] = []
+    cursor = root
+    metadata = metadata_for(cursor, directory=True)
+    directories.append((cursor, _file_identity(metadata)))
+    for component in parts[:-1]:
+        cursor = cursor / component
+        metadata = metadata_for(cursor, directory=True)
+        directories.append((cursor, _file_identity(metadata)))
+    candidate = root.joinpath(*parts)
+    before_path = metadata_for(candidate, directory=False)
+    if before_path.st_size > MAX_ACTIVE_EVIDENCE_BYTES:
+        raise CwError("Phase evidence exceeds its size limit", ErrorCode.SUPERSESSION_INVALID)
+
+    descriptor = -1
+    try:
+        descriptor = os.open(candidate, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        before = os.fstat(descriptor)
+        identity = _file_identity(before)
+        if (
+            identity != _file_identity(before_path)
+            or not stat.S_ISREG(before.st_mode)
+            or before.st_nlink != 1
+            or before.st_size > MAX_ACTIVE_EVIDENCE_BYTES
+        ):
+            raise CwError("Phase evidence changed before it could be read safely", ErrorCode.OPERATION_CONFLICT)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            block = os.read(descriptor, min(65_536, MAX_ACTIVE_EVIDENCE_BYTES - total + 1))
+            if not block:
+                break
+            total += len(block)
+            if total > MAX_ACTIVE_EVIDENCE_BYTES:
+                raise CwError("Phase evidence exceeds its size limit", ErrorCode.SUPERSESSION_INVALID)
+            chunks.append(block)
+        after = os.fstat(descriptor)
+        if _file_identity(after) != identity or total != after.st_size:
+            raise CwError("Phase evidence changed while it was read", ErrorCode.OPERATION_CONFLICT)
+        after_path = metadata_for(candidate, directory=False)
+        if _file_identity(after_path) != identity:
+            raise CwError("Phase evidence path changed while it was read", ErrorCode.OPERATION_CONFLICT)
+        for directory, expected in directories:
+            current = metadata_for(directory, directory=True)
+            if _file_identity(current) != expected:
+                raise CwError("Phase evidence parent changed while it was read", ErrorCode.OPERATION_CONFLICT)
+        return b"".join(chunks)
+    except CwError:
+        raise
+    except OSError as exc:
+        raise CwError("Phase evidence cannot be opened safely", ErrorCode.SUPERSESSION_INVALID) from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
+def _read_active_phase_evidence(root: Path, path: Path) -> tuple[dict[str, Any], str]:
+    """Read and hash one evidence file from one stable, non-followed file identity."""
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError as exc:
+        raise CwError("Phase evidence is outside the project", ErrorCode.SUPERSESSION_INVALID) from exc
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise CwError("Phase evidence cannot be opened safely", ErrorCode.SUPERSESSION_INVALID)
+
+    if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"):
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        file_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | os.O_NOFOLLOW
+        descriptors: list[int] = []
+        try:
+            current = os.open(root, directory_flags)
+            descriptors.append(current)
+            for component in parts[:-1]:
+                current = os.open(component, directory_flags, dir_fd=current)
+                descriptors.append(current)
+            descriptor = os.open(parts[-1], file_flags, dir_fd=current)
+            descriptors.append(descriptor)
+            before = os.fstat(descriptor)
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > MAX_ACTIVE_EVIDENCE_BYTES:
+                raise CwError("Phase evidence is unsafe or exceeds its size limit", ErrorCode.SUPERSESSION_INVALID)
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                block = os.read(descriptor, min(65_536, MAX_ACTIVE_EVIDENCE_BYTES - total + 1))
+                if not block:
+                    break
+                total += len(block)
+                if total > MAX_ACTIVE_EVIDENCE_BYTES:
+                    raise CwError("Phase evidence exceeds its size limit", ErrorCode.SUPERSESSION_INVALID)
+                chunks.append(block)
+            after = os.fstat(descriptor)
+            identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            final_identity = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+            try:
+                path_metadata = os.stat(parts[-1], dir_fd=current, follow_symlinks=False)
+            except OSError as exc:
+                raise CwError("Phase evidence path changed while it was read", ErrorCode.OPERATION_CONFLICT) from exc
+            if (
+                identity != final_identity or total != after.st_size
+                or not stat.S_ISREG(path_metadata.st_mode) or path_metadata.st_nlink != 1
+                or (path_metadata.st_dev, path_metadata.st_ino) != (before.st_dev, before.st_ino)
+            ):
+                raise CwError("Phase evidence changed while it was read", ErrorCode.OPERATION_CONFLICT)
+            raw = b"".join(chunks)
+        except CwError:
+            raise
+        except OSError as exc:
+            raise CwError("Phase evidence cannot be opened safely", ErrorCode.SUPERSESSION_INVALID) from exc
+        finally:
+            for descriptor in reversed(descriptors):
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+    elif os.name == "nt":
+        raw = _read_windows_active_phase_evidence(root, path, parts)
+    else:
+        raise CwError("Phase evidence cannot be opened safely", ErrorCode.SUPERSESSION_INVALID)
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    try:
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise CwError("Phase evidence JSON is invalid", ErrorCode.SUPERSESSION_INVALID) from exc
+    if not isinstance(payload, dict):
+        raise CwError("Phase evidence is invalid", ErrorCode.SUPERSESSION_INVALID)
+    return payload, sha256_bytes(raw)
+
+
 def _artifact_path(root: Path, value: str) -> tuple[str, tuple[int, int, int, int, int]]:
     if (
         not isinstance(value, str)
@@ -1005,8 +1164,6 @@ def _evidence_for_phase(
     workflow: Workflow,
     state: dict[str, Any],
     phase_id: str,
-    *,
-    allowed_readiness_artifacts: set[str],
 ) -> list[dict[str, str]]:
     evidence: list[dict[str, str]] = []
     candidates = (
@@ -1014,27 +1171,51 @@ def _evidence_for_phase(
         (root / ".cw/runtime/implementer-session.json", "session"),
     )
     for path, kind in candidates:
-        if not path.exists():
+        try:
+            path.lstat()
+        except FileNotFoundError:
             continue
-        if path.is_symlink() or not path.is_file():
-            raise CwError("Active phase evidence is unsafe", ErrorCode.SUPERSESSION_INVALID)
-        payload = load_json(path)
-        if not isinstance(payload, dict) or payload.get("phase") != phase_id:
+        except OSError as exc:
+            raise CwError("Active phase evidence cannot be inspected", ErrorCode.SUPERSESSION_INVALID) from exc
+        payload, evidence_sha256 = _read_active_phase_evidence(root, path)
+        if payload.get("phase") != phase_id:
             raise CwError("Active phase evidence is ambiguous", ErrorCode.SUPERSESSION_INVALID)
         if kind == "readiness":
             allowed = {
                 "schema_version", "session_id", "phase", "status",
-                "artifacts", "checks_executed",
+                "artifacts", "checks_executed", "verification_receipt",
+                "candidate_context",
             }
             old_phase = workflow.phase(phase_id)
             artifact_values = payload.get("artifacts")
             checks = payload.get("checks_executed")
             approved_commands = {item.command for item in old_phase.required_commands}
+            if payload.get("schema_version") == 2:
+                try:
+                    from cw.core.artifact_adoption import (
+                        validate_candidate_context_provenance,
+                    )
+
+                    validate_candidate_context_provenance(
+                        root, workflow, state, old_phase,
+                        payload.get("candidate_context"),
+                        session_id=payload.get("session_id"),
+                    )
+                except CwError as exc:
+                    raise CwError(
+                        "Readiness adoption provenance is invalid or incompatible with its plan",
+                        ErrorCode.SUPERSESSION_INVALID,
+                        details=exc.message,
+                    ) from exc
             if (
                 set(payload) - allowed
-                or payload.get("schema_version") != 1
+                or isinstance(payload.get("schema_version"), bool)
+                or payload.get("schema_version") not in {1, 2}
                 or payload.get("status") != "READY_FOR_REVIEW"
-                or re.fullmatch(r"[0-9a-f]{32}", str(payload.get("session_id"))) is None
+                or payload.get("schema_version") == 1
+                and re.fullmatch(r"[0-9a-f]{32}", str(payload.get("session_id"))) is None
+                or payload.get("schema_version") == 2
+                and not isinstance(payload.get("candidate_context"), dict)
                 or not isinstance(artifact_values, list)
                 or not all(isinstance(value, str) for value in artifact_values)
                 # This receipt is about to be superseded. Preserve its identity
@@ -1054,16 +1235,12 @@ def _evidence_for_phase(
         evidence.append({
             "kind": kind,
             "path": path.relative_to(root).as_posix(),
-            "sha256": sha256_file(path),
+            "sha256": evidence_sha256,
         })
     for directory, kind in (("reviews", "review"), ("validation", "validation")):
         parent = root / ".cw" / directory
         for path in sorted(parent.glob("*.json")):
-            if path.is_symlink() or not path.is_file():
-                raise CwError("Phase evidence is unsafe", ErrorCode.SUPERSESSION_INVALID)
-            payload = load_json(path)
-            if not isinstance(payload, dict):
-                raise CwError("Phase evidence is invalid", ErrorCode.SUPERSESSION_INVALID)
+            payload, evidence_sha256 = _read_active_phase_evidence(root, path)
             if payload.get("phase") == phase_id:
                 workflow_id = payload.get("workflow", payload.get("workflow_id"))
                 if workflow_id != workflow.id:
@@ -1071,7 +1248,7 @@ def _evidence_for_phase(
                 evidence.append({
                     "kind": kind,
                     "path": path.relative_to(root).as_posix(),
-                    "sha256": sha256_file(path),
+                    "sha256": evidence_sha256,
                 })
     return evidence
 
@@ -1311,10 +1488,7 @@ def _active_preflight(
             exit_code=3,
         )
     old_revision_id, old_revision_sha = active_revision(root, state, workflow)
-    evidence = _evidence_for_phase(
-        root, workflow, state, phase_id,
-        allowed_readiness_artifacts=set(phase.artifacts) | set(normalized),
-    )
+    evidence = _evidence_for_phase(root, workflow, state, phase_id)
     proposal = _proposal_identity(
         phase_id, normalized, workflow_sha, state_sha, reason.strip(), operator,
     )

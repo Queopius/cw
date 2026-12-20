@@ -35,6 +35,7 @@ returns `3`; and an interrupted foreground operation returns `130`.
 | `cw` / `cw start` | Start or resume the canonical current phase. |
 | `cw init` | Initialize CW in the current Git repository. |
 | `cw plan` | Propose, inspect, approve, or rebuild a development plan. |
+| `cw candidate` | Propose and authorize adoption of exact existing work, or recover an interrupted adoption transaction. |
 | `cw completion` | Inspect/review the Completion Contract or authorize an extension. |
 | `cw status` | Show canonical progress derived from validated evidence. |
 | `cw run` | Execute a bounded multi-phase batch. |
@@ -246,6 +247,46 @@ Apply preserves the old plan and review, records a human authorization and
 supersession, activates the corrected revision as `READY`, and still requires
 normal start, validation, independent review, and gate creation. It never uses
 `--human-approve` to overturn `REVISE`.
+
+## cw candidate
+
+**Syntax:** `cw candidate adopt --phase ID --reason TEXT (--dry-run | --propose) | cw candidate adopt --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]] | cw candidate recover`
+
+- `--dry-run` builds a read-only candidate inventory and proposal preview.
+- `--propose` persists an immutable proposal bound to project, phase, plan,
+  state, Completion Contract, inventory and the proposed continuation.
+- `--proposal-id` inspects an immutable proposal, or selects it for exact apply.
+- `--proposal-sha256` binds application to the complete proposal content.
+- `--apply` applies the exact inspected proposal. `--authorize` requires
+  explicit operator authorization. Interactive
+  use requires typing the full SHA-256. Non-interactive use additionally
+  requires `--yes` and `--non-interactive`.
+- `--phase` selects the exact active phase and `--reason` records why existing
+  work is being considered for adoption.
+- `recover` resolves a pending candidate-adoption transaction from its durable
+  journal and exact before/after state.
+
+Adoption records an operator-authorized candidate identity; it is not an
+approval of quality and does not create readiness, a review or a gate. For a
+complete compatible candidate, continue with `cw validate` and the normal
+independent `cw review`. For a partial candidate, validation identifies missing
+declared artifacts; an explicit `cw start` may launch a real Implementer
+session focused on remaining work. See [Governed candidate adoption](operations-recovery/artifact-adoption.md)
+for inventory limits, recovery behavior and trust boundaries.
+
+```bash
+cw candidate adopt --phase 01-example --reason "Inspect existing phase work" --dry-run --json
+cw candidate adopt --phase 01-example --reason "Reuse compatible existing work" --propose --json
+cw candidate adopt --proposal-id ca-<64-hex-digits> --json
+cw candidate adopt --proposal-id ca-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
+cw candidate recover
+```
+
+The candidate inventory is bounded and fails closed on unsupported no-follow
+path checks, unsafe files, stale content, or changes outside the authorized
+scope. The CW project lock coordinates CW operations but cannot exclude
+uncooperative external writers; exact state, index and file hashes are checked
+at the proposal/application and validation/review boundaries.
 
 ## cw completion
 

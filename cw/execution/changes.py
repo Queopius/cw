@@ -18,11 +18,31 @@ MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024
 _STATUS_CHUNK_BYTES = 65_536
 
 
-def _bounded_git_status(root: Path) -> bytes | None:
+def _bounded_git_status(root: Path, *, include_ignored: bool = False) -> bytes | None:
+    arguments = ["git"]
+    if include_ignored:
+        # Candidate inventory must not run a repository-configured fsmonitor
+        # helper or write optional Git index state while enumerating files.
+        arguments.extend(("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"))
+    arguments.extend(("status", "--porcelain=v1", "-z", "--untracked-files=all"))
+    if include_ignored:
+        # Ignore rules classify these entries but never remove them from an
+        # adoption inventory. Callers still decide relevance from the
+        # approved review scope and inspect matching paths directly.
+        arguments.append("--ignored=matching")
     try:
+        environment = dict(os.environ)
+        if include_ignored:
+            for key in tuple(environment):
+                if key.startswith("GIT_"):
+                    environment.pop(key, None)
+            environment["GIT_OPTIONAL_LOCKS"] = "0"
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            environment["GIT_CONFIG_GLOBAL"] = os.devnull
         process = subprocess.Popen(
-            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            arguments,
             cwd=root,
+            env=environment,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

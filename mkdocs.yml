@@ -63,6 +63,7 @@ nav:
   - Operations & Recovery:
       - Operations & Recovery: operations-recovery/index.md
       - Readiness Recovery: operations-recovery/readiness-recovery.md
+      - Governed Candidate Adoption: operations-recovery/artifact-adoption.md
       - Updating: updating.md
       - Troubleshooting: troubleshooting.md
       - Error Reference: errors.md

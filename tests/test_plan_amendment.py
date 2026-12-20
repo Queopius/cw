@@ -896,6 +896,119 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
         self.assertEqual(5, len(list((self.case.root / ".cw/evidence-supersessions").glob("*.json"))))
         validate_state(self.case.root, state, workflow)
 
+    @unittest.skipIf(os.name == "nt", "directory-descriptor race is exercised by the Windows path-fallback test")
+    def test_active_amendment_rejects_readiness_symlink_swap_at_open(self) -> None:
+        target = self.case.root / ".cw/runtime/READY_FOR_REVIEW.json"
+        external = self.case.root.parent / "external-readiness.json"
+        external.write_bytes(target.read_bytes())
+        previous_workflow = (self.case.root / ".codex/workflow/phases.yaml").read_bytes()
+        previous_state = (self.case.root / ".cw/state.json").read_bytes()
+        real_open = os.open
+        swapped = False
+
+        def replace_before_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal swapped
+            if path == target.name and dir_fd is not None and not swapped:
+                target.unlink()
+                target.symlink_to(external)
+                swapped = True
+            if dir_fd is None:
+                return real_open(path, flags, mode)
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        with patch("cw.core.plan_amendment.os.open", side_effect=replace_before_open) as open_patch:
+            supported_open = set(os.supports_dir_fd)
+            supported_open.add(open_patch)
+            with (
+                patch("cw.core.plan_amendment.os.supports_dir_fd", supported_open),
+                self.assertRaises(CwError) as raised,
+            ):
+                prepare_active_artifact_amendment(
+                    self.case.root, self.case.phase_id, [self.case.addition],
+                    self.case.workflow_sha, self.case.state_sha,
+                    "Reject evidence replaced during secure inspection",
+                )
+        self.assertTrue(swapped)
+        self.assertEqual(ErrorCode.SUPERSESSION_INVALID, raised.exception.code)
+        self.assertEqual(previous_workflow, (self.case.root / ".codex/workflow/phases.yaml").read_bytes())
+        self.assertEqual(previous_state, (self.case.root / ".cw/state.json").read_bytes())
+        self.assertTrue(target.is_symlink())
+
+    def test_active_amendment_rejects_boolean_readiness_schema_version(self) -> None:
+        target = self.case.root / ".cw/runtime/READY_FOR_REVIEW.json"
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        payload["schema_version"] = True
+        atomic_json(target, payload)
+        with self.assertRaises(CwError) as raised:
+            prepare_active_artifact_amendment(
+                self.case.root, self.case.phase_id, [self.case.addition],
+                self.case.workflow_sha, self.case.state_sha,
+                "Reject ambiguous boolean readiness schema version",
+            )
+        self.assertEqual(ErrorCode.SUPERSESSION_INVALID, raised.exception.code)
+
+    @unittest.skipIf(os.name == "nt", "directory-descriptor race is exercised by the Windows path-fallback test")
+    def test_active_amendment_rejects_readiness_path_replacement_after_open(self) -> None:
+        target = self.case.root / ".cw/runtime/READY_FOR_REVIEW.json"
+        external = self.case.root.parent / "external-readiness-after-open.json"
+        external.write_bytes(target.read_bytes())
+        real_open = os.open
+        swapped = False
+
+        def replace_after_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal swapped
+            if dir_fd is None:
+                return real_open(path, flags, mode)
+            descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            if path == target.name and not swapped:
+                target.unlink()
+                target.symlink_to(external)
+                swapped = True
+            return descriptor
+
+        with patch("cw.core.plan_amendment.os.open", side_effect=replace_after_open) as open_patch:
+            supported_open = set(os.supports_dir_fd)
+            supported_open.add(open_patch)
+            with (
+                patch("cw.core.plan_amendment.os.supports_dir_fd", supported_open),
+                self.assertRaises(CwError) as raised,
+            ):
+                prepare_active_artifact_amendment(
+                    self.case.root, self.case.phase_id, [self.case.addition],
+                    self.case.workflow_sha, self.case.state_sha,
+                    "Reject evidence path replacement after secure open",
+                )
+        self.assertTrue(swapped)
+        self.assertEqual(ErrorCode.SUPERSESSION_INVALID, raised.exception.code)
+        self.assertTrue(target.is_symlink())
+
+    def test_windows_evidence_fallback_checks_stable_path_identity(self) -> None:
+        from cw.core.plan_amendment import _read_active_phase_evidence
+
+        target = self.case.root / ".cw/runtime/READY_FOR_REVIEW.json"
+        external = self.case.root.parent / "external-readiness-windows.json"
+        external.write_bytes(target.read_bytes())
+        real_open = os.open
+        swapped = False
+
+        def replace_before_open(path, flags, mode=0o777, *, dir_fd=None):
+            nonlocal swapped
+            if os.fspath(path) == os.fspath(target) and not swapped:
+                target.unlink()
+                shutil.copy2(external, target)
+                swapped = True
+            return real_open(path, flags, mode, **({"dir_fd": dir_fd} if dir_fd is not None else {}))
+
+        with (
+            patch("cw.core.plan_amendment.os.name", "nt"),
+            patch("cw.core.plan_amendment.os.supports_dir_fd", set()),
+            patch("cw.core.plan_amendment.os.open", side_effect=replace_before_open),
+            self.assertRaises(CwError) as raised,
+        ):
+            _read_active_phase_evidence(self.case.root, target)
+        self.assertTrue(swapped)
+        self.assertEqual(ErrorCode.OPERATION_CONFLICT, raised.exception.code)
+
     def test_legacy_missing_supersessions_dry_run_is_mutation_free_and_apply_creates_it(self) -> None:
         self.case.close()
         self.case = ActiveArtifactRepo(

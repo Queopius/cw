@@ -50,6 +50,7 @@
     "llm-output.md",
     "mcp-runtime.md",
     "mcp-tool-contract.md",
+    "operations-recovery/artifact-adoption.md",
     "operations-recovery/index.md",
     "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
@@ -146,6 +147,7 @@
     "llm-output.md",
     "mcp-runtime.md",
     "mcp-tool-contract.md",
+    "operations-recovery/artifact-adoption.md",
     "operations-recovery/index.md",
     "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
@@ -289,6 +291,9 @@
         },
         {
           "Readiness Recovery": "operations-recovery/readiness-recovery.md"
+        },
+        {
+          "Governed Candidate Adoption": "operations-recovery/artifact-adoption.md"
         },
         {
           "Updating": "updating.md"

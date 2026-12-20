@@ -99,6 +99,13 @@ completion, current phase, approved/remaining/active counts, and final
 gate/review references. Status, repair, start, retry, and batch execution consume
 this result; persisted `current_phase` can never override completed evidence.
 
+Candidate adoption is a separate Core operation that binds an exact bounded
+repository inventory to the current approved phase. It reuses the established
+authorization, lock, CAS, backup, receipt and audit boundaries. Adoption does
+not mutate the plan or issue readiness, review or gate authority; ordinary
+deterministic validation and independent review remain authoritative. See
+[Governed candidate adoption](operations-recovery/artifact-adoption.md).
+
 ## Declarative preflight
 
 `cw.core.preflight` validates `cw.preflight.policy.v1`, selects requirements

@@ -357,17 +357,29 @@ def build_semantic_review_evidence_bundle(
         path = change.get("path") if isinstance(change, dict) else None
         kind = change.get("kind") if isinstance(change, dict) else None
         expected_sha256 = change.get("sha256") if isinstance(change, dict) else None
-        if (
-            not isinstance(path, str)
-            or not isinstance(kind, str)
-            or not isinstance(expected_sha256, str)
-        ):
+        if not isinstance(path, str) or not isinstance(kind, str):
             raise _unavailable("observed_change_record_invalid")
         if path in phase.artifacts:
             continue
         from cw.core.workflow import _is_reviewed_path
         if not _is_reviewed_path(path, phase.review_paths):
             raise _unavailable("changed_path_outside_review_scope", artifact=path)
+        if kind == "removed" and expected_sha256 is None:
+            relative = _relative_artifact(path)
+            candidate = root / relative
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise _unavailable("removed_path_cannot_be_verified", artifact=path) from exc
+            else:
+                raise _unavailable("removed_path_reappeared", artifact=path)
+            supplemental.append({"path": path, "kind": "removed", "present": False})
+            supplemental_paths.append(path)
+            continue
+        if not isinstance(expected_sha256, str):
+            raise _unavailable("observed_change_record_invalid")
         raw, _ = _read_artifact(
             root, path, expected_sha256, max_file_bytes=max_file_bytes,
         )
@@ -422,6 +434,8 @@ def build_semantic_review_evidence_bundle(
         "completion_contract": completion,
         "readiness": {
             "session_id": readiness.get("session_id"),
+            "candidate_context": readiness.get("candidate_context"),
+            "source": "adopted_candidate" if readiness.get("schema_version") == 2 else "implementer_session",
             "phase": readiness.get("phase"),
             "status": readiness.get("status"),
             "artifacts": list(readiness.get("artifacts", [])),
