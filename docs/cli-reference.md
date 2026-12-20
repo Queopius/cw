@@ -412,10 +412,44 @@ cw review authorize-retry \
 
 **Syntax:** `cw retry`
 
+Interrupted retry reconciliation is a separate, human-authorized action:
+
+```bash
+cw retry reconcile --dry-run --json
+cw retry reconcile --retry-id rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --reason "Explain why reconciliation is needed" --dry-run --json
+cw retry reconcile --retry-id rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --reason "Explain why reconciliation is needed" \
+  --expected-state-sha256 sha256:STATE_HASH \
+  --expected-workflow-sha256 sha256:WORKFLOW_HASH \
+  --proposal-sha256 sha256:PROPOSAL_HASH --apply --authorize --json
+```
+
 Retries the classified planning, implementation, verification, or review
 operation. Review recovery regenerates verification evidence deterministically
 before semantic review; it does not automatically reuse historical receipts.
 A review retry never invokes the implementer.
+
+`retry reconcile --dry-run` lists unresolved operations without writing. A
+targeted preview is eligible only when one identified retry remains open, its
+durable state and history agree, the recorded retry supervisor is absent, and
+CW finds no active operation lock, managed run, or live matching session owner.
+New review and implementation retries are correlated with a managed run so CW
+can inspect the child process as well. A verification retry without a durable
+managed-run record remains indeterminate because a validator child may outlive
+its supervisor. Legacy starts and operations without sufficient process
+tracking evidence remain indeterminate. Apply
+uses `--retry-id`, `--reason`, `--expected-state-sha256`,
+`--expected-workflow-sha256`, `--proposal-sha256`, `--apply`, and
+`--authorize`; `--dry-run` is the read-only preview mode. Apply requires the
+exact state SHA, workflow SHA, proposal SHA, and reason. With
+`--authorize`, CW checks the proposal again, requires an interactive terminal,
+and asks the operator to type the full proposal SHA-256. The resulting local
+human authorization is bound to the proposal and retry ID and is recorded in
+the receipt. CW takes a backup and appends a reconciliation event; it preserves
+the original `retry_started` event and error, creates no gate, and does not
+claim the interrupted operation succeeded. A reconciled retry can then be
+retried as a new operation. Repeating the exact apply is idempotent. This is a
+local CLI authorization record, not a cryptographic identity assertion.
 
 ```bash
 cw error

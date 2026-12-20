@@ -58,6 +58,7 @@ class RunRecorder:
         phase_id: str,
         role: str,
         session_id: str | None = None,
+        retry_id: str | None = None,
         project_changes_before: dict[str, str] | None = None,
         track_project_changes: bool = False,
     ) -> None:
@@ -77,6 +78,7 @@ class RunRecorder:
             "role": role,
             "phase": phase_id,
             "session_id": session_id,
+            "retry_id": retry_id,
             "supervisor_pid": os.getpid(),
             "process_pid": None,
             "status": ExecutionState.STARTING.value,

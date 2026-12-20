@@ -68,10 +68,22 @@ checks retry identity, counters, and retryability against the error class.
 An active implementer-session lock is recorded as retryable; the operator must
 wait for that session to stop before retrying.
 `cw explain` reports both the failed operation and the retry's starting
-operation/outcome. If a process stops after the atomic `retry_started` write but
-before a terminal result is recorded, the outcome remains `started`; this is
-explicitly incomplete, not a PASS or a completed retry. Retry records link the
-diagnostic log through the same retry ID. Historical errors remain in history.
+operation/outcome. A normally returned retry appends `retry_completed`; a
+classified failure appends `retry_failed`, both bound to the same retry ID. If a
+process stops after the atomic `retry_started` write, the outcome remains
+`started`; that is incomplete, not a PASS or completed retry. `cw retry
+reconcile --dry-run` inspects such operations. Apply is allowed only for a
+single identified retry whose state matches its start record and whose recorded
+supervisor, managed run, operation lock, and matching session owner are all
+absent. Missing identity or contradictory evidence remains indeterminate. Apply
+requires exact workflow/state/proposal hashes and explicit `--authorize`, makes
+a backup, and appends a receipt-backed `retry_reconciled` event with disposition
+`interrupted`. It never invents a past result, removes an original event, or
+creates a gate. Historical retries without retry IDs cannot be automatically
+reconciled. Verification retries without a durable managed-run record remain
+indeterminate because a validator child can outlive its supervisor. Retry
+records link the diagnostic log through the same retry ID.
+Historical errors remain in history.
 
 ## Readiness status
 

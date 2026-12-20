@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import secrets
+import sys
 import time
 from collections.abc import Callable
 from contextlib import nullcontext as _nullcontext
@@ -117,7 +118,37 @@ def _record_retry_failure(
     state = load_state(root)
     history = state.setdefault("history", [])
     latest = history[-1] if history and isinstance(history[-1], dict) else {}
-    if latest.get("retry_id") != retry_id or latest.get("action") != "retry_started":
+    start = next((
+        event for event in history
+        if isinstance(event, dict)
+        and event.get("action") == "retry_started"
+        and event.get("retry_id") == retry_id
+    ), None)
+    already_terminal = any(
+        isinstance(event, dict)
+        and event.get("retry_id") == retry_id
+        and event.get("action") in {"retry_failed", "retry_completed", "retry_reconciled"}
+        for event in history
+    )
+    diagnostic = state.get("infrastructure_error")
+    latest_matches_failure = (
+        latest.get("action") == "infrastructure_error"
+        and latest.get("phase") == phase_id
+        and latest.get("error_code") == error.code.value
+        and isinstance(diagnostic, dict)
+        and diagnostic.get("error_code") == error.code.value
+        and diagnostic.get("phase") == phase_id
+    )
+    if (
+        start is None
+        or start.get("retry_attempt") != retry_attempt
+        or start.get("operation") != started_operation
+        or already_terminal
+        or (
+            latest.get("retry_id") != retry_id
+            and not latest_matches_failure
+        )
+    ):
         raise CwError(
             "Retry identity changed before failure could be recorded",
             ErrorCode.STATE_INCONSISTENT,
@@ -164,6 +195,217 @@ def _record_retry_failure(
     else:
         save_state(root, state)
     return durable_error
+
+
+def _record_retry_completion(
+    root: Path,
+    *,
+    retry_id: str,
+    retry_attempt: int,
+    started_operation: str,
+    phase_id: str | None,
+    session_id: str | None,
+    semantic_attempt: int,
+    revision_attempt: int,
+    result_code: int,
+) -> None:
+    state = load_state(root)
+    history = state.setdefault("history", [])
+    start = next((
+        event for event in history
+        if isinstance(event, dict)
+        and event.get("action") == "retry_started"
+        and event.get("retry_id") == retry_id
+    ), None)
+    if start is None or start.get("retry_attempt") != retry_attempt:
+        raise CwError("Retry identity changed before completion could be recorded", ErrorCode.STATE_INCONSISTENT)
+    if any(
+        isinstance(event, dict)
+        and event.get("retry_id") == retry_id
+        and event.get("action") in {"retry_failed", "retry_completed", "retry_reconciled"}
+        for event in history
+    ):
+        return
+    infrastructure = state.get("infrastructure_error")
+    if (
+        state.get("status") == WorkflowState.ERROR.value
+        and isinstance(infrastructure, dict)
+        and infrastructure.get("retry_id") == retry_id
+    ):
+        raise CwError(
+            "Retry returned while its operation still has an unresolved error",
+            ErrorCode.STATE_INCONSISTENT,
+            details=f"retry_id={retry_id}",
+        )
+    evidence: dict[str, dict[str, str]] = {}
+    for key in ("last_review", "last_gate"):
+        reference = state.get(key)
+        if isinstance(reference, str):
+            path = safe_project_path(root, reference, must_exist=True)
+            if path.is_symlink() or not path.is_file():
+                raise CwError("Retry result evidence is unsafe", ErrorCode.INTEGRITY_ERROR)
+            evidence[key] = {"reference": reference, "sha256": sha256_file(path)}
+    marker = readiness_path(root)
+    if marker.exists() or marker.is_symlink():
+        if marker.is_symlink() or not marker.is_file():
+            raise CwError("Retry readiness result is unsafe", ErrorCode.INTEGRITY_ERROR)
+        evidence["readiness"] = {
+            "reference": marker.relative_to(root).as_posix(),
+            "sha256": sha256_file(marker),
+        }
+    event: dict[str, Any] = {
+        "timestamp": utc_now(),
+        "phase": phase_id,
+        "action": "retry_completed",
+        "retry_id": retry_id,
+        "retry_attempt": retry_attempt,
+        "operation": started_operation,
+        "semantic_attempt": semantic_attempt,
+        "revision_attempt": revision_attempt,
+        "result_code": result_code,
+        "result_status": state.get("status"),
+        "evidence": evidence,
+    }
+    if session_id is not None:
+        event["session_id"] = session_id
+    history.append(event)
+    save_state(root, state)
+
+
+def _retry_terminal_exists(root: Path, retry_id: str) -> bool:
+    state = load_state(root)
+    return any(
+        isinstance(event, dict)
+        and event.get("retry_id") == retry_id
+        and event.get("action") in {"retry_failed", "retry_completed", "retry_reconciled"}
+        for event in state.get("history", [])
+    )
+
+
+def command_retry_reconcile(args: argparse.Namespace, console: Console, root: Path) -> int:
+    from cw.core.authorization import (
+        Actor,
+        ActorOrigin,
+        OperationContext,
+        issue_user_authorization,
+    )
+    from cw.core.retry_reconciliation import (
+        RETRY_RECONCILIATION_AUTHORIZATION,
+        apply_retry_reconciliation,
+        list_retry_reconciliation_candidates,
+        preview_retry_reconciliation,
+    )
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    apply = bool(getattr(args, "apply", False))
+    if dry_run == apply:
+        raise CwError(
+            "Retry reconciliation requires exactly one of --dry-run or --apply",
+            ErrorCode.USAGE_ERROR,
+            exit_code=2,
+        )
+    if not apply and (
+        getattr(args, "authorize", False)
+        or getattr(args, "proposal_sha256", None)
+    ):
+        raise CwError(
+            "Authorization and apply hashes are accepted only for an exact retry reconciliation apply",
+            ErrorCode.USAGE_ERROR,
+            exit_code=2,
+        )
+    retry_id = getattr(args, "retry_id", None)
+    reason = getattr(args, "reason", None)
+    if apply:
+        if not getattr(args, "authorize", False):
+            raise CwError(
+                "Retry reconciliation requires explicit human authorization",
+                ErrorCode.AUTHORIZATION_REQUIRED,
+                "Inspect the exact preview, then repeat with --apply --authorize and type its full proposal SHA-256",
+                exit_code=3,
+            )
+        required = (
+            retry_id,
+            reason,
+            getattr(args, "expected_state_sha256", None),
+            getattr(args, "expected_workflow_sha256", None),
+            getattr(args, "proposal_sha256", None),
+        )
+        if not all(required):
+            raise CwError(
+                "Applying reconciliation requires retry ID, reason, both CAS values, and proposal SHA-256",
+                ErrorCode.USAGE_ERROR,
+                exit_code=2,
+            )
+        if not sys.stdin.isatty():
+            raise CwError(
+                "Human authorization requires an interactive terminal",
+                ErrorCode.AUTHORIZATION_REQUIRED,
+                "Run the exact apply command from an interactive operator terminal.",
+                exit_code=3,
+            )
+        print(
+            f"Type the exact proposal SHA-256 to authorize retry reconciliation ({args.proposal_sha256}): ",
+            file=sys.stderr,
+            end="",
+            flush=True,
+        )
+        confirmation = sys.stdin.readline().strip()
+        if confirmation != args.proposal_sha256:
+            raise CwError("Retry reconciliation was not authorized", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+        actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+        authorization = OperationContext(
+            str(retry_id),
+            actor,
+            RETRY_RECONCILIATION_AUTHORIZATION,
+            issue_user_authorization(
+                action=RETRY_RECONCILIATION_AUTHORIZATION,
+                resource_id=str(args.proposal_sha256),
+                operation_id=str(retry_id),
+                actor=actor,
+            ),
+        )
+        report = apply_retry_reconciliation(
+            root,
+            str(retry_id),
+            str(reason),
+            expected_state_sha256=str(args.expected_state_sha256),
+            expected_workflow_sha256=str(args.expected_workflow_sha256),
+            proposal_sha256=str(args.proposal_sha256),
+            authorization=authorization,
+        )
+        code = 0
+    elif retry_id is None:
+        report = list_retry_reconciliation_candidates(root)
+        code = 3 if report.get("classification") == "CANDIDATES_FOUND" else 0
+    else:
+        if not reason:
+            raise CwError("Retry reconciliation preview requires --reason", ErrorCode.USAGE_ERROR, exit_code=2)
+        report = preview_retry_reconciliation(
+            root,
+            str(retry_id),
+            str(reason),
+            expected_state_sha256=getattr(args, "expected_state_sha256", None),
+            expected_workflow_sha256=getattr(args, "expected_workflow_sha256", None),
+        )
+        code = 0 if report.get("classification") == "INTERRUPTED" else 3
+    if args.json:
+        emit_json(report)
+    else:
+        console.header("Retry reconciliation")
+        console.field("Classification", str(report.get("classification", "UNKNOWN")))
+        if report.get("retry_id"):
+            console.field("Retry", str(report["retry_id"]))
+        if report.get("reason_code"):
+            console.field("Reason", str(report["reason_code"]))
+        if report.get("proposal_sha256"):
+            console.field("Proposal SHA-256", str(report["proposal_sha256"]))
+        if report.get("next_action"):
+            console.action(str(report["next_action"]), "Reconciliation does not create a gate or approve work")
+        candidates = report.get("candidates")
+        if isinstance(candidates, list):
+            for candidate in candidates:
+                console.item("!", f"{candidate.get('timestamp')} · {candidate.get('operation')} · {candidate.get('reason_code')}")
+    return code
 
 
 def _readiness_recovery_error(error: Exception) -> CwError:
@@ -394,12 +636,15 @@ def command_start(
         project_changes_before = project_change_snapshot(root)
         run_id = new_run_id()
         session = create_session(root, workflow, phase, run_id=run_id)
+        retry_context = getattr(args, "retry_context", None)
+        retry_id = retry_context.get("retry_id") if isinstance(retry_context, dict) else None
         recorder = RunRecorder(
             root,
             run_id=run_id,
             phase_id=phase.id,
             role="implementation",
             session_id=session["session_id"],
+            retry_id=retry_id if isinstance(retry_id, str) else None,
             project_changes_before=project_changes_before,
             track_project_changes=True,
         )
@@ -799,12 +1044,28 @@ def command_review(
             return 0
     show_live = not args.hook and not args.json and not args.human_approve
     review_observer: LiveExecutionObserver | None = None
+    retry_context = getattr(args, "retry_context", None)
+    retry_id = retry_context.get("retry_id") if isinstance(retry_context, dict) else None
+    track_retry_process = isinstance(retry_id, str) and bool(retry_id)
     if show_live:
         render_review_start(console, phase)
+    if show_live or track_retry_process:
         review_run_id = new_run_id()
+        observer_console = console if show_live else Console(
+            stream=console.stream,
+            no_color=console.no_color,
+            quiet=True,
+            width_override=console.width_override,
+        )
         review_observer = LiveExecutionObserver(
-            console,
-            RunRecorder(root, run_id=review_run_id, phase_id=phase.id, role="review"),
+            observer_console,
+            RunRecorder(
+                root,
+                run_id=review_run_id,
+                phase_id=phase.id,
+                role="review",
+                retry_id=retry_id if track_retry_process else None,
+            ),
             role="review",
             verbose=args.verbose,
         )
@@ -829,7 +1090,6 @@ def command_review(
                 raise
     if review_observer is not None:
         review_observer.finish(success=True)
-    retry_context = getattr(args, "retry_context", None)
     if isinstance(retry_context, dict):
         report = {
             **report,
@@ -890,6 +1150,8 @@ def command_retry(
     completion_command: Command,
 ) -> int:
     root = root_resolver()
+    if getattr(args, "action", None) == "reconcile":
+        return command_retry_reconcile(args, console, root)
     _, state, workflow = context(root)
     candidate_error = retryable_infrastructure_error(state)
     readiness_recovery_candidate = candidate_error is not None and candidate_error.get("operation") in {"review", "verification", "implementation"}
@@ -1037,10 +1299,12 @@ def command_retry(
         "retry_attempt": retry_attempt,
         "semantic_attempt": semantic_attempt,
         "revision_attempt": revision_attempt,
+        "supervisor_pid": os.getpid(),
     }
+    if operation in {"implementation", "review", "verification"}:
+        started_event["process_tracking"] = "cw-managed-run-v1"
     if retry_session_id is not None:
         started_event["session_id"] = retry_session_id
-    state.setdefault("history", []).append(started_event)
     metadata = {
         **metadata,
         "retry_started_at": started_at,
@@ -1051,130 +1315,137 @@ def command_retry(
         "semantic_attempt": semantic_attempt,
         "revision_attempt": revision_attempt,
     }
+    # A new attempt supersedes the current diagnostic. Keep the prior
+    # reconciliation event and receipt in history, but do not project its
+    # receipt onto the new retry identity.
+    metadata.pop("retry_reconciliation", None)
+    metadata.pop("retry_reconciled_at", None)
+    metadata.pop("session_id", None)
     if retry_session_id is not None:
         metadata["session_id"] = retry_session_id
-    state["infrastructure_error"] = metadata
-    save_state(root, state)
+    with operation_lock(root, "retry-start"):
+        _, current_state, current_workflow = context(root)
+        if current_state != state or current_workflow != workflow:
+            raise CwError(
+                "Workflow changed before retry could be recorded",
+                ErrorCode.STALE_STATE_SHA,
+                "Inspect: cw status --json",
+            )
+        if phase_id is not None:
+            try:
+                current_session = load_session(
+                    root,
+                    current_workflow,
+                    current_resolver(current_workflow, current_state),
+                )
+            except CwError:
+                current_session = None
+            current_session_id = current_session.get("session_id") if isinstance(current_session, dict) else None
+            if current_session_id != retry_session_id:
+                raise CwError(
+                    "Implementer session changed before retry could be recorded",
+                    ErrorCode.STALE_STATE_SHA,
+                    "Inspect: cw status --json",
+                )
+        state = current_state
+        workflow = current_workflow
+        state.setdefault("history", []).append(started_event)
+        state["infrastructure_error"] = metadata
+        save_state(root, state)
+
+    def persist_failure_once(error: CwError) -> None:
+        if _retry_terminal_exists(root, retry_id):
+            return
+        failure_operation = (
+            "verification" if error.code is ErrorCode.LOCKED
+            else next(
+                (operation_name for code, operation_name in RETRYABLE_OPERATIONS.items()
+                 if operation_name in {"review", "verification", "implementation", "planning"}
+                 and code is error.code),
+                operation,
+            )
+        )
+        with operation_lock(root, "retry-terminal"):
+            if not _retry_terminal_exists(root, retry_id):
+                _record_retry_failure(
+                    root,
+                    retry_id=retry_id,
+                    retry_attempt=retry_attempt,
+                    started_operation=operation,
+                    failure_operation=failure_operation,
+                    phase_id=phase_id,
+                    session_id=retry_session_id,
+                    semantic_attempt=semantic_attempt,
+                    revision_attempt=revision_attempt,
+                    started_at=started_at,
+                    error=error,
+                )
+
+    def invoke_started(command_call: Callable[[], int]) -> int:
+        try:
+            result_code = command_call()
+        except CwError as exc:
+            persist_failure_once(exc)
+            raise
+        completed_state = load_state(root)
+        if completed_state.get("status") == WorkflowState.ERROR.value:
+            infrastructure = completed_state.get("infrastructure_error")
+            raw_error = completed_state.get("last_error")
+            code_text = str(raw_error or "").split(":", 1)[0]
+            try:
+                failure_code = ErrorCode(code_text)
+            except ValueError:
+                failure_code = ErrorCode.WORKFLOW_ERROR
+            message = "Retry operation ended in an error"
+            error = CwError(message, failure_code, details=str(raw_error or ""))
+            if isinstance(infrastructure, dict) and infrastructure.get("retry_id") == retry_id:
+                error = CwError(
+                    message,
+                    failure_code,
+                    details=str(raw_error or ""),
+                )
+            persist_failure_once(error)
+            return result_code
+        with operation_lock(root, "retry-terminal"):
+            _record_retry_completion(
+                root,
+                retry_id=retry_id,
+                retry_attempt=retry_attempt,
+                started_operation=operation,
+                phase_id=phase_id,
+                session_id=retry_session_id,
+                semantic_attempt=semantic_attempt,
+                revision_attempt=revision_attempt,
+                result_code=result_code,
+            )
+        return result_code
 
     if operation in {"completion_review", "extension_planning"}:
         if status is not WorkflowState.COMPLETION_BLOCKED or phase_id is not None:
-            raise CwError("Completion retry state is invalid", ErrorCode.INVALID_STATE)
+            failure = CwError("Completion retry state is invalid", ErrorCode.INVALID_STATE)
+            persist_failure_once(failure)
+            raise failure
         args.action = "review"
-        return completion_command(args, console)
+        return invoke_started(lambda: completion_command(args, console))
 
     if operation in {"review", "verification"}:
-        phase = current_resolver(workflow, state)
-        with operation_lock(root, "retry-review"):
-            if readiness_is_valid(root, workflow, phase):
-                state["last_error"] = None
-                if status is WorkflowState.ERROR:
-                    transition(root, state, WorkflowState.READY_FOR_REVIEW)
-                else:
-                    save_state(root, state)
-            else:
-                recovery_started = time.monotonic()
-                try:
-                    validation = inspect_completed_work(root, workflow, phase)
-                except CwError as exc:
-                    raise _persist_readiness_retry_failure(
-                        root,
-                        error=exc,
-                        retry_id=retry_id,
-                        retry_attempt=retry_attempt,
-                        started_operation=operation,
-                        phase_id=phase_id,
-                        session_id=retry_session_id,
-                        semantic_attempt=semantic_attempt,
-                        revision_attempt=revision_attempt,
-                        started_at=started_at,
-                    ) from exc
-                if not validation.passed:
-                    try:
-                        failure_code = ErrorCode(validation.error_code) if validation.error_code else ErrorCode.INVALID_STATE
-                    except (TypeError, ValueError):
-                        failure_code = ErrorCode.INVALID_STATE
-                    hint = (
-                        "Run: cw retry"
-                        if failure_code in RETRYABLE_OPERATIONS
-                        else "Correct the failed check or artifact, then inspect: cw status --json"
-                    )
-                    failure = CwError(
-                        "Implemented work is not ready for readiness recovery",
-                        failure_code,
-                        hint,
-                        details="\n".join(validation.errors),
-                    )
-                    raise _persist_readiness_retry_failure(
-                        root,
-                        error=failure,
-                        retry_id=retry_id,
-                        retry_attempt=retry_attempt,
-                        started_operation=operation,
-                        phase_id=phase_id,
-                        session_id=retry_session_id,
-                        semantic_attempt=semantic_attempt,
-                        revision_attempt=revision_attempt,
-                        started_at=started_at,
-                    ) from failure
-                original_files: dict[Path, bytes] = {}
-                try:
-                    recovery, original_files = archive_readiness_inputs_for_recovery(root, workflow, phase)
-                    state_path = root / ".cw" / "state.json"
-                    original_state = state_path.read_bytes()
-                except Exception as exc:
-                    if original_files:
-                        restore_readiness_inputs_after_failed_recovery(root, original_files)
-                    raise _persist_readiness_retry_failure(
-                        root,
-                        error=exc,
-                        retry_id=retry_id,
-                        retry_attempt=retry_attempt,
-                        started_operation=operation,
-                        phase_id=phase_id,
-                        session_id=retry_session_id,
-                        semantic_attempt=semantic_attempt,
-                        revision_attempt=revision_attempt,
-                        started_at=started_at,
-                    ) from exc
-                try:
-                    transition(root, state, WorkflowState.IN_PROGRESS)
-                    manifest = regenerate_readiness(root, workflow, phase, validation)
-                    recovery.update({
-                        "status": "RECOVERED",
-                        "session_id": manifest["session_id"],
-                        "readiness_sha256": sha256_file(readiness_path(root)),
-                        "verification_receipt": manifest.get("verification_receipt"),
-                        "recovery_duration_ms": max(
-                            0, round((time.monotonic() - recovery_started) * 1000),
-                        ),
-                    })
-                    state.setdefault("history", []).append({
-                        "timestamp": utc_now(),
-                        "phase": phase.id,
-                        "action": "readiness_resume_started",
-                        "operation": "review",
-                        "recovery_id": recovery["recovery_id"],
-                    })
+        try:
+            phase = current_resolver(workflow, state)
+            with operation_lock(root, "retry-review"):
+                if readiness_is_valid(root, workflow, phase):
                     state["last_error"] = None
-                    state["infrastructure_error"] = None
-                    transition(root, state, WorkflowState.READY_FOR_REVIEW)
-                    receipt_dir = root / ".cw" / "readiness-recoveries"
-                    if receipt_dir.is_symlink():
-                        raise CwError("Readiness recovery receipt path is unsafe", ErrorCode.INTEGRITY_ERROR)
-                    receipt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    if not receipt_dir.is_dir():
-                        raise CwError("Readiness recovery receipt path is not a directory", ErrorCode.INTEGRITY_ERROR)
-                    receipt_path = receipt_dir / f"{recovery['recovery_id']}.json"
-                    atomic_json_new(receipt_path, recovery)
-                except BaseException as recovery_error:
-                    readiness_path(root).unlink(missing_ok=True)
-                    session_path(root).unlink(missing_ok=True)
-                    restore_readiness_inputs_after_failed_recovery(root, original_files)
-                    atomic_write_bytes(state_path, original_state)
-                    if isinstance(recovery_error, Exception):
+                    if status is WorkflowState.ERROR:
+                        transition(root, state, WorkflowState.READY_FOR_REVIEW)
+                    else:
+                        save_state(root, state)
+                else:
+                    recovery_started = time.monotonic()
+                    try:
+                        validation = inspect_completed_work(root, workflow, phase)
+                    except CwError as exc:
                         raise _persist_readiness_retry_failure(
                             root,
-                            error=recovery_error,
+                            error=exc,
                             retry_id=retry_id,
                             retry_attempt=retry_attempt,
                             started_operation=operation,
@@ -1183,25 +1454,136 @@ def command_retry(
                             semantic_attempt=semantic_attempt,
                             revision_attempt=revision_attempt,
                             started_at=started_at,
-                        ) from recovery_error
-                    raise
+                        ) from exc
+                    if not validation.passed:
+                        try:
+                            failure_code = ErrorCode(validation.error_code) if validation.error_code else ErrorCode.INVALID_STATE
+                        except (TypeError, ValueError):
+                            failure_code = ErrorCode.INVALID_STATE
+                        hint = (
+                            "Run: cw retry"
+                            if failure_code in RETRYABLE_OPERATIONS
+                            else "Correct the failed check or artifact, then inspect: cw status --json"
+                        )
+                        failure = CwError(
+                            "Implemented work is not ready for readiness recovery",
+                            failure_code,
+                            hint,
+                            details="\n".join(validation.errors),
+                        )
+                        raise _persist_readiness_retry_failure(
+                            root,
+                            error=failure,
+                            retry_id=retry_id,
+                            retry_attempt=retry_attempt,
+                            started_operation=operation,
+                            phase_id=phase_id,
+                            session_id=retry_session_id,
+                            semantic_attempt=semantic_attempt,
+                            revision_attempt=revision_attempt,
+                            started_at=started_at,
+                        ) from failure
+                    original_files: dict[Path, bytes] = {}
+                    try:
+                        recovery, original_files = archive_readiness_inputs_for_recovery(root, workflow, phase)
+                        state_path = root / ".cw" / "state.json"
+                        original_state = state_path.read_bytes()
+                    except Exception as exc:
+                        if original_files:
+                            restore_readiness_inputs_after_failed_recovery(root, original_files)
+                        raise _persist_readiness_retry_failure(
+                            root,
+                            error=exc,
+                            retry_id=retry_id,
+                            retry_attempt=retry_attempt,
+                            started_operation=operation,
+                            phase_id=phase_id,
+                            session_id=retry_session_id,
+                            semantic_attempt=semantic_attempt,
+                            revision_attempt=revision_attempt,
+                            started_at=started_at,
+                        ) from exc
+                    try:
+                        transition(root, state, WorkflowState.IN_PROGRESS)
+                        manifest = regenerate_readiness(root, workflow, phase, validation)
+                        recovery.update({
+                            "status": "RECOVERED",
+                            "session_id": manifest["session_id"],
+                            "readiness_sha256": sha256_file(readiness_path(root)),
+                            "verification_receipt": manifest.get("verification_receipt"),
+                            "recovery_duration_ms": max(
+                                0, round((time.monotonic() - recovery_started) * 1000),
+                            ),
+                        })
+                        state.setdefault("history", []).append({
+                            "timestamp": utc_now(),
+                            "phase": phase.id,
+                            "action": "readiness_resume_started",
+                            "operation": "review",
+                            "recovery_id": recovery["recovery_id"],
+                        })
+                        state["last_error"] = None
+                        state["infrastructure_error"] = None
+                        transition(root, state, WorkflowState.READY_FOR_REVIEW)
+                        receipt_dir = root / ".cw" / "readiness-recoveries"
+                        if receipt_dir.is_symlink():
+                            raise CwError("Readiness recovery receipt path is unsafe", ErrorCode.INTEGRITY_ERROR)
+                        receipt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        if not receipt_dir.is_dir():
+                            raise CwError("Readiness recovery receipt path is not a directory", ErrorCode.INTEGRITY_ERROR)
+                        receipt_path = receipt_dir / f"{recovery['recovery_id']}.json"
+                        atomic_json_new(receipt_path, recovery)
+                    except BaseException as recovery_error:
+                        readiness_path(root).unlink(missing_ok=True)
+                        session_path(root).unlink(missing_ok=True)
+                        restore_readiness_inputs_after_failed_recovery(root, original_files)
+                        atomic_write_bytes(state_path, original_state)
+                        if isinstance(recovery_error, Exception):
+                            raise _persist_readiness_retry_failure(
+                                root,
+                                error=recovery_error,
+                                retry_id=retry_id,
+                                retry_attempt=retry_attempt,
+                                started_operation=operation,
+                                phase_id=phase_id,
+                                session_id=retry_session_id,
+                                semantic_attempt=semantic_attempt,
+                                revision_attempt=revision_attempt,
+                                started_at=started_at,
+                            ) from recovery_error
+                        raise
+        except CwError as exc:
+            persist_failure_once(exc)
+            raise
         args.hook = False
         args.human_approve = False
         args.retry_context = metadata
-        return review_command(args, console)
+        return invoke_started(lambda: review_command(args, console))
     if operation == "implementation":
         if status is not WorkflowState.ERROR:
-            raise CwError("Implementation retry state is invalid", ErrorCode.INVALID_STATE)
-        state["last_error"] = None
-        state["infrastructure_error"] = None
-        transition(root, state, WorkflowState.IN_PROGRESS)
-        return start_command(args, console)
+            failure = CwError("Implementation retry state is invalid", ErrorCode.INVALID_STATE)
+            persist_failure_once(failure)
+            raise failure
+        try:
+            state["last_error"] = None
+            state["infrastructure_error"] = None
+            transition(root, state, WorkflowState.IN_PROGRESS)
+        except CwError as exc:
+            persist_failure_once(exc)
+            raise
+        return invoke_started(lambda: start_command(args, console))
     if operation == "planning" and not phase_id:
         goal = state.get("pending_goal")
-        state["last_error"] = None
-        state["infrastructure_error"] = None
-        transition(root, state, WorkflowState.PLANNING)
-        args.action = None
-        args.goal = goal
-        return plan_command(args, console)
-    raise CwError("The infrastructure error cannot be retried safely", ErrorCode.INVALID_STATE, "Run: cw error")
+        try:
+            state["last_error"] = None
+            state["infrastructure_error"] = None
+            transition(root, state, WorkflowState.PLANNING)
+            args.action = None
+            args.goal = goal
+        except CwError as exc:
+            persist_failure_once(exc)
+            raise
+        return invoke_started(lambda: plan_command(args, console))
+    failure = CwError("The infrastructure error cannot be retried safely", ErrorCode.INVALID_STATE, "Run: cw error")
+    persist_failure_once(failure)
+    raise failure

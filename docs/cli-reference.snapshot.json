@@ -74,24 +74,6 @@
       "positionals": []
     },
     {
-      "name": "retry",
-      "options": [
-        "--all",
-        "--cursor",
-        "--debug",
-        "--expand",
-        "--fields",
-        "--json",
-        "--limit",
-        "--llm",
-        "--no-color",
-        "--output",
-        "--quiet",
-        "--verbose"
-      ],
-      "positionals": []
-    },
-    {
       "name": "version",
       "options": [
         "--all",
@@ -180,6 +162,40 @@
         "--verbose"
       ],
       "positionals": []
+    },
+    {
+      "name": "retry",
+      "options": [
+        "--all",
+        "--apply",
+        "--authorize",
+        "--cursor",
+        "--debug",
+        "--dry-run",
+        "--expand",
+        "--expected-state-sha256",
+        "--expected-workflow-sha256",
+        "--fields",
+        "--json",
+        "--limit",
+        "--llm",
+        "--no-color",
+        "--output",
+        "--proposal-sha256",
+        "--quiet",
+        "--reason",
+        "--retry-id",
+        "--verbose"
+      ],
+      "positionals": [
+        {
+          "name": "action",
+          "choices": [
+            "reconcile"
+          ],
+          "required": false
+        }
+      ]
     },
     {
       "name": "plan",

@@ -416,7 +416,7 @@ def backup_metadata(root: Path) -> Path:
         "project.json", "state.json", "config.toml", "runtime", "reviews", "gates",
         "completion", "validation", "plan-revisions", "plan-proposals", "plan-approvals",
         "supersessions", "evidence-supersessions", "plan-amendments", "repair-receipts",
-        "rebaseline-recoveries", "logs", "locks",
+        "rebaseline-recoveries", "retry-reconciliations", "logs", "locks",
     )
     for relative in relatives:
         source = root / ".cw" / relative

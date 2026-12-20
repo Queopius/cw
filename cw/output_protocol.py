@@ -116,6 +116,11 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "retry_operation", "recovered_error_code", "phase", "attempt", "revision_attempt", "review_reference",
         "validation_evidence", "readiness_available", "gate", "next_phase",
         "idempotent_replay", "next_action",
+        "retry_id", "retry_attempt", "operation", "reason_code", "current_state_sha256",
+        "current_workflow_sha256", "proposal", "proposal_sha256", "process_observation",
+        "candidates", "receipt_reference", "receipt_sha256", "backup", "authorization_sha256",
+        "workflow_id", "state_status", "legacy_retry_count", "unresolved_retry_ids",
+        "retry_start_index", "retry_start_sha256",
     }),
 }
 
@@ -174,7 +179,9 @@ _LLM_FIELDS = {
     "retry": (
         "result", "decision", "changed", "mutation", "retryable", "classification",
         "retry_operation", "recovered_error_code", "phase", "attempt", "revision_attempt", "readiness_available",
-        "gate", "idempotent_replay", "next_action",
+        "gate", "idempotent_replay", "next_action", "retry_id", "retry_attempt", "reason_code",
+        "proposal_sha256", "receipt_reference", "receipt_sha256", "authorization_sha256",
+        "workflow_id", "state_status", "legacy_retry_count",
     ),
 }
 

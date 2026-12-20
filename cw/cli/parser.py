@@ -53,11 +53,22 @@ def build_parser() -> argparse.ArgumentParser:
     root.add_argument("--version", action="version", version=f"CW {__version__}")
     subcommands = root.add_subparsers(dest="command")
     for name in (
-        "init", "start", "status", "validate", "retry", "version", "help", "changelog", "explain",
+        "init", "start", "status", "validate", "version", "help", "changelog", "explain",
         "capabilities",
     ):
         command = subcommands.add_parser(name, add_help=True)
         _common(command, suppress_defaults=True)
+    retry = subcommands.add_parser("retry", add_help=True)
+    _common(retry, suppress_defaults=True)
+    retry.add_argument("action", nargs="?", choices=("reconcile",))
+    retry.add_argument("--retry-id", help="Exact retry identity to reconcile")
+    retry.add_argument("--reason", help="Auditable reason for retry reconciliation")
+    retry.add_argument("--expected-state-sha256", help="Exact state CAS from the reconciliation preview")
+    retry.add_argument("--expected-workflow-sha256", help="Exact workflow CAS from the reconciliation preview")
+    retry.add_argument("--proposal-sha256", help="Exact reconciliation proposal SHA-256")
+    retry.add_argument("--dry-run", action="store_true", help="Inspect retry reconciliation without writes")
+    retry.add_argument("--apply", action="store_true", help="Apply the exact retry reconciliation")
+    retry.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact reconciliation")
     plan = subcommands.add_parser(
         "plan",
         add_help=True,

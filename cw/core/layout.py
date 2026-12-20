@@ -8,7 +8,7 @@ MUTABLE_DIRECTORIES = (
     "runtime", "reviews", "gates", "completion", "validation", "logs", "locks", "backups",
     "plan-revisions", "plan-proposals", "plan-approvals", "supersessions", "evidence-supersessions",
     "plan-amendments",
-    "repair-receipts", "rebaseline-recoveries",
+    "repair-receipts", "rebaseline-recoveries", "retry-reconciliations",
     "governance",
 )
 STATIC_DIRECTORIES = ("hooks", "schemas", "prompts", "workflow")

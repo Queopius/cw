@@ -375,7 +375,18 @@ class CliTests(unittest.TestCase):
             "operation": "implementation",
             "phase": self.repo.workflow.phases[0].id,
             "occurred_at": "2026-12-19T00:00:00Z",
+            "retry_id": "rt-" + "d" * 32,
+            "retry_attempt": 3,
+            "retry_outcome": "interrupted",
+            "retry_started_operation": "review",
+            "retry_started_at": "2026-12-18T23:59:00Z",
+            "semantic_attempt": 0,
+            "revision_attempt": 0,
+            "session_id": "e" * 32,
+            "retry_reconciliation": ".cw/retry-reconciliations/rt-" + "d" * 32 + ".json",
+            "retry_reconciled_at": "2026-12-18T23:59:05Z",
         }
+        (self.repo.root / ".cw/runtime/implementer-session.json").unlink(missing_ok=True)
         save_state(self.repo.root, state)
 
         with patch("cw.cli.commands.execution.readiness_is_valid", return_value=False), patch(
@@ -391,6 +402,11 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual("started", persisted["infrastructure_error"]["retry_outcome"])
         self.assertEqual(started["retry_id"], persisted["infrastructure_error"]["retry_id"])
+        self.assertNotEqual("rt-" + "d" * 32, started["retry_id"])
+        self.assertNotIn("session_id", started)
+        self.assertNotIn("session_id", persisted["infrastructure_error"])
+        self.assertNotIn("retry_reconciliation", persisted["infrastructure_error"])
+        self.assertNotIn("retry_reconciled_at", persisted["infrastructure_error"])
         self.assertEqual("retry_started", started["action"])
         code, output = self.invoke("explain", "--json")
         self.assertIn(code, {0, 1})
@@ -438,6 +454,64 @@ class CliTests(unittest.TestCase):
         self.assertEqual("VERIFICATION_COMMAND_FAILED", persisted["infrastructure_error"]["error_code"])
         self.assertFalse(persisted["infrastructure_error"]["retryable"])
         self.assertIn("Required command failed: unit-tests", persisted["last_error"])
+        audit_history(self.repo.root, self.repo.workflow, persisted)
+
+    def test_retry_reviewer_failure_records_terminal_retry_identity(self):
+        from cw.core.audit import audit_history
+
+        self.repo.artifact()
+        self.repo.ready()
+        state = self.repo.state()
+        state["status"] = WorkflowState.ERROR.value
+        state["last_error"] = "IMPLEMENTER_PROCESS_ERROR: old implementer failure"
+        state["infrastructure_error"] = {
+            "error_code": ErrorCode.IMPLEMENTER_PROCESS_ERROR.value,
+            "retryable": True,
+            "operation": "implementation",
+            "phase": self.repo.workflow.phases[0].id,
+            "occurred_at": "2026-12-19T00:00:00Z",
+        }
+        save_state(self.repo.root, state)
+        reviewer_error = CwError(
+            "reviewer transport failed",
+            ErrorCode.REVIEWER_NETWORK_ERROR,
+            "Run: cw retry",
+        )
+
+        def fail_review(*_args, **_kwargs):
+            from cw.execution.runs import load_active_run
+
+            active_run = load_active_run(self.repo.root)
+            self.assertIsNotNone(active_run)
+            self.assertEqual("review", active_run["role"])
+            self.assertTrue(active_run.get("retry_id"))
+            raise reviewer_error
+
+        with patch("cw.cli.commands.execution.readiness_is_valid", return_value=True), patch(
+            "cw.agents.reviewer.CodexAdapter.run_reviewer", side_effect=fail_review,
+        ):
+            code, output = self.invoke("retry", "--output=json")
+
+        self.assertEqual(1, code)
+        self.assertEqual("REVIEWER_NETWORK_ERROR", json.loads(output)["error"]["code"])
+        persisted = self.repo.state()
+        started = next(event for event in reversed(persisted["history"]) if event["action"] == "retry_started")
+        terminal = next(
+            event for event in reversed(persisted["history"])
+            if event.get("retry_id") == started["retry_id"]
+            and event["action"] == "retry_failed"
+        )
+        self.assertEqual(started["retry_id"], persisted["infrastructure_error"]["retry_id"])
+        self.assertEqual("failed", persisted["infrastructure_error"]["retry_outcome"])
+        self.assertEqual("REVIEWER_NETWORK_ERROR", persisted["infrastructure_error"]["error_code"])
+        self.assertNotIn("retry_reconciliation", persisted["infrastructure_error"])
+        self.assertNotIn("retry_reconciled_at", persisted["infrastructure_error"])
+        self.assertEqual("review", terminal["operation"])
+        self.assertTrue(any(
+            event.get("action") == "infrastructure_error"
+            and event.get("error_code") == "REVIEWER_NETWORK_ERROR"
+            for event in persisted["history"]
+        ))
         audit_history(self.repo.root, self.repo.workflow, persisted)
 
     def test_retry_archive_failure_persists_durable_diagnosis(self):

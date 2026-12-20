@@ -148,7 +148,8 @@ def validate_state(
         required = {"error_code", "retryable", "operation", "phase", "occurred_at"}
         retry_identity_fields = {
             "retry_id", "retry_attempt", "retry_outcome", "retry_started_operation",
-            "semantic_attempt", "revision_attempt", "session_id",
+            "semantic_attempt", "revision_attempt", "session_id", "retry_reconciliation",
+            "retry_reconciled_at",
         }
         allowed = required | {"legacy", "retry_started_at"} | retry_identity_fields
         valid_codes = {code.value for code in ErrorCode}
@@ -162,7 +163,7 @@ def validate_state(
                 and isinstance(infrastructure.get("retry_attempt"), int)
                 and not isinstance(infrastructure.get("retry_attempt"), bool)
                 and infrastructure["retry_attempt"] > 0
-                and infrastructure.get("retry_outcome") in {"started", "failed"}
+                and infrastructure.get("retry_outcome") in {"started", "failed", "interrupted"}
                 and infrastructure.get("retry_started_operation") in {
                     "review", "verification", "implementation", "planning", "codex",
                     "completion_review", "extension_planning",
@@ -179,6 +180,28 @@ def validate_state(
                         isinstance(infrastructure.get("session_id"), str)
                         and re.fullmatch(r"[0-9a-f]{32}", infrastructure["session_id"]) is not None
                     )
+                )
+                and (
+                    "retry_reconciliation" not in infrastructure
+                    or (
+                        isinstance(infrastructure.get("retry_reconciliation"), str)
+                        and infrastructure["retry_reconciliation"].startswith(".cw/retry-reconciliations/")
+                    )
+                )
+                and (
+                    "retry_reconciled_at" not in infrastructure
+                    or (
+                        isinstance(infrastructure.get("retry_reconciled_at"), str)
+                        and bool(infrastructure["retry_reconciled_at"])
+                    )
+                )
+                and (
+                    infrastructure.get("retry_outcome") == "interrupted"
+                    and isinstance(infrastructure.get("retry_reconciliation"), str)
+                    and isinstance(infrastructure.get("retry_reconciled_at"), str)
+                    or infrastructure.get("retry_outcome") != "interrupted"
+                    and "retry_reconciliation" not in infrastructure
+                    and "retry_reconciled_at" not in infrastructure
                 )
             )
         )

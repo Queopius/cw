@@ -10,7 +10,7 @@ from .errors import CwError, ErrorCode
 from .gates import validate_gate
 from .layout import validate_tree
 from .legacy_evidence import is_legacy_review, validate_legacy_review
-from .models import Workflow
+from .models import Workflow, WorkflowState
 from .recovery import retry_failure_is_retryable
 from .reviews import validate_reviewer_result
 from .schema import schema_version
@@ -21,7 +21,8 @@ AUTHORIZATION_NONCE = re.compile(r"[0-9a-f]{32}")
 EVENT_ACTIONS = {
     "approved", "human_approved", "human_review_required", "revision_required",
     "protected_path_violation", "reopened", "infrastructure_error",
-    "infrastructure_error_migrated", "retry_started", "retry_failed", "readiness_resume_started",
+    "infrastructure_error_migrated", "retry_started", "retry_failed", "retry_completed",
+    "retry_reconciled", "readiness_resume_started",
     "completion_contract_adopted", "completion_reviewed", "extension_proposed",
     "extension_approved", "extension_rejected",
     "plan_rebaseline_proposed", "plan_rebaseline_authorized",
@@ -140,11 +141,12 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
     if not isinstance(history, list):
         raise CwError("Workflow history must be a list", ErrorCode.INVALID_STATE)
     retry_starts: dict[str, dict[str, Any]] = {}
+    retry_terminals: set[str] = set()
     for index, event in enumerate(history):
         action = event.get("action") if isinstance(event, dict) else None
         phase = event.get("phase") if isinstance(event, dict) else None
         phase_valid = phase in phase_ids or (
-            action in {"retry_started", "retry_failed"}
+            action in {"retry_started", "retry_failed", "retry_completed", "retry_reconciled"}
             and event.get("operation") == "planning"
             and phase is None
         ) or (
@@ -290,6 +292,8 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             revision_attempt = event.get("revision_attempt")
             operation = event.get("operation")
             session_id = event.get("session_id")
+            supervisor_pid = event.get("supervisor_pid")
+            process_tracking = event.get("process_tracking")
             if (
                 not isinstance(retry_id, str)
                 or re.fullmatch(r"rt-[0-9a-f]{32}", retry_id) is None
@@ -312,6 +316,21 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                     and (
                         not isinstance(session_id, str)
                         or re.fullmatch(r"[0-9a-f]{32}", session_id) is None
+                    )
+                )
+                or (
+                    supervisor_pid is not None
+                    and (
+                        isinstance(supervisor_pid, bool)
+                        or not isinstance(supervisor_pid, int)
+                        or supervisor_pid <= 0
+                    )
+                )
+                or (
+                    process_tracking is not None
+                    and (
+                        process_tracking != "cw-managed-run-v1"
+                        or operation not in {"review", "verification", "implementation"}
                     )
                 )
             ):
@@ -339,7 +358,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             )
             if (
                 start is None
-                or retry_id in {item.get("retry_id") for item in history[:index] if item.get("action") == "retry_failed"}
+                or retry_id in retry_terminals
                 or event.get("phase") != start.get("phase")
                 or isinstance(retry_attempt, bool)
                 or not isinstance(retry_attempt, int)
@@ -365,6 +384,90 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 or not event["error"].startswith(error_code + ":")
             ):
                 raise CwError(f"Workflow retry failure event is inconsistent: {index}", ErrorCode.INVALID_STATE)
+            retry_terminals.add(retry_id)
+        if action == "retry_completed":
+            retry_id = event.get("retry_id")
+            start = retry_starts.get(retry_id) if isinstance(retry_id, str) else None
+            evidence = event.get("evidence")
+            result_code = event.get("result_code")
+            result_status = event.get("result_status")
+            if (
+                start is None
+                or retry_id in retry_terminals
+                or event.get("phase") != start.get("phase")
+                or event.get("operation") != start.get("operation")
+                or event.get("retry_attempt") != start.get("retry_attempt")
+                or event.get("session_id") != start.get("session_id")
+                or isinstance(result_code, bool)
+                or not isinstance(result_code, int)
+                or result_code < 0
+                or not isinstance(result_status, str)
+                or result_status not in {status.value for status in WorkflowState}
+                or not isinstance(evidence, dict)
+                or set(evidence) - {"last_review", "last_gate", "readiness"}
+            ):
+                raise CwError(f"Workflow retry completion event is inconsistent: {index}", ErrorCode.INVALID_STATE)
+            for evidence_item in evidence.values():
+                if (
+                    not isinstance(evidence_item, dict)
+                    or set(evidence_item) != {"reference", "sha256"}
+                    or not isinstance(evidence_item.get("reference"), str)
+                    or not isinstance(evidence_item.get("sha256"), str)
+                    or SHA256.fullmatch(evidence_item["sha256"]) is None
+                ):
+                    raise CwError(f"Workflow retry completion evidence is invalid: {index}", ErrorCode.INVALID_STATE)
+                evidence_path = safe_project_path(root, evidence_item["reference"], must_exist=True)
+                if evidence_path.is_symlink() or sha256_file(evidence_path) != evidence_item["sha256"]:
+                    raise CwError(f"Workflow retry completion evidence changed: {index}", ErrorCode.INTEGRITY_ERROR)
+            retry_terminals.add(retry_id)
+        if action == "retry_reconciled":
+            retry_id = event.get("retry_id")
+            start = retry_starts.get(retry_id) if isinstance(retry_id, str) else None
+            reference = event.get("receipt")
+            digest = event.get("receipt_sha256")
+            authorization_sha256 = event.get("authorization_sha256")
+            if (
+                start is None
+                or retry_id in retry_terminals
+                or event.get("phase") != start.get("phase")
+                or event.get("operation") != start.get("operation")
+                or event.get("retry_attempt") != start.get("retry_attempt")
+                or event.get("disposition") != "interrupted"
+                or not isinstance(event.get("reason"), str)
+                or not event["reason"].strip()
+                or not isinstance(reference, str)
+                or not isinstance(digest, str)
+                or SHA256.fullmatch(digest) is None
+                or not isinstance(authorization_sha256, str)
+                or SHA256.fullmatch(authorization_sha256) is None
+            ):
+                raise CwError(f"Workflow retry reconciliation event is invalid: {index}", ErrorCode.INVALID_STATE)
+            from .retry_reconciliation import validate_retry_reconciliation_receipt
+
+            receipt = validate_retry_reconciliation_receipt(
+                root,
+                reference,
+                digest,
+                retry_id=retry_id,
+                retry_attempt=int(start["retry_attempt"]),
+                operation=str(start["operation"]),
+                phase=start.get("phase"),
+            )
+            start_index = next(
+                (position for position, item in enumerate(history)
+                 if isinstance(item, dict)
+                 and item.get("action") == "retry_started"
+                 and item.get("retry_id") == retry_id),
+                None,
+            )
+            if (
+                receipt.get("workflow_id") != workflow.id
+                or receipt.get("reason") != event.get("reason")
+                or receipt.get("retry_start_index") != start_index
+                or receipt.get("authorization_sha256") != authorization_sha256
+            ):
+                raise CwError(f"Workflow retry reconciliation receipt is inconsistent: {index}", ErrorCode.INVALID_STATE)
+            retry_terminals.add(retry_id)
         if action == "plan_rebaseline_proposed":
             from .revisions import load_proposal, proposal_path
 
@@ -597,6 +700,50 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                     or grant_sha256 != event.get("authorization_sha256")
                 ):
                     raise CwError(f"Active plan amendment authorization evidence is inconsistent: {index}", ErrorCode.INVALID_STATE)
+    infrastructure = state.get("infrastructure_error")
+    if isinstance(infrastructure, dict):
+        retry_outcome = infrastructure.get("retry_outcome")
+        has_reconciliation_reference = any(
+            key in infrastructure for key in ("retry_reconciliation", "retry_reconciled_at")
+        )
+        if retry_outcome == "interrupted":
+            retry_id = infrastructure.get("retry_id")
+            start = retry_starts.get(retry_id) if isinstance(retry_id, str) else None
+            reconciliation_event = next(
+                (
+                    event for event in history
+                    if isinstance(event, dict)
+                    and event.get("action") == "retry_reconciled"
+                    and event.get("retry_id") == retry_id
+                ),
+                None,
+            )
+            if (
+                not isinstance(retry_id, str)
+                or start is None
+                or reconciliation_event is None
+                or infrastructure.get("retry_attempt") != start.get("retry_attempt")
+                or infrastructure.get("retry_started_operation") != start.get("operation")
+                or infrastructure.get("retry_started_at") != start.get("timestamp")
+                or infrastructure.get("phase") != start.get("phase")
+                or infrastructure.get("semantic_attempt") != start.get("semantic_attempt")
+                or infrastructure.get("revision_attempt") != start.get("revision_attempt")
+                or infrastructure.get("session_id") != start.get("session_id")
+                or reconciliation_event.get("retry_attempt") != start.get("retry_attempt")
+                or reconciliation_event.get("operation") != start.get("operation")
+                or reconciliation_event.get("phase") != start.get("phase")
+                or infrastructure.get("retry_reconciliation") != reconciliation_event.get("receipt")
+                or infrastructure.get("retry_reconciled_at") != reconciliation_event.get("timestamp")
+            ):
+                raise CwError(
+                    "Durable retry reconciliation diagnostic does not match history",
+                    ErrorCode.INVALID_STATE,
+                )
+        elif has_reconciliation_reference:
+            raise CwError(
+                "Retry reconciliation diagnostic is attached to a non-interrupted retry",
+                ErrorCode.INVALID_STATE,
+            )
     from .completion import audit_completion_history
     from .plan_amendment import audit_evidence_supersessions
     from .rebaseline_recovery import _validate_recovery_receipts
