@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from cw.core.content_inventory import (
     InventoryLimits,
     InventoryReferenceEntry,
     inventory_content_tree,
+    read_content_metadata,
     reference_manifest_sha256,
 )
 
@@ -192,6 +194,52 @@ class ContentInventoryTests(unittest.TestCase):
         self.assertEqual("COMPLETE", result["status"])
         self.assertEqual("INVALID", result["reference"]["status"])
         self.assertEqual("UNKNOWN", result["comparison"]["status"])
+
+    def test_file_digest_sink_streams_raw_hash_without_changing_evidence(self) -> None:
+        self.require_safe_walk()
+        root = self.tree()
+        (root / "a").write_bytes(b"first")
+        (root / "nested").mkdir()
+        (root / "nested" / "b").write_bytes(b"second")
+        observed: list[tuple[str, str]] = []
+
+        result = inventory_content_tree(root, root_reference="fixture", file_digest_sink=lambda path, digest: observed.append((path, digest)))
+
+        self.assertEqual("COMPLETE", result["status"])
+        self.assertEqual(
+            [("a", hashlib.sha256(b"first").hexdigest()), ("nested/b", hashlib.sha256(b"second").hexdigest())],
+            observed,
+        )
+        self.assertNotIn("file_digest_sink", result)
+
+    def test_file_digest_sink_failure_fails_closed(self) -> None:
+        self.require_safe_walk()
+        root = self.tree()
+        (root / "a").write_bytes(b"content")
+
+        def fail(_path: str, _digest: str) -> None:
+            raise RuntimeError("fixture recorder failure")
+
+        result = inventory_content_tree(root, root_reference="fixture", file_digest_sink=fail)
+
+        self.assertEqual("UNKNOWN", result["status"])
+        self.assertEqual("file_digest_sink_failed", result["errors"]["samples"][0]["code"])
+
+    def test_bounded_metadata_reader_rejects_unsafe_paths_and_links(self) -> None:
+        root = self.tree()
+        (root / "metadata.toml").write_bytes(b"[package]\nname = 'fixture'\n")
+        read = read_content_metadata(root, "metadata.toml", max_bytes=128)
+        self.assertEqual("COMPLETE", read["status"])
+        self.assertEqual(b"[package]\nname = 'fixture'\n", read["content"])
+        self.assertEqual("NOT_ESTABLISHED", read["external_writer_exclusion"])
+        with self.assertRaises(ValueError):
+            read_content_metadata(root, "../outside")
+        with self.assertRaises(ValueError):
+            read_content_metadata(root, "metadata.toml", max_bytes=16 * 1024 * 1024 + 1)
+        if self.safe_walk:
+            (root / "linked.toml").symlink_to(root / "metadata.toml")
+            linked = read_content_metadata(root, "linked.toml")
+            self.assertNotEqual("COMPLETE", linked["status"])
 
     def test_symlink_hardlink_and_special_files_are_rejected(self) -> None:
         self.require_safe_walk()

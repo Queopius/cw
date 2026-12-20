@@ -29,6 +29,7 @@ _MAX_FILE_BYTES = 1 * 1024 * 1024 * 1024
 _MAX_TOTAL_BYTES = 16 * 1024 * 1024 * 1024
 _MAX_PENDING_NAME_WEIGHT_BYTES = 64 * 1024 * 1024
 _MAX_DIFFERENCE_SAMPLES = 100
+_MAX_METADATA_FILE_BYTES = 16 * 1024 * 1024
 
 EntryKind = Literal["file", "directory"]
 
@@ -318,10 +319,12 @@ class _InventoryRun:
         limits: InventoryLimits,
         reference: _ReferenceCursor | None,
         entry_sink: Callable[[InventoryReferenceEntry], None] | None,
+        file_digest_sink: Callable[[str, str], None] | None,
     ) -> None:
         self.limits = limits
         self.reference = reference
         self.entry_sink = entry_sink
+        self.file_digest_sink = file_digest_sink
         self.entry_count = 0  # Descendants of the root; the root is reported separately.
         self.file_count = 0
         self.directory_count = 0
@@ -519,11 +522,17 @@ class _InventoryRun:
             after = os.fstat(file_fd)
             if self._stat_identity(before) != self._stat_identity(after) or read_size != after.st_size:
                 raise _InventoryFailure("file_changed_during_read", path)
+            content_sha256 = content_hash.hexdigest()
+            if self.file_digest_sink is not None:
+                try:
+                    self.file_digest_sink(path, content_sha256)
+                except Exception as exc:
+                    raise _InventoryFailure("file_digest_sink_failed", path, unknown=True) from exc
             mode = stat.S_IMODE(after.st_mode)
             node_hash = self._node_hash(
                 kind="file", mode=mode, size_bytes=read_size, entry_count=1,
                 file_count=1, directory_count=0,
-                content_sha256=content_hash.hexdigest(),
+                content_sha256=content_sha256,
             )
             self.bytes_hashed += read_size
             self.file_count += 1
@@ -639,6 +648,106 @@ def _open_directory_without_symlinks(path: Path) -> int:
             os.close(current_fd)
 
 
+def read_content_metadata(root: Path, relative_path: str, *, max_bytes: int = _MAX_METADATA_FILE_BYTES) -> dict[str, Any]:
+    """Read one bounded metadata file through the inventory's no-follow rules.
+
+    The returned content is for a trusted internal parser and must not be copied
+    into public evidence. Hashes identify the bytes; they do not authenticate
+    the file or establish external-writer exclusion.
+    """
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 1 <= max_bytes <= _MAX_METADATA_FILE_BYTES:
+        raise ValueError("metadata file byte limit is invalid")
+    try:
+        _validate_reference_path(relative_path)
+    except _ReferenceFailure as exc:
+        raise ValueError("metadata file path is invalid") from exc
+    if (
+        os.open not in os.supports_dir_fd
+        or not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+    ):
+        return {"schema": "cw.content-file.v1", "status": "INCOMPLETE", "diagnostic_code": "safe_descriptor_open_unsupported", "content": None}
+    try:
+        canonical_root = root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return {
+            "schema": "cw.content-file.v1",
+            "status": "UNKNOWN",
+            "diagnostic_code": "metadata_root_unavailable",
+            "content": None,
+        }
+    if root != canonical_root:
+        return {"status": "INCOMPLETE", "diagnostic_code": "root_not_canonical", "content": None}
+    try:
+        root_fd = _open_directory_without_symlinks(canonical_root)
+    except OSError:
+        return {"schema": "cw.content-file.v1", "status": "UNKNOWN", "diagnostic_code": "metadata_root_open_failed", "content": None}
+    opened = [root_fd]
+    try:
+        root_metadata = os.fstat(root_fd)
+        components = relative_path.split("/")
+        parent_fd = root_fd
+        for component in components[:-1]:
+            descriptor = os.open(
+                component,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=parent_fd,
+            )
+            opened.append(descriptor)
+            metadata = os.fstat(descriptor)
+            if not stat.S_ISDIR(metadata.st_mode) or metadata.st_dev != root_metadata.st_dev:
+                return {"status": "INCOMPLETE", "diagnostic_code": "metadata_path_boundary", "content": None}
+            parent_fd = descriptor
+        descriptor = os.open(
+            components[-1],
+            os.O_RDONLY | getattr(os, "O_BINARY", 0) | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=parent_fd,
+        )
+        opened.append(descriptor)
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_dev != root_metadata.st_dev:
+            return {"status": "INCOMPLETE", "diagnostic_code": "metadata_file_type_or_boundary", "content": None}
+        if before.st_size < 0 or before.st_size > max_bytes:
+            return {"status": "INCOMPLETE", "diagnostic_code": "metadata_file_limit", "content": None}
+        content = bytearray()
+        while True:
+            remaining = max_bytes - len(content)
+            chunk = os.read(descriptor, min(_READ_CHUNK_BYTES, max(1, remaining + 1)))
+            if not chunk:
+                break
+            content.extend(chunk)
+            if len(content) > max_bytes:
+                return {"status": "INCOMPLETE", "diagnostic_code": "metadata_file_limit", "content": None}
+        after = os.fstat(descriptor)
+        if _InventoryRun._stat_identity(before) != _InventoryRun._stat_identity(after) or len(content) != after.st_size:
+            return {"status": "INCOMPLETE", "diagnostic_code": "metadata_file_changed", "content": None}
+        raw = bytes(content)
+        return {
+            "schema": "cw.content-file.v1",
+            "status": "COMPLETE",
+            "diagnostic_code": None,
+            "path": relative_path,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "size_bytes": len(raw),
+            "mode": stat.S_IMODE(after.st_mode),
+            "identity": {"device": after.st_dev, "inode": after.st_ino},
+            "content": raw,
+            "external_writer_exclusion": "NOT_ESTABLISHED",
+        }
+    except OSError as exc:
+        return {
+            "schema": "cw.content-file.v1",
+            "status": "INCOMPLETE" if _is_namespace_race(exc) else "UNKNOWN",
+            "diagnostic_code": "metadata_path_race" if _is_namespace_race(exc) else "metadata_read_failed",
+            "content": None,
+        }
+    finally:
+        for descriptor in reversed(opened):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+
+
 def inventory_content_tree(
     root: Path,
     *,
@@ -648,12 +757,17 @@ def inventory_content_tree(
     expected_reference_sha256: str | None = None,
     expected_root_sha256: str | None = None,
     entry_sink: Callable[[InventoryReferenceEntry], None] | None = None,
+    file_digest_sink: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Inventory a tree with bounded memory, descriptor-relative reads and no temp files.
 
     ``entry_sink`` is an internal trusted streaming recorder. It receives each
     non-root entry in canonical post-order and must not mutate the tree. A
     recorder failure invalidates the run.
+    ``file_digest_sink`` is an internal trusted streaming recorder. It receives
+    each regular file's relative path and raw SHA-256 after a stable read; it
+    does not change the public evidence schema. A recorder failure makes the
+    run ``UNKNOWN``.
 
     ``COMPLETE`` means traversal and hashing completed without a detected
     mutation. It does not prove external-writer exclusion, authenticity,
@@ -736,7 +850,7 @@ def inventory_content_tree(
         if expected_entries is not None
         else None
     )
-    run = _InventoryRun(limits, reference, entry_sink)
+    run = _InventoryRun(limits, reference, entry_sink, file_digest_sink)
     root_sha256: str | None = None
     initial_root: os.stat_result | None = None
     try:

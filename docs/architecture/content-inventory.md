@@ -263,35 +263,160 @@ scope; the reviewer did not run tests. A dedicated watchdog regression was
 then added and passed separately. The production implementation was unchanged
 after that review.
 
-## C1.5.6-B.3 recommendation
+## C1.5.6-B.3 Cargo snapshot adapter (internal candidate)
 
-Before a Cargo adapter, establish an independently trusted reference for the
-resolved package sources. Cargo manifests and `Cargo.lock` describe dependency
-resolution inputs; a local vendor directory and its local checksum metadata
-can identify bytes but cannot, by themselves, authenticate those bytes. The
-spike should separately test registry packages, Git sources, path dependencies,
-patches/overrides, workspace members, and additional vendor files without
-executing Cargo, downloading packages, or running dependency scripts.
+`cw.checks.cargo_vendor_inventory.verify_cargo_vendor_snapshot` is a closed,
+read-only adapter over the generic tree engine. It has no CLI, preflight,
+Artifact Adoption, readiness, review, gate, or Completion integration. Its
+`cw.cargo-vendor-inventory.v1` result is internal technical evidence only.
 
-The next decision should select an acceptable trust root and supported source
-classes. Only then should a closed, versioned Cargo adapter be proposed to
-parse approved manifests/lockfiles, validate source identities and every
-vendored file against that trust root, report extra/modified/missing files,
-and state explicitly which cases remain `UNKNOWN`. Dependency closure and
-offline availability must remain separate results. If a trustworthy root or
-complete coverage cannot be demonstrated, do not implement an adapter that
-returns a false `PASS`.
+The supported static subset is intentionally narrow:
 
-## Limits and next research
+- One non-workspace package with simple string dependency requirements from a
+  bounded SemVer subset (no path/table specs, features, or target sections).
+- Cargo lock format version 4, one root package, and registry packages from
+  the canonical crates.io index only.
+- A project-local `.cargo/config.toml` containing only source replacement from
+  crates.io to one relative vendor directory.
+- No Cargo environment overrides (except `CARGO_HOME`), no additional
+  effective Cargo config files, and no symlinked config paths.
+- Every locked registry package has one matching vendor directory and a
+  `.cargo-checksum.json` whose package checksum matches the lock entry. The
+  checksum file list must exactly cover the package files and each listed
+  digest must match bytes observed by the same generic inventory traversal.
+- Project metadata and vendor tree match a separately supplied reference,
+  including the full vendor tree digest and canonical entry manifest.
 
-This inventory does not interpret Cargo manifests or lockfiles, validate
-package checksums against an independent trust root, resolve local patches,
-classify vendored code, establish authenticity, or prove offline closure. It
-does not integrate with Artifact Adoption or alter existing fail-closed scope
-rules. Same-device mounts and external-writer exclusion remain environmental
-preconditions. These limitations are inputs to C1.5.6-B.3, which must establish
-a trust-root model before considering a Cargo adapter.
+Workspaces, target-specific or feature declarations, patches, replacements,
+path/Git/non-crates.io dependencies, alternate lock formats, additional Cargo
+configuration, and unknown metadata remain `UNSUPPORTED` or `UNKNOWN`. A
+missing parser or reference, incomplete tree, stale reference, unsafe path,
+checksum mismatch, or inventory limit cannot produce `COMPLETE`.
 
-The design supports future adapters only as separate, closed, versioned
-components. It does not declare support for Cargo, Composer, npm, Go, Python,
-Maven, Gradle, NuGet, Conan, vcpkg, or any other ecosystem.
+The caller supplies both the reference document and its expected digest from
+outside the project tree. The adapter verifies byte/digest equality; it has no
+signature, authorization store, or trusted-key mechanism. Consequently a
+matching reference means only that the observed bytes match the supplied
+reference. It does not establish who authorized that reference. A hash is
+identity evidence, not authenticity, author identity, or provenance.
+
+Before canonical reference hashing, the adapter copies a bounded snapshot of
+the exact reference fields and at most 10,000 package records. The serialized
+reference body is capped at 8 MiB. Later caller mutation cannot change the
+snapshot being compared. Package names, versions, digests, identifiers and
+paths also have field-level limits; this bounds reference hashing before JSON
+serialization rather than relying on a post-allocation size check.
+
+The output keeps these properties separate: static compatibility and checksum
+coverage may match; authenticity and provenance remain `NOT_ASSESSED`; Cargo
+dependency resolution is not executed; availability and offline closure stay
+`UNKNOWN`. No command, install, script, network request, or AI call occurs.
+The adapter cannot approve a candidate or change workflow authority.
+
+For Python 3.10, the package metadata declares `tomli` as a conditional runtime
+dependency because the standard library TOML parser starts in Python 3.11.
+No dependency was installed during this work. If the parser is unavailable,
+the adapter reports `UNKNOWN` rather than implementing a partial TOML parser.
+
+The generic engine gained an internal streaming file-digest callback so a
+closed adapter can check per-file checksum maps during the original read pass.
+The callback does not change `cw.content-inventory.v1` output. A callback
+failure makes the inventory `UNKNOWN`; callers must discard partial records.
+
+### Trust-property distinctions
+
+| Property | B.3 result | What is established |
+| --- | --- | --- |
+| Classification | Narrow static subset | Parsed metadata fits the explicitly supported form. |
+| Identity/integrity | Match or mismatch | Observed project/vendor bytes match supplied digest references. |
+| Checksum coverage | Match or mismatch | `.cargo-checksum.json` entries cover the scanned package files and agree with their observed SHA-256 values. |
+| Authenticity | `NOT_ASSESSED` | No trusted signature or identity system is present. |
+| Provenance | `NOT_ASSESSED` | The adapter cannot establish who produced the reference or vendor tree. |
+| Compatibility | Narrow static subset only | Static source replacement and package directory forms match; Cargo resolution itself is not run. |
+| Reproducibility | `NOT_ASSESSED` | No Cargo invocation or independent rebuild is performed. |
+| Availability/offline closure | `UNKNOWN` | Cache contents, source retrieval, target/features, build scripts, and effective toolchain are not proven. |
+
+Even where local Cargo checksums and package checksums agree, the same tree
+could have been changed together with those checksums. The external expected
+reference detects such a rewrite only if the expected digest is itself
+obtained from an independently trusted source; the adapter cannot establish
+that fact. Same-device mounts, atomic snapshotting, and external-writer
+exclusion remain unproven environmental preconditions.
+
+### C1.5.6-B.3 validation and limits
+
+Synthetic fixtures cover exact matching, added/missing/modified files,
+coordinated local content/checksum changes, stale references, malformed and
+unsupported metadata, workspaces/patches/features, ambiguous config, unsafe
+checksum paths, incomplete checksum maps, resource limits, absent parser, and
+absence of a trust reference. These tests demonstrate adapter behavior, not a
+real Cargo project, authenticated supply chain, or offline installability.
+
+No production Cargo project or registry was consulted. The adapter does not
+support all valid Cargo projects, does not verify registry archives against
+an independently authenticated registry record, and does not resolve lockfile
+dependency edges. Do not treat `COMPLETE` as Cargo build readiness, an
+Artifact Adoption scope exemption, or workflow acceptance. No adapter for
+Composer, npm, Go, Python, Maven, Gradle, NuGet, Conan, or vcpkg is implemented.
+
+## Quality attributes and engineering requirements — B.3
+
+- **Q-SEC:** The adapter is read-only, rejects unsafe paths and unsupported
+  config/source forms, checks the complete vendor tree against an external
+  reference, and grants no workflow authority. The trust reference itself is
+  not authenticated; this remains a blocking limit wherever authenticity is
+  required.
+- **Q-PERF:** The generic tree is read once for node and raw file hashes. The
+  adapter bounds metadata to 8 MiB per file, 32 MiB total, 10,000 lock
+  packages, and 100,000 checksum entries, in addition to generic inventory
+  limits. No B.3 benchmark is claimed; B.2 timings do not cover the added
+  callback or Cargo adapter.
+- **Q-ECO:** No AI, Cargo process, build, install, download, or network access
+  is used. No monetary saving is claimed. Python 3.10 uses a declared
+  conditional TOML parser dependency, but package installation was not run.
+- **Q-RES:** Unknown, unsupported, stale, malformed, incomplete, and limit
+  results fail closed. No workflow state is mutated; callback failure
+  invalidates the scan.
+- **ENG-01/02/03:** The Cargo parser is isolated from the generic engine; the
+  small internal digest callback reuses the already-read bytes and avoids a
+  second file walk.
+- **ENG-04/05/06:** Cargo parsing is a separate closed adapter with fixed
+  paths/fields and no project commands. Other technology adapters remain
+  unimplemented.
+- **ENG-07/08:** Evidence is technical only and tests are deterministic
+  synthetic fixtures. The full local acceptance run passed (1,255 tests,
+  2 skips); an independent static review found no remaining blocking findings
+  and did not execute tests. B.3 is `PASS_LOCAL` only for this narrow synthetic
+  subset, not for an authenticated Cargo supply chain or offline closure.
+
+The B.2 measurements were preserved without rerunning during this draft. The
+generic engine source changed to add the digest callback, so the recorded B.2
+engine hash and timing evidence no longer identify the current implementation;
+the B.2 figures remain historical observations, not current-engine results.
+
+After that engine change, the generic harness was rerun three times for each
+of its six existing fixtures. The 18 raw runs are preserved in
+`benchmarks/content-inventory-b3-linux-cpython310.json`; the harness did not
+exercise a callback and did not inventory a Cargo tree. Times are worker-only.
+RSS is the maximum worker `ru_maxrss`; PSS is the largest process-tree sample
+at 20 ms intervals, so it can miss shorter peaks. The process tree contained
+one process in every run; fixture creation and the parent sampler are separate.
+
+| Fixture | Median worker wall / CPU (s) | Maximum worker RSS | Sampled tree PSS maximum | Runs |
+| --- | ---: | ---: | ---: | ---: |
+| 100 small files | 0.0042 / 0.0042 | 19.8 MiB | 11.6 MiB | 3/3 complete |
+| 1,000 small files | 0.0417 / 0.0385 | 19.9 MiB | 11.7 MiB | 3/3 complete |
+| 10,000 small files | 0.3635 / 0.3627 | 20.6 MiB | 12.4 MiB | 3/3 complete |
+| 21,070 small files | 0.7988 / 0.7988 | 21.2 MiB | 13.2 MiB | 3/3 complete |
+| 100,000 small files | 5.5790 / 5.5786 | 27.3 MiB | 18.9 MiB | 3/3 complete |
+| 8 × 8 MiB files | 0.1676 / 0.1676 | 36.3 MiB | 11.7 MiB | 3/3 complete |
+
+The 100,000-file worker times were 5.723, 5.579, and 4.009 seconds. This is
+slower at the median than the three historical B.2 runs (3.932 seconds), with
+overlapping memory observations and substantial within-sample variation. The
+three-run local sample cannot attribute that difference to the optional
+callback branch or distinguish it from host/cache variability. Treat it as an
+observed performance question, not a measured regression or improvement. No
+RSS/PSS for the Cargo adapter itself, full CW process, other platform, cold
+cache, or external writer is available. The B.2 experimental memory figures
+remain non-normative.
