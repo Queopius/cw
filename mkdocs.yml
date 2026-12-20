@@ -58,6 +58,7 @@ nav:
       - Plan Revisions: plan-revisions.md
       - Plan Rebaseline Recovery: operations/plan-rebaseline-recovery.md
       - Completion Contracts: completion-contracts.md
+      - Bounded Content Inventory (internal candidate): architecture/content-inventory.md
       - Release Governance: governance.md
       - Governance Exceptions: operations/governance-exceptions.md
   - Operations & Recovery:

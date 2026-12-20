@@ -30,6 +30,7 @@
     "adr/0011-plan-revision-identity.md",
     "adr/0012-review-supersession.md",
     "architecture.md",
+    "architecture/content-inventory.md",
     "architecture/quality-attributes.md",
     "assets/brand/README.md",
     "auth0-staging.md",
@@ -127,6 +128,7 @@
     "adr/0011-plan-revision-identity.md",
     "adr/0012-review-supersession.md",
     "architecture.md",
+    "architecture/content-inventory.md",
     "architecture/quality-attributes.md",
     "assets/brand/README.md",
     "auth0-staging.md",
@@ -275,6 +277,9 @@
         },
         {
           "Completion Contracts": "completion-contracts.md"
+        },
+        {
+          "Bounded Content Inventory (internal candidate)": "architecture/content-inventory.md"
         },
         {
           "Release Governance": "governance.md"
