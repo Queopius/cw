@@ -122,6 +122,81 @@ class SemanticReviewEvidenceBundleTests(unittest.TestCase):
         self.assertEqual("Additional reviewed context.\n", payload["observed_changes"][0]["content"])
         self.assertIn("docs/extra.md", bundle.artifact_paths)
 
+    def test_malformed_hierarchical_reference_fails_closed(self) -> None:
+        extra = self.repo.root / "docs" / "extra.md"
+        extra.write_text("Reviewed fixture content.\n", encoding="utf-8")
+        phase, readiness, reference, receipt = self.validated_materials()
+        candidate_reference = {
+            "reference_id": "gcr-" + "a" * 64,
+            "reference_record_sha256": "sha256:" + "a" * 64,
+            "reference_receipt_sha256": "sha256:" + "b" * 64,
+            "reference_sha256": "sha256:" + "c" * 64,
+            "reference_manifest_sha256": "sha256:" + "d" * 64,
+            "root_sha256": "sha256:" + "e" * 64,
+            "vendor_path": "docs/vendor",
+            "inventory_status": "COMPLETE",
+            "file_count": 1,
+            "comparison": [],
+            "authorization": "EXACT_GOVERNED_REFERENCE",
+            "authenticity": "NOT_ASSESSED",
+            "provenance": "NOT_ASSESSED",
+            "offline_closure": "UNKNOWN",
+            "authority_effect": "none",
+        }
+
+        with self.assertRaises(CwError) as raised:
+            build_semantic_review_evidence_bundle(
+                self.repo.root,
+                self.repo.workflow,
+                phase,
+                readiness,
+                reference,
+                receipt,
+                observed_changes=[{
+                    "path": "docs/extra.md",
+                    "kind": "added",
+                    "sha256": sha256_file(extra),
+                }],
+                candidate_content_references=[candidate_reference],
+            )
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, raised.exception.code)
+
+    def test_oversized_review_prompt_is_rejected_before_reviewer_or_state_transition(self) -> None:
+        from unittest.mock import patch
+
+        import cw.agents.reviewer as reviewer_module
+        from cw.adapters.prompt_transport import MAX_PROMPT_BYTES
+        from cw.core.state import load_state
+
+        class NoCallAdapter:
+            calls = 0
+
+            def run_reviewer(self, root, prompt, schema, timeout):
+                self.calls += 1
+                raise AssertionError("oversized reviewer prompt reached an adapter")
+
+        oversized = SemanticReviewEvidenceBundle(
+            canonical_json="x" * MAX_PROMPT_BYTES,
+            sha256="sha256:" + "a" * 64,
+            artifact_paths=(),
+        )
+        adapter = NoCallAdapter()
+        state_sha_before = sha256_file(self.repo.root / ".cw/state.json")
+
+        with patch.object(reviewer_module, "build_semantic_review_evidence_bundle", return_value=oversized), \
+             self.assertRaises(CwError) as raised:
+            run_review(
+                self.repo.root,
+                self.repo.workflow,
+                self.repo.workflow.phases[0],
+                load_state(self.repo.root),
+                adapter=adapter,
+            )
+
+        self.assertEqual(ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR, raised.exception.code)
+        self.assertEqual(0, adapter.calls)
+        self.assertEqual(state_sha_before, sha256_file(self.repo.root / ".cw/state.json"))
+
     def test_supplemental_secret_like_content_blocks_review_without_leaking_value(self) -> None:
         extra = self.repo.root / "docs" / "extra.md"
         extra.write_text("api_key = local-private-value\n", encoding="utf-8")

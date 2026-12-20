@@ -103,6 +103,7 @@ def regenerate_adopted_readiness(
     if not validation.passed or validation.receipt is None:
         raise CwError("Adopted candidate has no successful deterministic validation", ErrorCode.INVALID_STATE)
     from cw.core.artifact_adoption import (
+        _adoption_content_reference_ids,
         active_candidate,
         build_candidate_inventory,
         candidate_context,
@@ -115,7 +116,11 @@ def regenerate_adopted_readiness(
         "schema_version": 2,
         **({"session_id": session["session_id"]} if (session := load_session(root, workflow, phase)) is not None else {}),
         "candidate_context": candidate_context(
-            current, build_candidate_inventory(root, workflow, state, phase)["inventory_sha256"],
+            current,
+            build_candidate_inventory(
+                root, workflow, state, phase,
+                content_reference_ids=_adoption_content_reference_ids(root, current),
+            )["inventory_sha256"],
         ),
         "phase": phase.id,
         "status": "READY_FOR_REVIEW",

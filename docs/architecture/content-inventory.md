@@ -4,13 +4,15 @@
 
 This document describes the internal `cw.content-inventory.v1` engine
 introduced during C1.5.6-B.2 and the closed Cargo snapshot adapter from B.3.
-The engine remains an internal evidence format and is not connected to
-Artifact Adoption, readiness, reviews, gates, or Completion. B.4.1 adds a
-separate governed-reference record that binds a B.3 Cargo snapshot and its
-hierarchical entries to an exact existing phase scope. It does not yet compare
-an adopted candidate through Artifact Adoption. The engine and reference
-record measure or identify content; they do not establish authenticity or
-provenance, writer exclusivity, or offline dependency closure. See
+The engine remains an internal evidence format. B.4.1 adds a separate
+governed-reference record that binds a B.3 Cargo snapshot and its hierarchical
+entries to an exact existing phase scope. B.4.2 lets Artifact Adoption
+explicitly select that current reference for a complete hierarchical
+comparison. This connects identity evidence to an adoption proposal; it does
+not connect inventory success to readiness, reviews, gates, or Completion.
+The engine and reference record measure or identify content; they do not
+establish authenticity or provenance, writer exclusivity, or offline
+dependency closure. See
 [Governed content references](../operations-recovery/governed-content-references.md)
 for the B.4.1 authorization boundary.
 
@@ -271,9 +273,11 @@ after that review.
 ## C1.5.6-B.3 Cargo snapshot adapter (internal candidate)
 
 `cw.checks.cargo_vendor_inventory.verify_cargo_vendor_snapshot` is a closed,
-read-only adapter over the generic tree engine. It has no CLI, preflight,
-Artifact Adoption, readiness, review, gate, or Completion integration. Its
-`cw.cargo-vendor-inventory.v1` result is internal technical evidence only.
+read-only adapter over the generic tree engine. It has no standalone CLI,
+preflight, readiness, review, gate, or Completion authority. B.4.2 invokes it
+only when an adoption proposal explicitly selects a current governed Cargo
+reference. Its `cw.cargo-vendor-inventory.v1` result remains technical
+evidence, not a dependency trust decision.
 
 The supported static subset is intentionally narrow:
 

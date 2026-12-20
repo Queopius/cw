@@ -106,16 +106,20 @@ These are separate properties:
   operator-provided source claim does not prove who produced the reference.
 - **Coverage:** the reference manifest must be complete and internally
   consistent within the declared supported subset and resource limits.
-- **Compatibility:** this phase binds the reference to the current plan scope;
-  it does not yet integrate the reference with candidate adoption.
+- **Compatibility:** the record binds the reference to the current plan scope.
+  Artifact Adoption may separately select its exact ID; Core then revalidates
+  the record and compares every current vendor entry before binding its digest
+  to the adoption proposal. Neither step widens the approved plan scope.
 - **Offline closure:** not assessed. Neither Cargo metadata nor a vendor
   checksum proves that every required dependency is available or usable
   offline.
 
 Unknown, unsupported, stale or incomplete required evidence must not be used
 as a positive comparison. The reference is not an approval of dependency
-trust. Do not treat it as a license to exclude content from inventory or
-review.
+trust. Artifact Adoption uses it only as an exact hierarchical comparison
+baseline. Every referenced file remains in the semantic review bundle as
+path, hash and actual content; the reference does not exclude it from review.
+Authenticity, provenance and offline closure remain unassessed.
 
 ## Structured contracts
 

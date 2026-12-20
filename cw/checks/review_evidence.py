@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -14,6 +15,7 @@ from cw.core.models import Phase, Workflow
 from cw.core.utils import load_json, safe_project_path, sha256_bytes, sha256_file
 
 EVIDENCE_BUNDLE_SCHEMA = "cw.semantic-review-evidence.v1"
+HIERARCHICAL_EVIDENCE_BUNDLE_SCHEMA = "cw.semantic-review-evidence.v2"
 COMPLETION_EVIDENCE_BUNDLE_SCHEMA = "cw.completion-review-evidence.v1"
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_BUNDLE_ARTIFACT_BYTES = 4_194_304
@@ -308,6 +310,7 @@ def build_semantic_review_evidence_bundle(
     receipt: dict[str, Any],
     *,
     observed_changes: list[dict[str, Any]] | None = None,
+    candidate_content_references: list[dict[str, Any]] | None = None,
     max_file_bytes: int = MAX_ARTIFACT_BYTES,
     max_total_bytes: int = MAX_BUNDLE_ARTIFACT_BYTES,
 ) -> SemanticReviewEvidenceBundle:
@@ -353,6 +356,53 @@ def build_semantic_review_evidence_bundle(
 
     supplemental: list[dict[str, Any]] = []
     supplemental_paths: list[str] = []
+    content_references = candidate_content_references or []
+    if not isinstance(content_references, list) or len(content_references) > 1:
+        raise _unavailable("candidate_content_reference_inventory_invalid")
+    for reference in content_references:
+        comparison = reference.get("comparison") if isinstance(reference, dict) else None
+        file_count = reference.get("file_count") if isinstance(reference, dict) else None
+        if (
+            not isinstance(reference, dict)
+            or reference.get("inventory_status") != "COMPLETE"
+            or not isinstance(comparison, dict)
+            or comparison.get("status") != "MATCH"
+            or comparison.get("root_matches") is not True
+            or any(
+                type(comparison.get(key)) is not int or comparison[key] != 0
+                for key in ("additional_count", "missing_count", "modified_count")
+            )
+            or reference.get("authorization") != "EXACT_GOVERNED_REFERENCE"
+            or reference.get("authenticity") != "NOT_ASSESSED"
+            or reference.get("provenance") != "NOT_ASSESSED"
+            or reference.get("offline_closure") != "UNKNOWN"
+            or reference.get("authority_effect") != "none"
+            or not isinstance(reference.get("vendor_path"), str)
+            or type(file_count) is not int
+            or file_count < 1
+            or not re.fullmatch(r"gcr-[0-9a-f]{64}", str(reference.get("reference_id", "")))
+            or any(
+                not isinstance(reference.get(key), str)
+                or re.fullmatch(r"sha256:[0-9a-f]{64}", reference[key]) is None
+                for key in (
+                    "reference_record_sha256", "reference_receipt_sha256", "reference_sha256",
+                    "reference_manifest_sha256", "root_sha256",
+                )
+            )
+        ):
+            raise _unavailable("candidate_content_reference_evidence_invalid")
+        vendor_path = reference["vendor_path"]
+        if "\\" in vendor_path or _relative_artifact(vendor_path).as_posix() != vendor_path:
+            raise _unavailable("candidate_content_reference_path_invalid", artifact=vendor_path)
+        enumerated_paths = [
+            change["path"] for change in (observed_changes or [])
+            if isinstance(change, dict)
+            and isinstance(change.get("path"), str)
+            and change["path"].startswith(vendor_path + "/")
+        ]
+        if len(enumerated_paths) != file_count or len(set(enumerated_paths)) != file_count:
+            raise _unavailable("hierarchical_review_enumeration_incomplete", artifact=vendor_path)
+    hierarchical_roots = [reference["vendor_path"] for reference in content_references]
     for change in observed_changes or []:
         path = change.get("path") if isinstance(change, dict) else None
         kind = change.get("kind") if isinstance(change, dict) else None
@@ -375,7 +425,11 @@ def build_semantic_review_evidence_bundle(
                 raise _unavailable("removed_path_cannot_be_verified", artifact=path) from exc
             else:
                 raise _unavailable("removed_path_reappeared", artifact=path)
-            supplemental.append({"path": path, "kind": "removed", "present": False})
+            supplemental.append(
+                [path, "removed", None, None]
+                if content_references
+                else {"path": path, "kind": "removed", "present": False}
+            )
             supplemental_paths.append(path)
             continue
         if not isinstance(expected_sha256, str):
@@ -389,15 +443,24 @@ def build_semantic_review_evidence_bundle(
         normalized = _normalize_text(raw, artifact=path)
         if redact(normalized) != normalized:
             raise _unavailable("supplemental_content_requires_redaction", artifact=path)
-        supplemental.append({
-            "path": path,
-            "kind": kind,
-            "sha256": expected_sha256,
-            "size_bytes": len(raw),
-            "text_encoding": "utf-8",
-            "text_normalization": "line-endings-to-lf",
-            "content": normalized,
-        })
+        if content_references:
+            reference_bound = any(path.startswith(f"{vendor_path}/") for vendor_path in hierarchical_roots)
+            supplemental.append([
+                path,
+                kind,
+                None if reference_bound else expected_sha256,
+                normalized,
+            ])
+        else:
+            supplemental.append({
+                "path": path,
+                "kind": kind,
+                "sha256": expected_sha256,
+                "content": normalized,
+                "size_bytes": len(raw),
+                "text_encoding": "utf-8",
+                "text_normalization": "line-endings-to-lf",
+            })
         supplemental_paths.append(path)
 
     completion = (
@@ -409,7 +472,7 @@ def build_semantic_review_evidence_bundle(
         else None
     )
     payload: dict[str, Any] = {
-        "schema": EVIDENCE_BUNDLE_SCHEMA,
+        "schema": HIERARCHICAL_EVIDENCE_BUNDLE_SCHEMA if content_references else EVIDENCE_BUNDLE_SCHEMA,
         "workflow": {
             "id": workflow.id,
             "repository": workflow.repository,
@@ -446,14 +509,26 @@ def build_semantic_review_evidence_bundle(
         "observed_changes": supplemental,
         "observed_change_inventory": {
             "status": "complete" if observed_changes is not None else "not_recorded",
-            "changes": [
+            **(
                 {
-                    "path": item["path"],
-                    "kind": item["kind"],
-                    "sha256": item["sha256"],
+                    # In v2, each changed path, digest, and actual content
+                    # already appears in observed_changes. Keep a count rather
+                    # than duplicate the full path/hash list in the bounded
+                    # reviewer prompt.
+                    "change_count": len(observed_changes or []),
                 }
-                for item in (observed_changes or [])
-            ],
+                if content_references
+                else {
+                    "changes": [
+                        {
+                            "path": item["path"],
+                            "kind": item["kind"],
+                            "sha256": item["sha256"],
+                        }
+                        for item in (observed_changes or [])
+                    ],
+                }
+            ),
         },
         "deterministic_verification": {
             "result": receipt.get("result"),
@@ -488,6 +563,18 @@ def build_semantic_review_evidence_bundle(
             "output": "one structured semantic result compatible with the supplied schema",
         },
     }
+    if content_references:
+        payload["observed_change_record_fields"] = ["path", "kind", "sha256", "content"]
+        payload["observed_change_content_format"] = {
+            "text_encoding": "utf-8",
+            "text_normalization": "line-endings-to-lf",
+            "sha256_basis": "raw_file_bytes",
+            "sha256_null_for": "content bound by candidate_content_references root digest",
+        }
+        # Every referenced file remains enumerated with its actual text in
+        # observed_changes. This compact binding is supplemental context,
+        # never a substitute for file-level review.
+        payload["candidate_content_references"] = content_references
     canonical_json = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )

@@ -40,6 +40,10 @@ cw candidate adopt --phase 01-example \
   --reason "Reuse the completed work already present in this phase" \
   --propose --json
 
+cw candidate adopt --phase 01-example \
+  --reason "Inspect the exact previously authorized Cargo vendor baseline" \
+  --content-reference-id gcr-<64-hex-digits> --propose --json
+
 cw candidate adopt --proposal-id ca-<64-hex-digits> --json
 ```
 
@@ -79,14 +83,54 @@ The inventory records:
 - The source as a local Git worktree. A content hash proves byte identity only;
   it does not prove authorship, origin, correctness, or quality.
 
-Inventory is bounded to 20,000 inspected entries, 1 MiB per file, 4 MiB total
-review content, 2 MiB Git status output, and a 64 MiB Git index. An exceeded
-limit, malformed status, unsupported no-follow descriptor capability, unsafe
-path, symlink, hard-linked file, changing file/index, or unverifiable project
+The flat adoption inventory is bounded to 20,000 inspected entries. An
+explicitly selected current Cargo vendor reference uses the adapter's separate
+100,000-entry ceiling for that exact subtree; this does not raise the flat
+limit elsewhere. Every referenced file still has to fit the 1 MiB per-file
+and 4 MiB total semantic-review content limits, and all referenced files are
+enumerated and sent with their actual text to the Reviewer. The other limits
+are 2 MiB Git status output and a 64 MiB Git index. An exceeded limit,
+malformed status, unsupported no-follow descriptor capability, unsafe path,
+symlink, hard-linked file, changing file/index, or unverifiable project
 identity blocks the operation. CW does not claim that this bounded scan
 audits every file in a repository: it covers the declared artifacts and the
 approved review paths, while any reported non-ignored change outside that
 scope blocks adoption.
+
+For a phase that already contains an exact recursive Cargo vendor review path,
+the operator may select one current `cargo-vendor` content reference with
+`--content-reference-id`. This does not amend the phase. Core revalidates the
+reference's exact project, phase, plan revision, policy and Completion
+Contract, then runs the closed Cargo adapter and full hierarchical tree
+comparison. Every descendant is checked under the adapter's own 100,000-entry
+and byte limits. The adoption inventory binds the reference record and receipt
+hashes, full-tree digest, comparison and counts rather than copying all vendor
+entries into the flat file list. The inventory does not treat the reference as
+authentic, establish offline closure, or exempt any content from review.
+
+Before semantic review, Core reconstructs the complete per-file enumeration
+from the authorized reference and includes the actual content of each reviewed
+file in the ordinary review bundle. It does not replace these files with a
+tree summary. The existing 1 MiB per-file and 4 MiB aggregate semantic-review
+content limits still apply, including declared artifacts; a candidate over
+those limits remains blocked. Candidate status is still recorded and
+out-of-scope changes still block. The Core lock does not exclude external
+writers; the current reference and candidate inventory are rechecked at
+proposal, apply, validation and review boundaries.
+
+Hierarchical review evidence uses `cw.semantic-review-evidence.v2`. Each
+reviewed file remains present once in `observed_changes` as the four-element
+record `[path, kind, sha256, content]`. For files under the exact referenced
+tree, `sha256` is `null` because the full-tree root digest already binds the
+raw bytes and Core revalidates each file before constructing the bundle; other
+supplemental records retain their raw-file hash. The v2 bundle declares
+UTF-8/line-ending normalization once. The companion inventory records its
+count instead of duplicating the same path/hash list.
+Non-hierarchical review bundles retain `cw.semantic-review-evidence.v1` and
+its existing record shape. The complete constructed reviewer prompt is
+checked against the existing 4 MiB `PromptTransport` ceiling before the
+workflow enters `REVIEWING` or any reviewer adapter is called. A bundle that
+exceeds this transport limit is blocked without invoking the Reviewer.
 
 CW's project lock coordinates CW operations; it cannot exclude arbitrary
 external writers. The proposal and application recheck state, plan, index,

@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import subprocess
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -426,7 +427,9 @@ def _candidate_path_status(reference: str, status: dict[str, str]) -> str:
     return "clean"
 
 
-def _review_scope_files(root: Path, phase: Phase) -> tuple[set[str], int]:
+def _review_scope_files(
+    root: Path, phase: Phase, *, hierarchical_roots: tuple[str, ...] = (),
+) -> tuple[set[str], int]:
     found: set[str] = set()
     inspected = 0
     if not phase.review_paths:
@@ -498,7 +501,12 @@ def _review_scope_files(root: Path, phase: Phase) -> tuple[set[str], int]:
                     opened = os.fstat(child)
                     if (opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino):
                         raise CwError("Review scope directory changed during inventory", ErrorCode.OPERATION_CONFLICT, details=reference)
-                    walk(child, reference)
+                    # A governed hierarchical reference accounts for every
+                    # descendant itself. Do not materialize those paths in the
+                    # flat adoption inventory; the closed adapter still walks
+                    # the complete subtree and fails closed on any gap.
+                    if reference not in hierarchical_roots:
+                        walk(child, reference)
                 finally:
                     os.close(child)
             elif stat.S_ISREG(metadata.st_mode) and _scope_matches(reference, phase):
@@ -511,6 +519,128 @@ def _review_scope_files(root: Path, phase: Phase) -> tuple[set[str], int]:
     finally:
         os.close(root_fd)
     return found, inspected
+
+
+def _content_reference_ids(inventory: dict[str, Any]) -> tuple[str, ...]:
+    """Return the explicitly selected, digest-bound hierarchical reference IDs.
+
+    Absence is the legacy inventory contract. This preserves existing adoption
+    hashes and workflow behavior when no reference was selected.
+    """
+    values = inventory.get("content_references", [])
+    if not isinstance(values, list) or len(values) > 1:
+        raise CwError("Candidate content reference inventory is invalid", ErrorCode.INTEGRITY_ERROR)
+    result: list[str] = []
+    for item in values:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("reference_id"), str)
+            or not re.fullmatch(r"gcr-[0-9a-f]{64}", item["reference_id"])
+        ):
+            raise CwError("Candidate content reference identity is invalid", ErrorCode.INTEGRITY_ERROR)
+        result.append(item["reference_id"])
+    return tuple(result)
+
+
+def _adoption_content_reference_ids(root: Path, receipt: dict[str, Any]) -> tuple[str, ...]:
+    proposal = _validate_inventory_shape(root, receipt)
+    return _content_reference_ids(proposal["inventory"])
+
+
+def _load_current_content_reference(
+    root: Path,
+    workflow: Workflow,
+    phase: Phase,
+    reference_id: str,
+) -> dict[str, Any]:
+    from cw.core.governed_content_references import (
+        load_current_governed_content_reference,
+    )
+
+    revision_id, revision_sha256 = active_revision(root, load_state(root), workflow)
+    scope = {
+        "artifacts": sorted(set(phase.artifacts)),
+        "review_paths": sorted(set(phase.review_paths)),
+    }
+    reference = load_current_governed_content_reference(
+        root,
+        reference_id,
+        project_id=workflow.id,
+        phase_id=phase.id,
+        workflow_sha256=workflow_hash(root / ".codex/workflow/phases.yaml"),
+        plan_revision_id=revision_id,
+        plan_revision_sha256=revision_sha256,
+        completion_contract_sha256=contract_hash(workflow.completion_target) if workflow.completion_target else None,
+        scope=scope,
+    )
+    vendor_path = str(reference["reference_document"]["vendor_path"])
+    for artifact in phase.artifacts:
+        if artifact == vendor_path or artifact.startswith(vendor_path + "/") or vendor_path.startswith(artifact.rstrip("/") + "/"):
+            raise CwError("Hierarchical content reference overlaps a declared artifact", ErrorCode.PROJECT_SCOPE_VIOLATION, details=vendor_path)
+    return reference
+
+
+def _verified_content_reference(
+    root: Path,
+    workflow: Workflow,
+    phase: Phase,
+    reference_id: str,
+    *,
+    file_digest_sink: Callable[[str, str], None] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Verify one exact, current Cargo reference without granting trust or authority."""
+    from cw.checks.cargo_vendor_inventory import verify_cargo_vendor_snapshot
+    from cw.core.content_inventory import InventoryReferenceEntry
+
+    reference = _load_current_content_reference(root, workflow, phase, reference_id)
+    document = reference["reference_document"]
+    vendor_path = str(document["vendor_path"])
+    entries = [
+        InventoryReferenceEntry(**item) for item in reference["expected_entries"]
+    ]
+    evidence = verify_cargo_vendor_snapshot(
+        root,
+        reference=document,
+        expected_reference_sha256=str(document.get("reference_sha256", "")),
+        expected_entries=entries,
+        file_digest_sink=file_digest_sink,
+    )
+    if evidence.get("status") != "COMPLETE":
+        diagnostic = ", ".join(str(item) for item in evidence.get("diagnostics", []))[:1024]
+        raise CwError(
+            "Governed Cargo content reference does not match the candidate",
+            ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
+            "Inspect the current reference and candidate; unknown, unsupported, or incomplete evidence blocks adoption.",
+            details=diagnostic or str(evidence.get("status", "UNKNOWN")),
+        )
+    tree = evidence.get("vendor_inventory")
+    if not isinstance(tree, dict) or tree.get("status") != "COMPLETE":
+        raise CwError("Governed hierarchical content inventory is incomplete", ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE)
+    file_entries = [item for item in entries if item.kind == "file"]
+    review_bytes = sum(item.size_bytes for item in file_entries)
+    if any(item.size_bytes > MAX_ARTIFACT_BYTES for item in file_entries):
+        raise CwError("Referenced file exceeds the semantic review per-file limit", ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE)
+    summary = {
+        "reference_id": reference_id,
+        "reference_record_sha256": reference["record_sha256"],
+        "reference_receipt_sha256": reference["receipt"]["receipt_sha256"],
+        "reference_sha256": reference["reference_sha256"],
+        "reference_manifest_sha256": f"sha256:{document['vendor_manifest_sha256']}",
+        "vendor_path": vendor_path,
+        "inventory_status": evidence["status"],
+        "root_sha256": f"sha256:{tree['root']['sha256']}",
+        "entry_count": tree["observed"]["entry_count"],
+        "file_count": tree["observed"]["file_count"],
+        "directory_count": tree["observed"]["directory_count"],
+        "review_file_bytes": review_bytes,
+        "comparison": tree["comparison"],
+        "authorization": "EXACT_GOVERNED_REFERENCE",
+        "authenticity": evidence["trust"]["authenticity"],
+        "provenance": evidence["trust"]["provenance"],
+        "offline_closure": evidence["trust"]["offline_closure"],
+        "authority_effect": "none",
+    }
+    return reference, summary
 
 
 def _project_identity(root: Path, workflow: Workflow) -> dict[str, str]:
@@ -539,8 +669,18 @@ def _project_identity(root: Path, workflow: Workflow) -> dict[str, str]:
     return {"project_id": workflow.id, "repository_root_fingerprint": fingerprint}
 
 
-def build_candidate_inventory(root: Path, workflow: Workflow, state: dict[str, Any], phase: Phase) -> dict[str, Any]:
+def build_candidate_inventory(
+    root: Path,
+    workflow: Workflow,
+    state: dict[str, Any],
+    phase: Phase,
+    *,
+    content_reference_ids: tuple[str, ...] = (),
+    content_file_digest_sink: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
     """Build a bounded candidate inventory; hashes identify bytes, not authorship."""
+    if not isinstance(content_reference_ids, tuple) or len(content_reference_ids) > 1:
+        raise CwError("Candidate adoption accepts at most one exact hierarchical content reference", ErrorCode.USAGE_ERROR)
     canonical_root = root.resolve(strict=True)
     if canonical_root != root or root.is_symlink():
         raise CwError("Candidate project root must be canonical and non-linked", ErrorCode.PROJECT_SCOPE_VIOLATION)
@@ -553,7 +693,22 @@ def build_candidate_inventory(root: Path, workflow: Workflow, state: dict[str, A
     status_digest = sha256_bytes(status_bytes)
     for value in (*phase.artifacts, *phase.review_paths):
         _safe_relative(value.rstrip("/"), label="Approved phase scope")
-    scoped_files, inspected_entries = _review_scope_files(root, phase)
+    reference_summaries: list[dict[str, Any]] = []
+    hierarchical_roots: tuple[str, ...] = ()
+    referenced_file_bytes = 0
+    referenced_file_count = 0
+    if content_reference_ids:
+        _, summary = _verified_content_reference(
+            root, workflow, phase, content_reference_ids[0],
+            file_digest_sink=content_file_digest_sink,
+        )
+        reference_summaries.append(summary)
+        hierarchical_roots = (str(summary["vendor_path"]),)
+        referenced_file_bytes = int(summary["review_file_bytes"])
+        referenced_file_count = int(summary["file_count"])
+    scoped_files, inspected_entries = _review_scope_files(
+        root, phase, hierarchical_roots=hierarchical_roots,
+    )
     file_paths = scoped_files | set(phase.artifacts)
     status_paths = sorted(path for path in status if not path.startswith(".cw/"))
     outside_scope = [
@@ -569,9 +724,13 @@ def build_candidate_inventory(root: Path, workflow: Workflow, state: dict[str, A
             "Use the governed plan amendment before adopting additional work.",
             details=", ".join(outside_scope[:40]),
         )
+    flat_status_paths = [
+        path for path in status_paths
+        if not any(path == value or path.startswith(value + "/") for value in hierarchical_roots)
+    ]
     records: list[dict[str, Any]] = []
     total_bytes = 0
-    for reference in sorted(file_paths | {path for path in status_paths if _scope_matches(path, phase)}):
+    for reference in sorted(file_paths | {path for path in flat_status_paths if _scope_matches(path, phase)}):
         if reference in status and status[reference] == "!!":
             # Ignored files remain visible and are included when they match the
             # reviewed scope; ignore rules are never used as a security filter.
@@ -614,6 +773,15 @@ def build_candidate_inventory(root: Path, workflow: Workflow, state: dict[str, A
         })
         if len(records) > MAX_INVENTORY_ENTRIES:
             raise CwError("Candidate file inventory exceeds its entry limit", ErrorCode.PROJECT_SCOPE_VIOLATION)
+    if total_bytes + referenced_file_bytes > MAX_BUNDLE_ARTIFACT_BYTES:
+        raise CwError(
+            "Candidate exceeds the semantic review content budget, including hierarchical references",
+            ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
+        )
+    if hierarchical_roots:
+        final_status, final_status_bytes = _status_entries(root)
+        if sha256_bytes(final_status_bytes) != status_digest or final_status != status:
+            raise CwError("Candidate Git status changed during hierarchical inventory", ErrorCode.OPERATION_CONFLICT)
     if _git_index_sha256(root) != git_identity["index_sha256"]:
         raise CwError("Candidate Git index changed during inventory", ErrorCode.OPERATION_CONFLICT)
     present_artifacts = {item["path"] for item in records if item["declared_artifact"] and item["sha256"] is not None}
@@ -656,6 +824,17 @@ def build_candidate_inventory(root: Path, workflow: Workflow, state: dict[str, A
             "hash_claim": "content byte identity only",
         },
     }
+    if reference_summaries:
+        inventory["content_references"] = reference_summaries
+        inventory["limits"].update({
+            "max_hierarchical_reference_entries": 100_000,
+            "hierarchical_entries_inspected": sum(
+                int(item["entry_count"]) for item in reference_summaries
+            ),
+            "hierarchical_review_files": referenced_file_count,
+            "hierarchical_review_bytes": referenced_file_bytes,
+            "max_semantic_review_bytes": MAX_BUNDLE_ARTIFACT_BYTES,
+        })
     return {**inventory, "inventory_sha256": sha256_bytes(_canonical(inventory))}
 
 
@@ -803,6 +982,39 @@ def _validate_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
     if sha256_bytes(_canonical(body)) != payload["inventory_sha256"]:
         raise CwError("Candidate adoption inventory integrity check failed", ErrorCode.INTEGRITY_ERROR)
     inventory = payload["inventory"]
+    if "content_references" in inventory:
+        reference_ids = _content_reference_ids(inventory)
+        expected_reference_fields = {
+            "reference_id", "reference_record_sha256", "reference_receipt_sha256",
+            "reference_sha256", "reference_manifest_sha256", "vendor_path",
+            "inventory_status", "root_sha256", "entry_count", "file_count",
+            "directory_count", "review_file_bytes", "comparison", "authorization",
+            "authenticity", "provenance", "offline_closure", "authority_effect",
+        }
+        if len(reference_ids) != len(inventory["content_references"]) or any(
+            set(item) != expected_reference_fields
+            or item.get("inventory_status") != "COMPLETE"
+            or item.get("authorization") != "EXACT_GOVERNED_REFERENCE"
+            or item.get("authority_effect") != "none"
+            or not isinstance(item.get("vendor_path"), str)
+            or not isinstance(item.get("comparison"), dict)
+            or any(
+                isinstance(item.get(key), bool) or not isinstance(item.get(key), int) or item[key] < 0
+                for key in ("entry_count", "file_count", "directory_count", "review_file_bytes")
+            )
+            or item.get("authenticity") != "NOT_ASSESSED"
+            or item.get("provenance") != "NOT_ASSESSED"
+            or item.get("offline_closure") != "UNKNOWN"
+            or any(
+                not isinstance(item.get(key), str) or SHA256.fullmatch(item[key]) is None
+                for key in (
+                    "reference_record_sha256", "reference_receipt_sha256", "reference_sha256",
+                    "reference_manifest_sha256", "root_sha256",
+                )
+            )
+            for item in inventory["content_references"]
+        ):
+            raise CwError("Candidate hierarchical content reference evidence is invalid", ErrorCode.INTEGRITY_ERROR)
     if (
         inventory.get("kind") != "cw_artifact_candidate_inventory"
         or inventory.get("workflow_id") != payload["project_id"]
@@ -852,7 +1064,10 @@ def _current_inventory_for_proposal(root: Path, proposal: dict[str, Any]) -> tup
         or state.get("status") != proposal["expected_status"]
     ):
         raise CwError("Workflow or state changed since the candidate proposal", ErrorCode.OPERATION_CONFLICT)
-    inventory = build_candidate_inventory(root, workflow, state, phase)
+    inventory = build_candidate_inventory(
+        root, workflow, state, phase,
+        content_reference_ids=_content_reference_ids(proposal["inventory"]),
+    )
     if (
         inventory["inventory_sha256"] != proposal["inventory_sha256"]
         or inventory["plan_revision_id"] != proposal["plan_revision_id"]
@@ -865,16 +1080,19 @@ def _current_inventory_for_proposal(root: Path, proposal: dict[str, Any]) -> tup
 
 def prepare_candidate_adoption(
     root: Path, workflow: Workflow, state: dict[str, Any], phase: Phase,
-    reason: str, *, operator: str = "local-operator",
+    reason: str, *, operator: str = "local-operator", content_reference_id: str | None = None,
 ) -> dict[str, Any]:
     _check_eligibility(root, workflow, state, phase)
-    inventory = build_candidate_inventory(root, workflow, state, phase)
+    reference_ids = () if content_reference_id is None else (content_reference_id,)
+    inventory = build_candidate_inventory(
+        root, workflow, state, phase, content_reference_ids=reference_ids,
+    )
     return _make_proposal(root, workflow, state, phase, inventory, reason, operator)
 
 
 def create_candidate_adoption_proposal(
     root: Path, workflow: Workflow, state: dict[str, Any], phase: Phase,
-    reason: str, *, operator: str = "local-operator",
+    reason: str, *, operator: str = "local-operator", content_reference_id: str | None = None,
 ) -> dict[str, Any]:
     expected_state_sha = sha256_file(root / ".cw/state.json")
     expected_workflow_sha = workflow_hash(root / ".codex/workflow/phases.yaml")
@@ -890,7 +1108,10 @@ def create_candidate_adoption_proposal(
         ):
             raise CwError("Workflow state changed during proposal creation", ErrorCode.OPERATION_CONFLICT)
         current_phase = current_workflow.phase(phase.id)
-        proposal = prepare_candidate_adoption(root, current_workflow, current_state, current_phase, reason, operator=operator)
+        proposal = prepare_candidate_adoption(
+            root, current_workflow, current_state, current_phase, reason,
+            operator=operator, content_reference_id=content_reference_id,
+        )
         directory = safe_directory(root / ADOPTION_PROPOSALS, ADOPTION_PROPOSALS, create=True)
         path = directory / f"{proposal['proposal_id']}.json"
         if path.exists() or path.is_symlink():
@@ -1230,7 +1451,10 @@ def apply_candidate_adoption(
         # proposal-to-apply window; CW's lock is cooperative, so later
         # validation repeats the content check rather than claiming external
         # writers are excluded.
-        if build_candidate_inventory(root, workflow, state, phase)["inventory_sha256"] != proposal_sha256_to_inventory(proposal):
+        if build_candidate_inventory(
+            root, workflow, state, phase,
+            content_reference_ids=_content_reference_ids(proposal["inventory"]),
+        )["inventory_sha256"] != proposal_sha256_to_inventory(proposal):
             raise CwError("Candidate changed immediately before application", ErrorCode.OPERATION_CONFLICT)
         previous_state_sha = sha256_file(root / ".cw/state.json")
         if previous_state_sha != proposal["expected_state_sha256"]:
@@ -1328,7 +1552,10 @@ def active_candidate(root: Path, workflow: Workflow, state: dict[str, Any], phas
         or receipt["completion_contract_sha256"] != (contract_hash(workflow.completion_target) if workflow.completion_target else None)
     ):
         raise CwError("Adopted candidate plan or Completion Contract changed", ErrorCode.OPERATION_CONFLICT)
-    inventory = build_candidate_inventory(root, workflow, state, phase)
+    inventory = build_candidate_inventory(
+        root, workflow, state, phase,
+        content_reference_ids=_adoption_content_reference_ids(root, receipt),
+    )
     session = load_session(root, workflow, phase)
     if session is not None:
         _validate_candidate_continuation_event(state, receipt, str(session["session_id"]))
@@ -1380,7 +1607,10 @@ def validate_candidate_context(
     receipt = validate_candidate_context_provenance(
         root, workflow, state, phase, context, session_id=session_id,
     )
-    inventory = build_candidate_inventory(root, workflow, state, phase)
+    inventory = build_candidate_inventory(
+        root, workflow, state, phase,
+        content_reference_ids=_adoption_content_reference_ids(root, receipt),
+    )
     if inventory["inventory_sha256"] != context.get("candidate_inventory_sha256"):
         raise CwError("Candidate content changed after its current inventory was recorded", ErrorCode.OPERATION_CONFLICT)
     if session_id is not None:
@@ -1504,13 +1734,29 @@ def proposal_workflow_sha(root: Path, proposal_id: str) -> str:
 def adopted_review_changes(
     root: Path, receipt: dict[str, Any], expected_inventory_sha256: str,
 ) -> list[dict[str, Any]]:
-    _validate_inventory_shape(root, receipt)
+    changes, _ = adopted_review_evidence(root, receipt, expected_inventory_sha256)
+    return changes
+
+
+def adopted_review_evidence(
+    root: Path, receipt: dict[str, Any], expected_inventory_sha256: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return every reviewed file plus its exact hierarchical reference evidence."""
+    proposal = _validate_inventory_shape(root, receipt)
     from cw.core.workflow import load_workflow
 
     workflow = load_workflow(root)
     state = load_state(root)
     phase = workflow.phase(str(receipt["phase"]))
-    inventory = build_candidate_inventory(root, workflow, state, phase)
+    reference_ids = _content_reference_ids(proposal["inventory"])
+    raw_reference_digests: dict[str, str] = {}
+    inventory = build_candidate_inventory(
+        root, workflow, state, phase,
+        content_reference_ids=reference_ids,
+        content_file_digest_sink=(
+            lambda path, digest: raw_reference_digests.__setitem__(path, digest)
+        ) if reference_ids else None,
+    )
     if inventory["inventory_sha256"] != expected_inventory_sha256:
         raise CwError("Candidate changed before review evidence was assembled", ErrorCode.OPERATION_CONFLICT)
     records: list[dict[str, Any]] = []
@@ -1523,7 +1769,32 @@ def adopted_review_changes(
         else:
             kind = "added" if status in {"??", "!!"} or "A" in status else "modified" if status != "clean" else "candidate"
             records.append({"path": item["path"], "kind": kind, "sha256": item["sha256"]})
-    return records
+    status_map = {
+        item["path"]: item["index_and_worktree"]
+        for item in inventory["git"]["status_entries"]
+    }
+    summaries = {
+        item["reference_id"]: item for item in inventory.get("content_references", [])
+    }
+    for reference_id in reference_ids:
+        reference = _load_current_content_reference(root, workflow, phase, reference_id)
+        summary = summaries.get(reference_id)
+        if not isinstance(summary, dict) or summary.get("reference_record_sha256") != reference.get("record_sha256"):
+            raise CwError("Governed hierarchical reference changed before review", ErrorCode.OPERATION_CONFLICT)
+        vendor_path = str(reference["reference_document"]["vendor_path"])
+        for item in reference["expected_entries"]:
+            if item.get("kind") != "file":
+                continue
+            path = f"{vendor_path}/{item['path']}"
+            if not _is_reviewed_path(path, phase.review_paths):
+                raise CwError("Hierarchical review evidence escapes the approved scope", ErrorCode.PROJECT_SCOPE_VIOLATION)
+            raw_digest = raw_reference_digests.get(str(item["path"]))
+            if not isinstance(raw_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", raw_digest):
+                raise CwError("Hierarchical review evidence is incomplete", ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE)
+            status = _candidate_path_status(path, status_map)
+            kind = "added" if status in {"??", "!!"} or "A" in status else "modified" if status != "clean" else "candidate"
+            records.append({"path": path, "kind": kind, "sha256": f"sha256:{raw_digest}"})
+    return records, list(inventory.get("content_references", []))
 
 
 def _validate_inventory_shape(root: Path, receipt: dict[str, Any]) -> dict[str, Any]:

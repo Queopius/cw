@@ -174,6 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     candidate.add_argument("action", choices=("adopt", "recover"))
     candidate.add_argument("--phase", help="Exact active phase for candidate adoption")
     candidate.add_argument("--reason", help="Auditable reason for proposing this candidate")
+    candidate.add_argument("--content-reference-id", help="Exact previously authorized hierarchical content reference for the candidate inventory")
     candidate.add_argument("--proposal-id", help="Inspect or apply an immutable candidate proposal")
     candidate.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
     candidate.add_argument("--dry-run", action="store_true", help="Build a read-only candidate proposal preview")

@@ -278,6 +278,7 @@ def derive_readiness_from_plan(
     }
     if adopted_candidate is not None:
         from cw.core.artifact_adoption import (
+            _adoption_content_reference_ids,
             active_candidate,
             build_candidate_inventory,
             candidate_context,
@@ -289,7 +290,10 @@ def derive_readiness_from_plan(
         receipt = active_candidate(root, workflow, state, phase)
         if receipt is None or receipt.get("receipt_sha256") != adopted_candidate.get("receipt_sha256"):
             raise CwError("Adopted candidate changed before readiness was recorded", ErrorCode.OPERATION_CONFLICT)
-        inventory = build_candidate_inventory(root, workflow, state, phase)
+        inventory = build_candidate_inventory(
+            root, workflow, state, phase,
+            content_reference_ids=_adoption_content_reference_ids(root, receipt),
+        )
         manifest["schema_version"] = 2
         manifest["candidate_context"] = candidate_context(receipt, inventory["inventory_sha256"])
     atomic_json(readiness_path(root), manifest)

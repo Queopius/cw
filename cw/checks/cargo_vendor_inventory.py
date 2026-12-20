@@ -12,7 +12,7 @@ import json
 import os
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -469,6 +469,7 @@ def verify_cargo_vendor_snapshot(
     expected_entries: Iterable[InventoryReferenceEntry] | None,
     environment: Mapping[str, str] | None = None,
     limits: InventoryLimits = _DEFAULT_INVENTORY_LIMITS,
+    file_digest_sink: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Compare a narrow Cargo vendor snapshot to a supplied reference.
 
@@ -554,6 +555,11 @@ def verify_cargo_vendor_snapshot(
 
         def verify_file(path: str, digest: str) -> None:
             nonlocal checksum_mismatch, unlisted_file
+            if file_digest_sink is not None:
+                try:
+                    file_digest_sink(path, digest)
+                except Exception as exc:
+                    raise _UnknownCargo("cargo_file_digest_sink_failed") from exc
             if path in checksum_paths:
                 return
             expected = remaining_files.pop(path, None)

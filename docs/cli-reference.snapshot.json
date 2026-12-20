@@ -395,6 +395,7 @@
         "--all",
         "--apply",
         "--authorize",
+        "--content-reference-id",
         "--cursor",
         "--debug",
         "--dry-run",

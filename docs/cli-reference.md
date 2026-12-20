@@ -250,7 +250,7 @@ normal start, validation, independent review, and gate creation. It never uses
 
 ## cw candidate
 
-**Syntax:** `cw candidate adopt --phase ID --reason TEXT (--dry-run | --propose) | cw candidate adopt --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]] | cw candidate recover`
+**Syntax:** `cw candidate adopt --phase ID --reason TEXT [--content-reference-id ID] (--dry-run | --propose) | cw candidate adopt --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]] | cw candidate recover`
 
 - `--dry-run` builds a read-only candidate inventory and proposal preview.
 - `--propose` persists an immutable proposal bound to project, phase, plan,
@@ -263,6 +263,11 @@ normal start, validation, independent review, and gate creation. It never uses
   requires `--yes` and `--non-interactive`.
 - `--phase` selects the exact active phase and `--reason` records why existing
   work is being considered for adoption.
+- `--content-reference-id` explicitly selects one current, previously
+  human-authorized hierarchical Cargo vendor reference for this candidate.
+  The reference must match the exact project, phase, plan revision, policy,
+  Completion Contract and existing phase scope. It is included by digest in
+  the adoption inventory; it does not authorize or trust dependency content.
 - `recover` resolves a pending candidate-adoption transaction from its durable
   journal and exact before/after state.
 
@@ -276,7 +281,7 @@ for inventory limits, recovery behavior and trust boundaries.
 
 ```bash
 cw candidate adopt --phase 01-example --reason "Inspect existing phase work" --dry-run --json
-cw candidate adopt --phase 01-example --reason "Reuse compatible existing work" --propose --json
+cw candidate adopt --phase 01-example --reason "Reuse compatible existing work" --content-reference-id gcr-<64-hex-digits> --propose --json
 cw candidate adopt --proposal-id ca-<64-hex-digits> --json
 cw candidate adopt --proposal-id ca-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
 cw candidate recover

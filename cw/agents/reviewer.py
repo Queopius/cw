@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from cw.adapters.codex import CodexAdapter
+from cw.adapters.prompt_transport import PromptTransport
 from cw.adapters.structured_output import codex_schema
 from cw.checks.deterministic import load_readiness, validate_phase
 from cw.checks.review_evidence import (
@@ -44,6 +45,16 @@ SECURITY BOUNDARY:
 - NEVER reconstruct readiness or receipts.
 - The bundle is complete and authoritative for authorized artifact text, hashes,
   deterministic command results, readiness, and the Verification Receipt.
+- A governed hierarchical content reference is an exact comparison baseline,
+  not proof of authenticity, provenance, offline closure, or dependency trust.
+  Review all file contents and paths actually included in the bundle; never
+  treat a matching reference as semantic approval or as an exclusion.
+- In semantic evidence v2, `observed_change_record_fields` gives the positional
+  fields `[path, kind, sha256, content]`. `observed_change_content_format`
+  declares the encoding and normalization for each record; SHA-256 remains the
+  digest of raw file bytes. A null record hash is used only for files covered
+  by the exact hierarchical reference root digest; Core verified those raw
+  bytes against that reference before building this bundle.
 - The validated Verification Receipt is authoritative for command argv, exit
   status, and output digests.
 - Do not rerun or reinterpret deterministic command execution.
@@ -151,16 +162,17 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
     implementation_session = load_session(root, workflow, phase)
     adopted_receipt = None
     if readiness.get("schema_version") == 2:
-        from cw.core.artifact_adoption import active_candidate, adopted_review_changes
+        from cw.core.artifact_adoption import active_candidate, adopted_review_evidence
 
         adopted_receipt = active_candidate(root, workflow, state, phase)
         if adopted_receipt is None:
             raise CwError("Adopted candidate context is no longer active", ErrorCode.INTEGRITY_ERROR)
-        observed_changes = adopted_review_changes(
+        observed_changes, candidate_content_references = adopted_review_evidence(
             root, adopted_receipt,
             str(readiness["candidate_context"]["candidate_inventory_sha256"]),
         )
     else:
+        candidate_content_references = []
         observed_changes = observed_change_evidence(
             root, workflow, phase, implementation_session,
         )
@@ -172,7 +184,13 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
         validation.receipt,
         receipt,
         observed_changes=observed_changes,
+        candidate_content_references=candidate_content_references,
     )
+    prompt = reviewer_prompt(bundle)
+    # Apply Codex's existing bounded stdin contract before the workflow enters
+    # REVIEWING or any reviewer adapter can be invoked. Test adapters observe
+    # the same ceiling as the production adapter.
+    PromptTransport.create(prompt, role="reviewer")
     if sink is not None:
         sink(ExecutionEvent(
             ExecutionEventType.VALIDATION_COMPLETED,
@@ -207,7 +225,7 @@ def run_review(root: Path, workflow: Workflow, phase: Phase, state: dict[str, An
         if sink is not None:
             sink(ExecutionEvent(ExecutionEventType.REVIEW_STARTED, source_type="cw.review"))
         response = reviewer.run_reviewer(
-            root, reviewer_prompt(bundle), schema, workflow.review_timeout
+            root, prompt, schema, workflow.review_timeout
         )
         if adopted_receipt is not None:
             from cw.core.artifact_adoption import validate_candidate_context

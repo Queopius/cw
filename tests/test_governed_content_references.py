@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import time
 from contextlib import redirect_stdout
 from dataclasses import asdict
@@ -51,6 +52,7 @@ class GovernedReferenceRepo:
         self.reference_document = self._reference_document()
 
     def _write_project(self) -> None:
+        self.package_specs = [("serde", "1.0.0", self.package_checksum)]
         (self.root / ".cargo").mkdir()
         (self.root / ".cargo/config.toml").write_text(
             '[source.crates-io]\nreplace-with = "vendored-sources"\n'
@@ -77,6 +79,36 @@ class GovernedReferenceRepo:
         )
 
     def _reference_document(self) -> dict[str, object]:
+        self.root.joinpath("Cargo.toml").write_text(
+            "[package]\nname = \"fixture\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\n"
+            + "".join(f'{name} = "{version.split(".")[0]}.0"\n' for name, version, _ in self.package_specs),
+            encoding="utf-8",
+        )
+        dependency_lines = "".join(
+            f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            f'source = "{self.registry}"\nchecksum = "{checksum}"\n'
+            for name, version, checksum in self.package_specs
+        )
+        root_dependencies = ", ".join(
+            f'"{name} {version} ({self.registry})"'
+            for name, version, _ in self.package_specs
+        )
+        self.root.joinpath("Cargo.lock").write_text(
+            f'version = 4\n\n[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
+            f"dependencies = [{root_dependencies}]\n{dependency_lines}",
+            encoding="utf-8",
+        )
+        for name, version, checksum in self.package_specs:
+            package_root = self.root / f"vendor/{name}-{version}"
+            package_files = {
+                path.relative_to(package_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(package_root.rglob("*"))
+                if path.is_file() and path.name != ".cargo-checksum.json"
+            }
+            (package_root / ".cargo-checksum.json").write_text(
+                json.dumps({"package": checksum, "files": package_files}, sort_keys=True),
+                encoding="utf-8",
+            )
         vendor_root = self.root / "vendor"
         entries = []
         inventory = inventory_content_tree(vendor_root, root_reference="vendor", entry_sink=entries.append)
@@ -93,10 +125,10 @@ class GovernedReferenceRepo:
             "vendor_path": "vendor",
             "vendor_root_sha256": inventory["root"]["sha256"],
             "vendor_manifest_sha256": reference_manifest_sha256(entries, root_sha256=inventory["root"]["sha256"]),
-            "packages": [{
-                "name": "serde", "version": "1.0.0", "source": self.registry,
-                "checksum": self.package_checksum,
-            }],
+            "packages": [
+                {"name": name, "version": version, "source": self.registry, "checksum": checksum}
+                for name, version, checksum in self.package_specs
+            ],
         }
         reference["reference_sha256"] = cargo_reference_sha256(reference)
         self.source.write_text(json.dumps({
@@ -123,6 +155,12 @@ class GovernedReferenceRepo:
         )
         return OperationContext(
             proposal["proposal_id"], actor, governed.CONTENT_REFERENCE_AUTHORIZATION, grant,
+        )
+
+    def apply_reference(self):
+        proposal = self.propose()
+        return governed.apply_content_reference_proposal(
+            self.root, proposal["proposal_id"], proposal["proposal_sha256"], self.authorize(proposal),
         )
 
     def close(self) -> None:
@@ -473,5 +511,305 @@ def test_unsupported_reference_input_is_rejected_without_authority() -> None:
             governed.prepare_content_reference_proposal(repo.root, repo.workflow.phases[0].id, repo.source, "unsupported")
         assert error.value.code is ErrorCode.SCHEMA_VALIDATION_ERROR
         assert not (repo.root / ".cw/adoptions/content-reference-proposals").exists()
+    finally:
+        repo.close()
+
+
+def _adopt_with_reference(repo: GovernedReferenceRepo, reference_id: str):
+    from cw.core.artifact_adoption import (
+        ADOPTION_AUTHORIZATION,
+        apply_candidate_adoption,
+        create_candidate_adoption_proposal,
+    )
+
+    proposal = create_candidate_adoption_proposal(
+        repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0],
+        "Adopt the exact candidate and its governed hierarchical reference",
+        content_reference_id=reference_id,
+    )
+    actor = Actor("fixture-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+    grant = issue_user_authorization(
+        action=ADOPTION_AUTHORIZATION,
+        resource_id=proposal["proposal_sha256"],
+        operation_id=proposal["proposal_id"],
+        actor=actor,
+    )
+    receipt = apply_candidate_adoption(
+        repo.root,
+        proposal["proposal_id"],
+        proposal["proposal_sha256"],
+        OperationContext(proposal["proposal_id"], actor, ADOPTION_AUTHORIZATION, grant),
+    )
+    return proposal, receipt
+
+
+def _stage_candidate_tree(repo: GovernedReferenceRepo) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo.root), "add", "-A"],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        [
+            "git", "-C", str(repo.root), "-c", "user.name=CW Fixture",
+            "-c", "user.email=cw-fixture@example.invalid", "commit", "-qm", "fixture baseline",
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def test_hierarchical_reference_adoption_preserves_full_reviewer_content(monkeypatch) -> None:
+    from cw.adapters.codex import CodexAdapter
+    from cw.agents.reviewer import run_review
+    from cw.checks.deterministic import validate_phase
+    from tests.helpers import FakeAdapter, result
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        _stage_candidate_tree(repo)
+        reference = repo.apply_reference()
+        proposal, adoption = _adopt_with_reference(repo, reference["reference_id"])
+
+        content_references = proposal["inventory"]["content_references"]
+        assert len(content_references) == 1
+        assert content_references[0]["reference_id"] == reference["reference_id"]
+        assert content_references[0]["inventory_status"] == "COMPLETE"
+        assert content_references[0]["authenticity"] == "NOT_ASSESSED"
+        assert content_references[0]["offline_closure"] == "UNKNOWN"
+        assert not any(item["path"].startswith("vendor/") for item in proposal["inventory"]["files"])
+        assert adoption["gate_created"] is False
+        assert not (repo.root / ".cw/gates" / f"{repo.workflow.phases[0].id}.approved.json").exists()
+
+        def unexpected_implementer(*args, **kwargs):
+            raise AssertionError("Hierarchical candidate adoption invoked Implementer")
+
+        monkeypatch.setattr(CodexAdapter, "run_implementer", unexpected_implementer)
+        validation = validate_phase(repo.root, repo.workflow, repo.workflow.phases[0])
+        assert validation.passed
+        readiness = json.loads((repo.root / ".cw/runtime/READY_FOR_REVIEW.json").read_text())
+        assert readiness["schema_version"] == 2
+        assert readiness["candidate_context"]["adoption_id"] == proposal["proposal_id"]
+
+        class CapturingReviewer(FakeAdapter):
+            prompt = ""
+
+            def run_reviewer(self, root, prompt, schema, timeout):
+                self.prompt = prompt
+                return super().run_reviewer(root, prompt, schema, timeout)
+
+        reviewer = CapturingReviewer(result(1))
+        report = run_review(
+            repo.root, repo.workflow, repo.workflow.phases[0], repo.repo.state(), adapter=reviewer,
+        )
+        assert report["decision"] == "APPROVE"
+        assert "vendor/serde-1.0.0/src/lib.rs" in reviewer.prompt
+        assert "pub fn fixture() {}" in reviewer.prompt
+        assert "candidate_content_references" in reviewer.prompt
+        assert "authenticity" in reviewer.prompt and "NOT_ASSESSED" in reviewer.prompt
+        assert adoption["gate_created"] is False
+    finally:
+        repo.close()
+
+
+def test_hierarchical_adoption_exceeds_flat_entry_limit_without_losing_file_detail(monkeypatch) -> None:
+    from cw.adapters.codex import CodexAdapter
+    from cw.agents.reviewer import run_review
+    from cw.core.artifact_adoption import (
+        build_candidate_inventory,
+    )
+    from tests.helpers import FakeAdapter, result
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        package_root = repo.root / "vendor/serde-1.0.0"
+        source_root = package_root / "src"
+        second_package = repo.root / "vendor/tiny-1.0.0/src"
+        second_package.mkdir(parents=True)
+        repo.package_specs.append(("tiny", "1.0.0", "b" * 64))
+        for index in range(10_000):
+            (source_root / f"entry-{index:05d}.rs").write_text(f"// serde fixture {index}\n", encoding="utf-8")
+        for index in range(10_001):
+            (second_package / f"entry-{index:05d}.rs").write_text(f"// tiny fixture {index}\n", encoding="utf-8")
+        repo.reference_document = repo._reference_document()
+        _stage_candidate_tree(repo)
+
+        with pytest.raises(CwError) as flat_error:
+            build_candidate_inventory(repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0])
+        assert flat_error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+
+        reference = repo.apply_reference()
+        proposal, adoption = _adopt_with_reference(repo, reference["reference_id"])
+        inventory = proposal["inventory"]
+        summary = inventory["content_references"][0]
+        assert summary["file_count"] == 20_004  # 20,002 source files and two checksum files.
+        assert summary["entry_count"] > 20_000
+        assert summary["inventory_status"] == "COMPLETE"
+        assert inventory["limits"]["hierarchical_entries_inspected"] == summary["entry_count"]
+        assert inventory["limits"]["hierarchical_review_bytes"] <= inventory["limits"]["max_semantic_review_bytes"]
+        assert not any(item["path"].startswith("vendor/") for item in inventory["files"])
+
+        assert adoption["gate_created"] is False
+
+        class CapturingReviewer(FakeAdapter):
+            prompt = ""
+
+            def run_reviewer(self, root, prompt, schema, timeout):
+                self.prompt = prompt
+                return super().run_reviewer(root, prompt, schema, timeout)
+
+        def unexpected_implementer(*args, **kwargs):
+            raise AssertionError("Hierarchical candidate review invoked Implementer")
+
+        monkeypatch.setattr(CodexAdapter, "run_implementer", unexpected_implementer)
+        reviewer = CapturingReviewer(result(1))
+        try:
+            report = run_review(
+                repo.root, repo.workflow, repo.workflow.phases[0], load_state(repo.root), adapter=reviewer,
+            )
+        except CwError as exc:
+            if exc.code is ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR:
+                print(exc.details)
+            raise
+        assert report["decision"] == "APPROVE"
+        assert "cw.semantic-review-evidence.v2" in reviewer.prompt
+        assert "observed_change_content_format" in reviewer.prompt
+        assert "observed_change_record_fields" in reviewer.prompt
+        assert "raw_file_bytes" in reviewer.prompt
+        bundle_start = reviewer.prompt.index("{", reviewer.prompt.index("Bundle SHA-256:"))
+        bundle, _ = json.JSONDecoder().raw_decode(reviewer.prompt[bundle_start:])
+        observed = bundle["observed_changes"]
+        assert len(observed) == summary["file_count"]
+        assert all(isinstance(item, list) and len(item) == 4 for item in observed)
+        final_file = next(item for item in observed if item[0] == "vendor/tiny-1.0.0/src/entry-10000.rs")
+        assert final_file[1] == "candidate"
+        assert final_file[2] is None
+        assert final_file[3] == "// tiny fixture 10000\n"
+        assert bundle["candidate_content_references"][0]["root_sha256"].startswith("sha256:")
+    finally:
+        repo.close()
+
+
+def test_hierarchical_reference_candidate_mutation_after_proposal_blocks_apply() -> None:
+    from cw.core.artifact_adoption import (
+        ADOPTION_AUTHORIZATION,
+        apply_candidate_adoption,
+        create_candidate_adoption_proposal,
+    )
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        _stage_candidate_tree(repo)
+        reference = repo.apply_reference()
+        proposal = create_candidate_adoption_proposal(
+            repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0],
+            "Adopt an exact candidate inventory",
+            content_reference_id=reference["reference_id"],
+        )
+        target = repo.root / "vendor/serde-1.0.0/src/lib.rs"
+        target.write_text("pub fn changed_after_proposal() {}\n", encoding="utf-8")
+        actor = Actor("fixture-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+        grant = issue_user_authorization(
+            action=ADOPTION_AUTHORIZATION,
+            resource_id=proposal["proposal_sha256"],
+            operation_id=proposal["proposal_id"],
+            actor=actor,
+        )
+        with pytest.raises(CwError) as error:
+            apply_candidate_adoption(
+                repo.root,
+                proposal["proposal_id"],
+                proposal["proposal_sha256"],
+                OperationContext(proposal["proposal_id"], actor, ADOPTION_AUTHORIZATION, grant),
+            )
+        assert error.value.code in {ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, ErrorCode.OPERATION_CONFLICT}
+        assert not (repo.root / ".cw/adoptions" / f"{proposal['proposal_id']}.json").exists()
+        assert not (repo.root / ".cw/gates" / f"{repo.workflow.phases[0].id}.approved.json").exists()
+    finally:
+        repo.close()
+
+
+def test_hierarchical_inventory_detects_observable_mutation_during_scan(monkeypatch) -> None:
+    import cw.checks.cargo_vendor_inventory as cargo_inventory
+    from cw.core.artifact_adoption import build_candidate_inventory
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        _stage_candidate_tree(repo)
+        reference = repo.apply_reference()
+        original_verify = cargo_inventory.verify_cargo_vendor_snapshot
+        target = repo.root / "vendor/serde-1.0.0/src/lib.rs"
+
+        def verify_then_mutate(*args, **kwargs):
+            evidence = original_verify(*args, **kwargs)
+            target.write_text("pub fn changed_during_inventory() {}\n", encoding="utf-8")
+            return evidence
+
+        monkeypatch.setattr(cargo_inventory, "verify_cargo_vendor_snapshot", verify_then_mutate)
+        with pytest.raises(CwError) as error:
+            build_candidate_inventory(
+                repo.root,
+                repo.workflow,
+                repo.repo.state(),
+                repo.workflow.phases[0],
+                content_reference_ids=(reference["reference_id"],),
+            )
+        assert error.value.code is ErrorCode.OPERATION_CONFLICT
+    finally:
+        repo.close()
+
+
+def test_hierarchical_adoption_transaction_recovers_without_losing_reference(monkeypatch) -> None:
+    import cw.core.artifact_adoption as adoption
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        _stage_candidate_tree(repo)
+        reference = repo.apply_reference()
+        proposal = adoption.create_candidate_adoption_proposal(
+            repo.root,
+            repo.workflow,
+            repo.repo.state(),
+            repo.workflow.phases[0],
+            "Adopt the exact hierarchical candidate",
+            content_reference_id=reference["reference_id"],
+        )
+        actor = Actor("fixture-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+        grant = issue_user_authorization(
+            action=adoption.ADOPTION_AUTHORIZATION,
+            resource_id=proposal["proposal_sha256"],
+            operation_id=proposal["proposal_id"],
+            actor=actor,
+        )
+        original_write = adoption.atomic_json_new
+
+        def fail_receipt(path: Path, payload):
+            if path.parent.name == "adoptions":
+                raise OSError("synthetic hierarchical adoption receipt interruption")
+            return original_write(path, payload)
+
+        monkeypatch.setattr(adoption, "atomic_json_new", fail_receipt)
+        with pytest.raises(OSError, match="hierarchical adoption receipt interruption"):
+            adoption.apply_candidate_adoption(
+                repo.root,
+                proposal["proposal_id"],
+                proposal["proposal_sha256"],
+                OperationContext(proposal["proposal_id"], actor, adoption.ADOPTION_AUTHORIZATION, grant),
+            )
+        assert (repo.root / adoption.ADOPTION_TRANSACTION).is_file()
+        monkeypatch.setattr(adoption, "atomic_json_new", original_write)
+        recovered = adoption.recover_candidate_adoption_transaction(repo.root)
+        assert recovered and recovered["committed"] is True
+        receipt = adoption.active_candidate(
+            repo.root, repo.workflow, load_state(repo.root), repo.workflow.phases[0],
+        )
+        assert receipt is not None
+        recovered_proposal = adoption.proposal_for_receipt(repo.root, receipt)
+        assert recovered_proposal["inventory"]["content_references"][0]["reference_id"] == reference["reference_id"]
+        assert not (repo.root / adoption.ADOPTION_TRANSACTION).exists()
+        assert not (repo.root / ".cw/gates" / f"{repo.workflow.phases[0].id}.approved.json").exists()
     finally:
         repo.close()

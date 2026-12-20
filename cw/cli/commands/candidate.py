@@ -36,8 +36,9 @@ def command_candidate(
     context: ContextLoader,
 ) -> int:
     root = root_resolver()
+    content_reference_id = getattr(args, "content_reference_id", None)
     if args.action == "recover":
-        if any((args.phase, args.reason, args.proposal_id, args.proposal_sha256, args.dry_run, args.propose, args.apply, args.authorize, args.yes, args.non_interactive)):
+        if any((args.phase, args.reason, content_reference_id, args.proposal_id, args.proposal_sha256, args.dry_run, args.propose, args.apply, args.authorize, args.yes, args.non_interactive)):
             raise CwError("Candidate transaction recovery accepts no proposal or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
         with operation_lock(root, "candidate-adoption-recover"):
             result = recover_candidate_adoption_transaction(root)
@@ -69,10 +70,16 @@ def command_candidate(
         except KeyError as exc:
             raise CwError("Candidate adoption phase is not in the active plan", ErrorCode.INVALID_STATE) from exc
         if args.dry_run:
-            payload = prepare_candidate_adoption(root, workflow, state, phase, args.reason)
+            payload = prepare_candidate_adoption(
+                root, workflow, state, phase, args.reason,
+                content_reference_id=content_reference_id,
+            )
             payload.update({"status": "DRY_RUN", "persisted": False, "approval_required": True})
         else:
-            payload = create_candidate_adoption_proposal(root, workflow, state, phase, args.reason)
+            payload = create_candidate_adoption_proposal(
+                root, workflow, state, phase, args.reason,
+                content_reference_id=content_reference_id,
+            )
         if args.json:
             emit_json(payload)
         else:
@@ -84,6 +91,8 @@ def command_candidate(
             console.field("Proposal", payload["proposal_id"])
             console.field("Proposal SHA-256", payload["proposal_sha256"])
             console.field("Inventory SHA-256", payload["inventory_sha256"])
+            if content_reference_id:
+                console.field("Content reference", content_reference_id)
             if payload.get("proposal_reference"):
                 console.field("Proposal reference", payload["proposal_reference"])
             if payload["missing_artifacts"]:
@@ -95,6 +104,8 @@ def command_candidate(
         raise CwError("Candidate adoption requires --phase with --dry-run/--propose or --proposal-id", ErrorCode.USAGE_ERROR, exit_code=2)
     if args.phase or args.reason or args.propose or args.dry_run:
         raise CwError("Candidate proposal inspection or application cannot include proposal creation options", ErrorCode.USAGE_ERROR, exit_code=2)
+    if content_reference_id:
+        raise CwError("Candidate content references must be bound when proposing adoption", ErrorCode.USAGE_ERROR, exit_code=2)
     if args.apply:
         if not args.authorize or not args.proposal_sha256:
             raise CwError("Candidate adoption apply requires the exact --proposal-sha256 and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
