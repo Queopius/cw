@@ -135,6 +135,16 @@ event, preserves the current phase and approved gates, and reuses valid readines
 Without readiness it validates completed work and may regenerate only the
 manifest; it does not blindly invoke the implementer.
 
+When a completed implementation run explicitly records project-change
+observation as unavailable, `cw repair --dispose-session` offers a narrowly
+scoped, digest-bound disposition. It preserves the original session, readiness,
+run record, event stream, and workflow history in a verified metadata backup.
+After exact human authorization, it removes only the stale runtime session and
+matching readiness file and records an append-only receipt. The workflow phase,
+review history, retries, gates, and Completion Contract remain unchanged. Core
+does not recreate the missing baseline; later artifact adoption must start from
+a fresh inventory and prove eligibility through its own contract.
+
 CW follows the official [Codex Stop hook contract](https://learn.chatgpt.com/docs/hooks):
 terminal review outcomes return `continue: false`, while `decision: block` is
 avoided because it asks Codex to create a continuation turn. A repeated event

@@ -50,6 +50,17 @@ from cw.core.revisions import (
     revision_id,
     revision_payload,
 )
+from cw.core.session_disposition import (
+    AUTHORIZATION_ACTION as SESSION_DISPOSITION_AUTHORIZATION,
+)
+from cw.core.session_disposition import (
+    apply_session_disposition,
+    create_session_disposition_proposal,
+    ensure_no_pending_session_disposition,
+    prepare_session_disposition,
+    recover_session_disposition_transaction,
+    show_session_disposition_proposal,
+)
 from cw.core.state import (
     bind_plan,
     initial_state,
@@ -921,6 +932,97 @@ def command_repair(
     context: ContextLoader,
 ) -> int:
     root = root_resolver()
+    if getattr(args, "dispose_session", False):
+        if args.reopen:
+            raise CwError("Session disposition cannot be combined with --reopen", ErrorCode.USAGE_ERROR, exit_code=2)
+        modes = [
+            bool(getattr(args, "dry_run", False)), bool(getattr(args, "propose", False)),
+            bool(getattr(args, "proposal_id", None)), bool(getattr(args, "recover", False)),
+        ]
+        if sum(modes) != 1:
+            raise CwError(
+                "Session disposition requires exactly one of --dry-run, --propose, --proposal-id, or --recover",
+                ErrorCode.USAGE_ERROR, exit_code=2,
+            )
+        if args.recover:
+            forbidden = (
+                args.proposal_sha256, args.apply, args.authorize, args.yes,
+                args.non_interactive,
+            )
+            if any(forbidden):
+                raise CwError("Session disposition recovery accepts no proposal or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            recovered = recover_session_disposition_transaction(root)
+            payload = {"status": "NOOP" if recovered is None else "RECOVERED", "recovery": recovered}
+        elif args.dry_run:
+            if any((args.proposal_sha256, args.apply, args.authorize, args.yes, args.non_interactive)):
+                raise CwError("Session disposition preview accepts no authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            payload = prepare_session_disposition(root)
+        elif args.propose:
+            if any((args.proposal_sha256, args.apply, args.authorize, args.yes, args.non_interactive)):
+                raise CwError("Session disposition proposal creation accepts no authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            payload = create_session_disposition_proposal(root)
+        else:
+            if args.apply:
+                if not args.authorize or not args.proposal_sha256:
+                    raise CwError("Session disposition apply requires the exact --proposal-sha256 and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                view = show_session_disposition_proposal(root, args.proposal_id)
+                if view["status"] != "PENDING" or view["proposal_sha256"] != args.proposal_sha256:
+                    raise CwError("Session disposition proposal is stale or its exact SHA-256 does not match", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                if args.non_interactive:
+                    if not args.yes:
+                        raise CwError("Non-interactive session disposition requires --yes and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                else:
+                    if not sys.stdin.isatty():
+                        raise CwError("Interactive authorization is unavailable; rerun with explicit --non-interactive --yes", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                    confirmation = input(
+                        f"Type the exact session disposition proposal SHA-256 to authorize this disposition ({args.proposal_sha256}): "
+                    ).strip()
+                    if confirmation != args.proposal_sha256:
+                        raise CwError("Session disposition was not authorized", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                view = show_session_disposition_proposal(root, args.proposal_id)
+                if view["status"] != "PENDING" or view["proposal_sha256"] != args.proposal_sha256:
+                    raise CwError("Session disposition proposal changed before authorization", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+                grant = issue_user_authorization(
+                    action=SESSION_DISPOSITION_AUTHORIZATION,
+                    resource_id=args.proposal_sha256,
+                    operation_id=args.proposal_id,
+                    actor=actor,
+                )
+                payload = apply_session_disposition(
+                    root, args.proposal_id, args.proposal_sha256,
+                    OperationContext(args.proposal_id, actor, SESSION_DISPOSITION_AUTHORIZATION, grant),
+                )
+            else:
+                if any((args.proposal_sha256, args.authorize, args.yes, args.non_interactive)):
+                    raise CwError("Session disposition inspection accepts no authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+                payload = show_session_disposition_proposal(root, args.proposal_id)
+        if args.json:
+            emit_json(payload)
+        else:
+            console.header("Session disposition")
+            console.field("Status", payload.get("status", "UNKNOWN"))
+            if payload.get("proposal_id"):
+                console.field("Proposal", payload["proposal_id"])
+            if payload.get("proposal_sha256"):
+                console.field("Proposal SHA-256", payload["proposal_sha256"])
+            if payload.get("receipt"):
+                console.field("Receipt", payload["receipt"])
+            if payload.get("backup"):
+                console.field("Backup", payload["backup"])
+            for reason in payload.get("stale_reasons", []):
+                console.item("!", reason)
+            console.wrapped(payload.get("next_action", "Inspect the exact session disposition result."), 2)
+        return 0
+    if any((
+        getattr(args, "dry_run", False), getattr(args, "propose", False),
+        getattr(args, "proposal_id", None), getattr(args, "proposal_sha256", None),
+        getattr(args, "apply", False), getattr(args, "authorize", False),
+        getattr(args, "yes", False), getattr(args, "non_interactive", False),
+        getattr(args, "recover", False),
+    )):
+        raise CwError("Session disposition options require --dispose-session", ErrorCode.USAGE_ERROR, exit_code=2)
+    ensure_no_pending_session_disposition(root)
     reopened = None
     repair_report: dict[str, Any] = {}
     with operation_lock(root, "repair"):

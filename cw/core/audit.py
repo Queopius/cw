@@ -32,6 +32,7 @@ EVENT_ACTIONS = {
     "phase_artifacts_amended",
     "artifact_candidate_adopted",
     "candidate_continuation_started",
+    "session_disposition_applied",
     "rebaseline_recovery_applied",
     "semantic_review_superseded_as_infrastructure",
 }
@@ -293,6 +294,10 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 or transition.get("event_id") != event_id
             ):
                 raise CwError(f"Rebaseline recovery event is inconsistent: {index}", ErrorCode.INVALID_STATE)
+        if action == "session_disposition_applied":
+            from cw.core.session_disposition import validate_session_disposition_event
+
+            validate_session_disposition_event(root, event)
         if (
             action in {"infrastructure_error", "infrastructure_error_migrated"}
             and (not isinstance(event.get("error_code"), str) or not isinstance(event.get("operation"), str))

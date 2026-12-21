@@ -737,19 +737,60 @@ cw error --raw
 
 ## cw repair
 
-**Syntax:** `cw repair [--reopen PHASE]`
+**Syntax:**
+
+```text
+cw repair [--reopen PHASE]
+cw repair --dispose-session (--dry-run | --propose)
+cw repair --dispose-session --proposal-id ID [--apply --proposal-sha256 SHA --authorize]
+cw repair --dispose-session --recover
+```
 
 Backs up and atomically reconciles CW metadata from validated evidence.
 `--reopen PHASE` explicitly invalidates dependent gates after backup.
 
+`--dispose-session` is a separate, exact-authorization recovery for an
+implementer session whose matching run is complete and recorded
+`project_change_observation.status` as `unavailable`. It verifies project and
+plan identity, current state, process absence, the session, readiness, and run
+records. The proposal binds the preserved review history and exact effects.
+Apply makes a complete metadata backup, removes only the stale session and its
+matching readiness manifest, and appends an audit receipt. It does not rebuild
+the missing baseline, validate or adopt artifacts, change a gate, or grant
+readiness or completion. A later adoption flow must build a new inventory.
+Its mode flags are `--dry-run`, `--propose`, `--proposal-id`, `--proposal-sha256`,
+`--apply`, `--authorize`, `--yes`, `--non-interactive`, and `--recover`.
+
 ```bash
 cw explain
 cw repair
+cw repair --dispose-session --dry-run
+cw repair --dispose-session --propose
+cw repair --dispose-session --proposal-id <proposal-id>
+cw repair --dispose-session --proposal-id <proposal-id> --apply \
+  --proposal-sha256 sha256:<exact-digest> --authorize
+cw repair --dispose-session --recover
+cw repair --dry-run --dispose-session
+cw repair --propose --dispose-session
+cw repair --proposal-id <proposal-id> --dispose-session
+cw repair --apply --proposal-id <proposal-id> --dispose-session \
+  --proposal-sha256 sha256:<exact-digest>
+cw repair --authorize --proposal-id <proposal-id> --dispose-session
+cw repair --proposal-sha256 sha256:<exact-digest> --dispose-session
+cw repair --recover --dispose-session
+cw repair --yes --non-interactive --apply --proposal-id <proposal-id> \
+  --proposal-sha256 sha256:<exact-digest> --authorize --dispose-session
 ```
 
 !!! warning
     Do not run `cw repair --reopen PHASE` as a generic retry. Normal repair does
     not fabricate approvals or modify application code.
+
+!!! warning
+    Session disposition requires explicit confirmation of the exact proposal
+    digest. In non-interactive use, add both `--non-interactive --yes`. If an
+    interrupted transaction exists, other workflow operations fail closed until
+    `cw repair --dispose-session --recover` completes it.
 
 ## cw config
 

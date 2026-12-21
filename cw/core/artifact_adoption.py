@@ -932,6 +932,7 @@ def _check_eligibility(root: Path, workflow: Workflow, state: dict[str, Any], ph
         (root / ".cw/runtime/plan-amend-transaction.json", "Plan amendment transaction"),
         (root / ".cw/runtime/plan-rebaseline-transaction.json", "Plan rebaseline transaction"),
         (root / ".cw/runtime/rebaseline-recovery-transaction.json", "Rebaseline recovery transaction"),
+        (root / ".cw/runtime/session-disposition-transaction.json", "Session disposition transaction"),
         (root / ADOPTION_TRANSACTION, "Candidate adoption transaction"),
     ):
         if path.exists() or path.is_symlink():

@@ -415,7 +415,8 @@ def backup_metadata(root: Path) -> Path:
     relatives = (
         "project.json", "state.json", "config.toml", "runtime", "reviews", "gates",
         "completion", "validation", "plan-revisions", "plan-proposals", "plan-approvals",
-        "supersessions", "evidence-supersessions", "plan-amendments", "adoption-proposals", "adoptions", "repair-receipts",
+        "supersessions", "evidence-supersessions", "plan-amendments", "adoption-proposals", "adoptions",
+        "session-disposition-proposals", "session-dispositions", "repair-receipts",
         "rebaseline-recoveries", "retry-reconciliations", "logs", "locks",
     )
     for relative in relatives:
