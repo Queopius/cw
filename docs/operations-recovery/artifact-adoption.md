@@ -86,10 +86,8 @@ The inventory records:
 The flat adoption inventory is bounded to 20,000 inspected entries. An
 explicitly selected current Cargo vendor reference uses the adapter's separate
 100,000-entry ceiling for that exact subtree; this does not raise the flat
-limit elsewhere. Every referenced file still has to fit the 1 MiB per-file
-and 4 MiB total semantic-review content limits, and all referenced files are
-enumerated and sent with their actual text to the Reviewer. The other limits
-are 2 MiB Git status output and a 64 MiB Git index. An exceeded limit,
+limit elsewhere. The other limits are 2 MiB Git status output and a 64 MiB
+Git index. An exceeded limit,
 malformed status, unsupported no-follow descriptor capability, unsafe path,
 symlink, hard-linked file, changing file/index, or unverifiable project
 identity blocks the operation. CW does not claim that this bounded scan
@@ -108,29 +106,51 @@ hashes, full-tree digest, comparison and counts rather than copying all vendor
 entries into the flat file list. The inventory does not treat the reference as
 authentic, establish offline closure, or exempt any content from review.
 
-Before semantic review, Core reconstructs the complete per-file enumeration
-from the authorized reference and includes the actual content of each reviewed
-file in the ordinary review bundle. It does not replace these files with a
-tree summary. The existing 1 MiB per-file and 4 MiB aggregate semantic-review
-content limits still apply, including declared artifacts; a candidate over
-those limits remains blocked. Candidate status is still recorded and
-out-of-scope changes still block. The Core lock does not exclude external
-writers; the current reference and candidate inventory are rechecked at
-proposal, apply, validation and review boundaries.
+By default, and for every plan without an explicit policy, Core reconstructs
+the complete per-file enumeration from the authorized reference and includes
+the actual content of each reviewed file in the ordinary review bundle. The
+existing 1 MiB per-file and 4 MiB aggregate semantic-review content limits
+apply; an oversized individual file or bundle remains blocked. Existing plans
+without `review_content_policy` retain this behavior and their existing
+evidence schemas.
 
-Hierarchical review evidence uses `cw.semantic-review-evidence.v2`. Each
-reviewed file remains present once in `observed_changes` as the four-element
-record `[path, kind, sha256, content]`. For files under the exact referenced
-tree, `sha256` is `null` because the full-tree root digest already binds the
-raw bytes and Core revalidates each file before constructing the bundle; other
-supplemental records retain their raw-file hash. The v2 bundle declares
-UTF-8/line-ending normalization once. The companion inventory records its
-count instead of duplicating the same path/hash list.
-Non-hierarchical review bundles retain `cw.semantic-review-evidence.v1` and
-its existing record shape. The complete constructed reviewer prompt is
-checked against the existing 4 MiB `PromptTransport` ceiling before the
-workflow enters `REVIEWING` or any reviewer adapter is called. A bundle that
-exceeds this transport limit is blocked without invoking the Reviewer.
+A newly approved phase may explicitly opt one exact recursive review path into
+`cw.review-content-policy.v1` with mode `governed-hierarchical` and the closed
+`cargo-vendor` reference kind. Its exact current governed reference is still
+required and rechecked against the approved plan, reference, and complete tree.
+The inventory must finish with complete physical coverage and an exact
+deterministic integrity match. The whole tree is inventoried and bound, but
+individual dependency bytes are omitted from the semantic-review prompt. This
+policy is part of the approved phase contract; it is not inferred from a
+directory name, `.gitignore`, or adapter result.
+
+For that explicitly authorized tree, the 1 MiB per-file and 4 MiB aggregate
+limits apply to content delivered for semantic review, not to bytes inventoried
+deterministically. No summary, digest, classification, or reference proves
+authenticity, provenance, dependency trust, reproducibility, or offline
+closure. The Reviewer must mark a criterion UNKNOWN if it needs an omitted
+file's contents; UNKNOWN cannot pass a blocking criterion. A path whose policy
+is `individual`, or any path in a legacy plan, continues to receive each file's
+actual content subject to the existing bounds. Other declared artifacts and
+supplemental review content remain subject to the same bounds. The complete
+constructed prompt still has the existing 4 MiB `PromptTransport` ceiling and
+is rejected before entering `REVIEWING` if it is too large.
+
+Policy-bound review bundles use `cw.semantic-review-evidence.v3`. They carry
+the policy digest and a per-reference record of physical coverage, exact
+integrity comparison, counts, content bytes inventoried, whether individual
+content was included, and explicit `NOT_ASSESSED`/`UNKNOWN` trust properties.
+Legacy hierarchical bundles without this new policy retain
+`cw.semantic-review-evidence.v2`, with each reviewed file present once in
+`observed_changes` as `[path, kind, sha256, content]`; non-hierarchical legacy
+bundles retain `cw.semantic-review-evidence.v1`. The v2 bundle declares
+UTF-8/line-ending normalization once. Neither schema change modifies the
+Reviewer tools, access, or number of calls.
+
+Candidate status is still recorded and out-of-scope changes still block. The
+Core lock does not exclude external writers; the current reference and
+candidate inventory are rechecked at proposal, apply, validation and review
+boundaries.
 
 CW's project lock coordinates CW operations; it cannot exclude arbitrary
 external writers. The proposal and application recheck state, plan, index,
@@ -224,7 +244,9 @@ Implementer call for a complete candidate, exact human authorization,
 stale state/content/index, altered proposal, out-of-scope changes, ignored
 in-scope files, symlinks, required preflight blocking, transactional recovery,
 readiness recovery, independent review, candidate mutation during review,
-and the absence of an adoption-created gate. Fixture actors and reviewer
+policy-bound hierarchical review over more than 20,000 entries and more than
+4 MiB inventoried dependency bytes, individual-review size enforcement, and
+the absence of an adoption-created gate. Fixture actors and reviewer
 responses are synthetic and do not establish real provider or platform
 acceptance.
 

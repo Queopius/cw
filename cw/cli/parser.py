@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument(
         "--expected-workflow-sha256",
-        help="Required optimistic-concurrency SHA-256 for plan amend",
+        help="CAS for plan amend, or exact plan identity for bounded-review approval",
     )
     plan.add_argument("--expected-state-sha256", help="Required state CAS for active plan amend")
     plan.add_argument("--expected-prior-gate-ref", help="Externally authorized canonical prior gate reference for recovery")
@@ -255,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
         "cw.output.v1", "cw.preflight.policy.v1", "cw.preflight.v1",
         "cw.content-reference-input.v1", "cw.content-reference-proposal.v1",
         "cw.governed-content-reference.v1", "cw.content-reference-receipt.v1",
+        "cw.review-content-policy.v1",
     ))
     mcp = subcommands.add_parser("mcp", add_help=True)
     _common(mcp, suppress_defaults=True)

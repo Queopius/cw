@@ -179,6 +179,20 @@ remains an array of command strings; `required_command_details` additionally
 reports each command's configured timeout. These fields describe the approved
 plan and do not authorize execution outside the Verification Executor.
 
+When a proposed plan contains `governed-hierarchical` review content, the
+interactive `cw plan approve` flow displays each affected phase/path and states
+that individual file contents will be omitted from the Reviewer. The operator
+must type the exact workflow SHA-256 shown there. Structured or non-interactive
+approval requires both `--yes` and the current exact hash, for example:
+
+```bash
+cw plan show --json
+cw plan approve --yes --expected-workflow-sha256 sha256:<exact-workflow-hash>
+```
+
+This confirmation authorizes that plan's review representation. It does not
+establish dependency authenticity, provenance, trust, or offline closure.
+
 Planner infrastructure failures preserve the pending goal for `cw retry`; an
 invalid or partial plan is never installed. If planning is interrupted before
 the proposed workflow is persisted, CW records a retryable infrastructure

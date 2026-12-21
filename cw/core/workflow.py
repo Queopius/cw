@@ -77,6 +77,14 @@ def load_workflow_snapshot(
     root: Path, *, allow_empty: bool = True
 ) -> tuple[Workflow, str]:
     """Load and hash one stable plan read for operation-boundary checks."""
+    data, digest = load_workflow_document_snapshot(root, allow_empty=allow_empty)
+    return workflow_from_document(root, data), digest
+
+
+def load_workflow_document_snapshot(
+    root: Path, *, allow_empty: bool = True
+) -> tuple[dict[str, Any], str]:
+    """Read and hash one stable workflow document without a second path read."""
     path = root / ".codex" / "workflow" / "phases.yaml"
     safe_file(path, ".codex/workflow/phases.yaml")
     if not path.is_file():
@@ -140,7 +148,7 @@ def load_workflow_snapshot(
                 details=str(exc),
             ) from exc
         data = workflow_document_from_text(text)
-        return workflow_from_document(root, data), sha256_bytes(raw)
+        return data, sha256_bytes(raw)
     finally:
         os.close(descriptor)
 
@@ -230,6 +238,16 @@ def validate_workflow(root: Path, workflow: Workflow) -> None:
                 f"Phase {phase.id} has duplicate review paths",
                 ErrorCode.SCHEMA_VALIDATION_ERROR,
             )
+        from .review_content_policy import validate_review_content_policy
+
+        try:
+            validate_review_content_policy(phase.review_content_policy, phase.review_paths)
+        except ValueError as exc:
+            raise CwError(
+                f"Phase {phase.id} has an invalid review_content_policy",
+                ErrorCode.SCHEMA_VALIDATION_ERROR,
+                details=str(exc),
+            ) from exc
         if len(phase.required_integrations) != len(
             set(phase.required_integrations)
         ) or any(

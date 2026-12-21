@@ -16,6 +16,7 @@ from cw.core.utils import load_json, safe_project_path, sha256_bytes, sha256_fil
 
 EVIDENCE_BUNDLE_SCHEMA = "cw.semantic-review-evidence.v1"
 HIERARCHICAL_EVIDENCE_BUNDLE_SCHEMA = "cw.semantic-review-evidence.v2"
+POLICY_EVIDENCE_BUNDLE_SCHEMA = "cw.semantic-review-evidence.v3"
 COMPLETION_EVIDENCE_BUNDLE_SCHEMA = "cw.completion-review-evidence.v1"
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_BUNDLE_ARTIFACT_BYTES = 4_194_304
@@ -327,6 +328,17 @@ def build_semantic_review_evidence_bundle(
     identities = receipt.get("artifact_identities")
     if not isinstance(identities, dict) or set(identities) != set(phase.artifacts):
         raise _unavailable("receipt_artifact_inventory_mismatch")
+    from cw.core.review_content_policy import (
+        has_hierarchical_rules,
+        hierarchical_rule_for_reference,
+        review_content_policy_sha256,
+        validate_review_content_policy,
+    )
+
+    try:
+        validate_review_content_policy(phase.review_content_policy, phase.review_paths)
+    except ValueError as exc:
+        raise _unavailable("review_content_policy_invalid") from exc
 
     artifacts: list[dict[str, Any]] = []
     total_bytes = 0
@@ -380,6 +392,10 @@ def build_semantic_review_evidence_bundle(
             or not isinstance(reference.get("vendor_path"), str)
             or type(file_count) is not int
             or file_count < 1
+            or type(reference.get("entry_count")) is not int
+            or reference["entry_count"] < file_count
+            or type(reference.get("review_file_bytes")) is not int
+            or reference["review_file_bytes"] < 0
             or not re.fullmatch(r"gcr-[0-9a-f]{64}", str(reference.get("reference_id", "")))
             or any(
                 not isinstance(reference.get(key), str)
@@ -394,13 +410,44 @@ def build_semantic_review_evidence_bundle(
         vendor_path = reference["vendor_path"]
         if "\\" in vendor_path or _relative_artifact(vendor_path).as_posix() != vendor_path:
             raise _unavailable("candidate_content_reference_path_invalid", artifact=vendor_path)
+    selective_references: dict[str, dict[str, Any]] = {}
+    for reference in content_references:
+        rule = hierarchical_rule_for_reference(
+            phase.review_content_policy,
+            vendor_path=reference["vendor_path"],
+            reference_kind=str(reference.get("reference_kind", "cargo-vendor")),
+        )
+        mode = "governed-hierarchical" if rule is not None else "individual"
+        if phase.review_content_policy is not None and (
+            reference.get("review_representation") != mode
+            or reference.get("review_content_policy_sha256")
+            != review_content_policy_sha256(phase.review_content_policy)
+            or mode == "governed-hierarchical"
+            and reference.get("reference_kind") != "cargo-vendor"
+        ):
+            raise _unavailable("review_content_policy_reference_mismatch", artifact=reference["vendor_path"])
+        if mode == "governed-hierarchical":
+            selective_references[reference["vendor_path"]] = reference
+    if has_hierarchical_rules(phase.review_content_policy):
+        rules = [
+            rule for rule in phase.review_content_policy["rules"]
+            if rule["mode"] == "governed-hierarchical"
+        ]
+        if len(rules) != len(selective_references):
+            raise _unavailable("approved_hierarchical_reference_missing")
+
+    for reference in content_references:
+        vendor_path = reference["vendor_path"]
         enumerated_paths = [
             change["path"] for change in (observed_changes or [])
             if isinstance(change, dict)
             and isinstance(change.get("path"), str)
             and change["path"].startswith(vendor_path + "/")
         ]
-        if len(enumerated_paths) != file_count or len(set(enumerated_paths)) != file_count:
+        if reference not in selective_references.values() and (
+            len(enumerated_paths) != reference["file_count"]
+            or len(set(enumerated_paths)) != reference["file_count"]
+        ):
             raise _unavailable("hierarchical_review_enumeration_incomplete", artifact=vendor_path)
     hierarchical_roots = [reference["vendor_path"] for reference in content_references]
     for change in observed_changes or []:
@@ -409,6 +456,8 @@ def build_semantic_review_evidence_bundle(
         expected_sha256 = change.get("sha256") if isinstance(change, dict) else None
         if not isinstance(path, str) or not isinstance(kind, str):
             raise _unavailable("observed_change_record_invalid")
+        if any(path.startswith(f"{vendor_path}/") for vendor_path in selective_references):
+            raise _unavailable("hierarchical_content_must_not_be_partially_presented", artifact=path)
         if path in phase.artifacts:
             continue
         from cw.core.workflow import _is_reviewed_path
@@ -471,8 +520,86 @@ def build_semantic_review_evidence_bundle(
         if workflow.completion_target is not None
         else None
     )
+    phase_payload: dict[str, Any] = {
+        "id": phase.id,
+        "name": phase.name,
+        "objective": phase.objective,
+        "depends_on": list(phase.depends_on),
+        "review_paths": list(phase.review_paths),
+        "declared_artifacts": list(phase.artifacts),
+        "required_integrations": list(phase.required_integrations),
+        "expected_evidence": list(phase.expected_evidence),
+        "acceptance_criteria": _criteria(phase),
+        "blocking_criteria": list(phase.blocking_criteria),
+        "completion_requirements": list(phase.completion_requirements),
+        "requires_human_approval": phase.requires_human_approval,
+    }
+    if phase.review_content_policy is not None:
+        phase_payload["review_content_policy"] = phase.review_content_policy
+    represented_file_count = sum(
+        int(reference["file_count"]) for reference in selective_references.values()
+    )
+    review_content_coverage = [
+        {
+            "review_path": f"{reference['vendor_path']}/**",
+            "representation": "governed-hierarchical" if reference["vendor_path"] in selective_references else "individual",
+            "reference_kind": "cargo-vendor",
+            "reference_id": reference["reference_id"],
+            "reference_sha256": reference["reference_sha256"],
+            "root_sha256": reference["root_sha256"],
+            "entry_count": reference["entry_count"],
+            "file_count": reference["file_count"],
+            "content_bytes_in_inventory": reference["review_file_bytes"],
+            "individual_content_included": reference["vendor_path"] not in selective_references,
+            "semantic_coverage": (
+                "INDIVIDUAL_CONTENT_INCLUDED"
+                if reference["vendor_path"] not in selective_references
+                else "STRUCTURE_AND_INTEGRITY_ONLY"
+            ),
+            "reviewer_context": (
+                "individual_file_contents_included"
+                if reference["vendor_path"] not in selective_references
+                else "individual_file_contents_omitted"
+            ),
+            "physical_coverage": "COMPLETE",
+            "deterministic_integrity": "MATCH",
+            "authenticity": "NOT_ASSESSED",
+            "provenance": "NOT_ASSESSED",
+            "offline_closure": "UNKNOWN",
+            "authority_effect": "none",
+        }
+        for reference in content_references
+    ]
+    observed_inventory: dict[str, Any] = {
+        "status": "complete" if observed_changes is not None else "not_recorded",
+        **(
+            {
+                # In hierarchical v2/v3 evidence, per-file changes are represented
+                # by either individual entries or an explicitly authorized tree.
+                "change_count": len(observed_changes or []) + represented_file_count,
+            }
+            if content_references
+            else {
+                "changes": [
+                    {
+                        "path": item["path"],
+                        "kind": item["kind"],
+                        "sha256": item["sha256"],
+                    }
+                    for item in (observed_changes or [])
+                ],
+            }
+        ),
+    }
+    if phase.review_content_policy is not None:
+        observed_inventory["individually_presented_change_count"] = len(observed_changes or [])
+        observed_inventory["hierarchically_represented_file_count"] = represented_file_count
     payload: dict[str, Any] = {
-        "schema": HIERARCHICAL_EVIDENCE_BUNDLE_SCHEMA if content_references else EVIDENCE_BUNDLE_SCHEMA,
+        "schema": (
+            POLICY_EVIDENCE_BUNDLE_SCHEMA
+            if phase.review_content_policy is not None
+            else HIERARCHICAL_EVIDENCE_BUNDLE_SCHEMA if content_references else EVIDENCE_BUNDLE_SCHEMA
+        ),
         "workflow": {
             "id": workflow.id,
             "repository": workflow.repository,
@@ -480,20 +607,7 @@ def build_semantic_review_evidence_bundle(
             "status": workflow.status,
             "goal": workflow.goal,
         },
-        "phase": {
-            "id": phase.id,
-            "name": phase.name,
-            "objective": phase.objective,
-            "depends_on": list(phase.depends_on),
-            "review_paths": list(phase.review_paths),
-            "declared_artifacts": list(phase.artifacts),
-            "required_integrations": list(phase.required_integrations),
-            "expected_evidence": list(phase.expected_evidence),
-            "acceptance_criteria": _criteria(phase),
-            "blocking_criteria": list(phase.blocking_criteria),
-            "completion_requirements": list(phase.completion_requirements),
-            "requires_human_approval": phase.requires_human_approval,
-        },
+        "phase": phase_payload,
         "completion_contract": completion,
         "readiness": {
             "session_id": readiness.get("session_id"),
@@ -507,29 +621,7 @@ def build_semantic_review_evidence_bundle(
         },
         "artifacts": artifacts,
         "observed_changes": supplemental,
-        "observed_change_inventory": {
-            "status": "complete" if observed_changes is not None else "not_recorded",
-            **(
-                {
-                    # In v2, each changed path, digest, and actual content
-                    # already appears in observed_changes. Keep a count rather
-                    # than duplicate the full path/hash list in the bounded
-                    # reviewer prompt.
-                    "change_count": len(observed_changes or []),
-                }
-                if content_references
-                else {
-                    "changes": [
-                        {
-                            "path": item["path"],
-                            "kind": item["kind"],
-                            "sha256": item["sha256"],
-                        }
-                        for item in (observed_changes or [])
-                    ],
-                }
-            ),
-        },
+        "observed_change_inventory": observed_inventory,
         "deterministic_verification": {
             "result": receipt.get("result"),
             "commands": receipt.get("commands"),
@@ -563,6 +655,9 @@ def build_semantic_review_evidence_bundle(
             "output": "one structured semantic result compatible with the supplied schema",
         },
     }
+    if phase.review_content_policy is not None:
+        payload["review_content_policy_sha256"] = f"sha256:{review_content_policy_sha256(phase.review_content_policy)}"
+        payload["review_content_coverage"] = review_content_coverage
     if content_references:
         payload["observed_change_record_fields"] = ["path", "kind", "sha256", "content"]
         payload["observed_change_content_format"] = {
@@ -571,9 +666,10 @@ def build_semantic_review_evidence_bundle(
             "sha256_basis": "raw_file_bytes",
             "sha256_null_for": "content bound by candidate_content_references root digest",
         }
-        # Every referenced file remains enumerated with its actual text in
-        # observed_changes. This compact binding is supplemental context,
-        # never a substitute for file-level review.
+        # Candidate references keep the exact tree binding. Individual text is
+        # included for ordinary review paths; an authorized hierarchical policy
+        # deliberately omits dependency file contents and reports that semantic
+        # coverage boundary above.
         payload["candidate_content_references"] = content_references
     canonical_json = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -744,6 +840,10 @@ def build_completion_review_evidence_bundle(
                 ],
                 "completion_requirements": list(phase.completion_requirements),
                 "requires_human_approval": phase.requires_human_approval,
+                **(
+                    {"review_content_policy": phase.review_content_policy}
+                    if phase.review_content_policy is not None else {}
+                ),
             },
             "gate": {
                 "reference": gate_file.relative_to(root).as_posix(),

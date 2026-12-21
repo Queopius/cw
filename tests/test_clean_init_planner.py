@@ -237,6 +237,29 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
             "maximum_exclusive", planned["preflight"]["requirements"][0]["probe"]
         )
 
+    def test_planner_normalizes_null_optional_review_content_policy(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-review-policy-plan-") as temporary:
+            root = Path(temporary)
+            objective = "Build an inventory API"
+            base = Planner().propose_plan(root, "review-policy-plan", objective)
+            payload = {
+                "completion_target": base["completion_target"],
+                "phases": [
+                    {**phase, "review_content_policy": None}
+                    for phase in base["phases"]
+                ],
+            }
+
+            class Backend:
+                def run_planner(self, *_args):
+                    return CodexResult(payload, "")
+
+            planned = Planner(backend=Backend()).propose_plan(
+                root, "review-policy-plan", objective
+            )
+        self.assertTrue(planned["phases"])
+        self.assertTrue(all("review_content_policy" not in phase for phase in planned["phases"]))
+
     def test_planner_rejects_version_probe_without_any_bound(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cw-preflight-plan-") as temporary:
             root = Path(temporary)

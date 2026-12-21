@@ -52,6 +52,152 @@ class CliTests(unittest.TestCase):
         self.assertIn("IN PROGRESS", output)
         self.assertIn("01  Phase 1", output)
 
+    def test_bounded_review_plan_requires_sha_bound_explicit_approval(self):
+        from cw.core.state import load_state
+        from cw.core.workflow import set_plan_status, workflow_hash, write_workflow
+
+        workflow_path = self.repo.root / ".codex/workflow/phases.yaml"
+        document = json.loads(workflow_path.read_text(encoding="utf-8"))
+        phase = document["phases"][0]
+        phase["review_paths"].append("vendor/**")
+        phase["review_content_policy"] = {
+            "schema": "cw.review-content-policy.v1",
+            "default": "individual",
+            "rules": [{
+                "review_path": "vendor/**",
+                "mode": "governed-hierarchical",
+                "reference_kind": "cargo-vendor",
+            }],
+        }
+        write_workflow(workflow_path, document)
+        set_plan_status(self.repo.root, "PROPOSED")
+        state = load_state(self.repo.root)
+        state["status"] = "PLAN_PROPOSED"
+        state["workflow_sha256"] = workflow_hash(workflow_path)
+        save_state(self.repo.root, state)
+
+        workflow_sha = workflow_hash(workflow_path)
+        code, _ = self.invoke("plan", "approve", "--json")
+        self.assertNotEqual(0, code)
+        self.assertEqual("PLAN_PROPOSED", load_state(self.repo.root)["status"])
+        approval_records = list((self.repo.root / ".cw/plan-approvals").glob("*.json"))
+        self.assertEqual([], approval_records)
+
+        code, _ = self.invoke(
+            "plan", "approve", "--json", "--yes",
+            "--expected-workflow-sha256", "sha256:" + "0" * 64,
+        )
+        self.assertNotEqual(0, code)
+        self.assertEqual("PLAN_PROPOSED", load_state(self.repo.root)["status"])
+
+        code, output = self.invoke(
+            "plan", "approve", "--json", "--yes",
+            "--expected-workflow-sha256", workflow_sha,
+        )
+        self.assertEqual(0, code, output)
+        self.assertEqual("READY", load_state(self.repo.root)["status"])
+        self.assertEqual({"status": "READY", "phases": len(self.repo.workflow.phases)}, json.loads(output))
+        self.assertTrue((self.repo.root / ".cw/plan-approvals").is_dir())
+        self.assertEqual(workflow_sha, load_state(self.repo.root)["history"][-1]["proposal_workflow_sha256"])
+
+    def test_interactive_bounded_review_approval_displays_omitted_content_and_requires_exact_hash(self):
+        from cw.core.state import load_state
+        from cw.core.workflow import set_plan_status, workflow_hash, write_workflow
+
+        workflow_path = self.repo.root / ".codex/workflow/phases.yaml"
+        document = json.loads(workflow_path.read_text(encoding="utf-8"))
+        phase = document["phases"][0]
+        phase["review_paths"].append("vendor/**")
+        phase["review_content_policy"] = {
+            "schema": "cw.review-content-policy.v1",
+            "default": "individual",
+            "rules": [{
+                "review_path": "vendor/**",
+                "mode": "governed-hierarchical",
+                "reference_kind": "cargo-vendor",
+            }],
+        }
+        write_workflow(workflow_path, document)
+        set_plan_status(self.repo.root, "PROPOSED")
+        state = load_state(self.repo.root)
+        state["status"] = "PLAN_PROPOSED"
+        state["workflow_sha256"] = workflow_hash(workflow_path)
+        save_state(self.repo.root, state)
+
+        expected = workflow_hash(workflow_path)
+        with patch("sys.stdin", Tty()), patch("builtins.input", return_value="sha256:" + "0" * 64):
+            code, output = self.invoke("plan", "approve")
+        self.assertNotEqual(0, code)
+        self.assertIn("individual file contents are omitted from the Reviewer", output)
+        self.assertEqual("PLAN_PROPOSED", load_state(self.repo.root)["status"])
+
+        with patch("sys.stdin", Tty()), patch("builtins.input", return_value=expected):
+            code, _ = self.invoke("plan", "approve")
+        self.assertEqual(0, code)
+        self.assertEqual("READY", load_state(self.repo.root)["status"])
+
+    def test_bounded_review_approval_rejects_plan_change_after_confirmation(self):
+        from cw.core.state import load_state
+        from cw.core.workflow import (
+            load_workflow_document_snapshot,
+            set_plan_status,
+            workflow_hash,
+            write_workflow,
+        )
+
+        workflow_path = self.repo.root / ".codex/workflow/phases.yaml"
+        document = json.loads(workflow_path.read_text(encoding="utf-8"))
+        phase = document["phases"][0]
+        phase["review_paths"].append("vendor/**")
+        phase["review_content_policy"] = {
+            "schema": "cw.review-content-policy.v1",
+            "default": "individual",
+            "rules": [{
+                "review_path": "vendor/**",
+                "mode": "governed-hierarchical",
+                "reference_kind": "cargo-vendor",
+            }],
+        }
+        write_workflow(workflow_path, document)
+        set_plan_status(self.repo.root, "PROPOSED")
+        state = load_state(self.repo.root)
+        state["status"] = "PLAN_PROPOSED"
+        state["workflow_sha256"] = workflow_hash(workflow_path)
+        save_state(self.repo.root, state)
+        expected = workflow_hash(workflow_path)
+
+        original_snapshot = load_workflow_document_snapshot
+        snapshot_calls = 0
+
+        def mutate_before_confirmation_recheck(root):
+            nonlocal snapshot_calls
+            snapshot_calls += 1
+            if snapshot_calls == 3:
+                changed = json.loads(workflow_path.read_text(encoding="utf-8"))
+                changed["phases"][0]["objective"] = "Changed after the operator confirmation"
+                write_workflow(workflow_path, changed)
+            return original_snapshot(root)
+
+        with patch(
+            "cw.cli.commands.lifecycle.load_workflow_document_snapshot",
+            side_effect=mutate_before_confirmation_recheck,
+        ):
+            code, _ = self.invoke(
+                "plan", "approve", "--json", "--yes",
+                "--expected-workflow-sha256", expected,
+            )
+        self.assertNotEqual(0, code)
+        self.assertEqual("PLAN_PROPOSED", load_state(self.repo.root)["status"])
+        state = load_state(self.repo.root)
+        self.assertFalse(any(
+            item.get("action") == "plan_approved"
+            for item in state.get("history", [])
+            if isinstance(item, dict)
+        ))
+        approved_document = json.loads(workflow_path.read_text(encoding="utf-8"))
+        self.assertEqual("Changed after the operator confirmation", approved_document["phases"][0]["objective"])
+        self.assertEqual("PROPOSED", approved_document["workflow"]["status"])
+
     def test_status_readiness_distinguishes_marker_from_validation(self):
         from cw.checks.verification import VerificationExecutor
 

@@ -728,7 +728,8 @@
             "cw.content-reference-input.v1",
             "cw.content-reference-proposal.v1",
             "cw.governed-content-reference.v1",
-            "cw.content-reference-receipt.v1"
+            "cw.content-reference-receipt.v1",
+            "cw.review-content-policy.v1"
           ],
           "required": true
         }

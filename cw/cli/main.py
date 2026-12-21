@@ -126,6 +126,7 @@ def command_capabilities(args: argparse.Namespace, console: Console) -> int:
             "content_reference_proposal": "cw.content-reference-proposal.v1",
             "governed_content_reference": "cw.governed-content-reference.v1",
             "content_reference_receipt": "cw.content-reference-receipt.v1",
+            "review_content_policy": "cw.review-content-policy.v1",
         },
         "output": {
             "modes": ["human", "json", "jsonl", "llm"],
@@ -164,6 +165,7 @@ def command_schema(args: argparse.Namespace, console: Console) -> int:
             "cw.content-reference-proposal.v1": "content-reference-proposal-v1.schema.json",
             "cw.governed-content-reference.v1": "governed-content-reference-v1.schema.json",
             "cw.content-reference-receipt.v1": "content-reference-receipt-v1.schema.json",
+            "cw.review-content-policy.v1": "review-content-policy-v1.schema.json",
         }[args.schema_name]
         schema_path = Path(__file__).resolve().parents[1] / "schemas" / schema_name
         schema = json.loads(schema_path.read_text(encoding="utf-8"))

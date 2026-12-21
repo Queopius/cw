@@ -595,6 +595,14 @@ def _verified_content_reference(
     reference = _load_current_content_reference(root, workflow, phase, reference_id)
     document = reference["reference_document"]
     vendor_path = str(document["vendor_path"])
+    from cw.core.review_content_policy import (
+        hierarchical_rule_for_reference,
+        review_content_policy_sha256,
+    )
+
+    hierarchical_rule = hierarchical_rule_for_reference(
+        phase.review_content_policy, vendor_path=vendor_path, reference_kind="cargo-vendor",
+    )
     entries = [
         InventoryReferenceEntry(**item) for item in reference["expected_entries"]
     ]
@@ -618,7 +626,7 @@ def _verified_content_reference(
         raise CwError("Governed hierarchical content inventory is incomplete", ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE)
     file_entries = [item for item in entries if item.kind == "file"]
     review_bytes = sum(item.size_bytes for item in file_entries)
-    if any(item.size_bytes > MAX_ARTIFACT_BYTES for item in file_entries):
+    if hierarchical_rule is None and any(item.size_bytes > MAX_ARTIFACT_BYTES for item in file_entries):
         raise CwError("Referenced file exceeds the semantic review per-file limit", ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE)
     summary = {
         "reference_id": reference_id,
@@ -640,6 +648,14 @@ def _verified_content_reference(
         "offline_closure": evidence["trust"]["offline_closure"],
         "authority_effect": "none",
     }
+    if phase.review_content_policy is not None:
+        summary["review_representation"] = (
+            "governed-hierarchical" if hierarchical_rule is not None else "individual"
+        )
+        summary["reference_kind"] = "cargo-vendor"
+        summary["review_content_policy_sha256"] = review_content_policy_sha256(
+            phase.review_content_policy,
+        )
     return reference, summary
 
 
@@ -697,6 +713,35 @@ def build_candidate_inventory(
     hierarchical_roots: tuple[str, ...] = ()
     referenced_file_bytes = 0
     referenced_file_count = 0
+    from cw.core.review_content_policy import (
+        has_hierarchical_rules,
+        validate_review_content_policy,
+    )
+
+    try:
+        validate_review_content_policy(phase.review_content_policy, phase.review_paths)
+    except ValueError as exc:
+        raise CwError(
+            "Approved review content policy is invalid",
+            ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
+            details=str(exc),
+        ) from exc
+
+    hierarchical_rule_count = sum(
+        rule["mode"] == "governed-hierarchical"
+        for rule in (phase.review_content_policy or {}).get("rules", [])
+    )
+    if hierarchical_rule_count > 1:
+        raise CwError(
+            "This candidate inventory supports one governed hierarchical reference per phase",
+            ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
+        )
+
+    if has_hierarchical_rules(phase.review_content_policy) and not content_reference_ids:
+        raise CwError(
+            "The approved review content policy requires its exact governed reference",
+            ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
+        )
     if content_reference_ids:
         _, summary = _verified_content_reference(
             root, workflow, phase, content_reference_ids[0],
@@ -706,6 +751,11 @@ def build_candidate_inventory(
         hierarchical_roots = (str(summary["vendor_path"]),)
         referenced_file_bytes = int(summary["review_file_bytes"])
         referenced_file_count = int(summary["file_count"])
+        if has_hierarchical_rules(phase.review_content_policy) and summary.get("review_representation") != "governed-hierarchical":
+            raise CwError(
+                "Selected governed reference does not satisfy the approved review content policy",
+                ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
+            )
     scoped_files, inspected_entries = _review_scope_files(
         root, phase, hierarchical_roots=hierarchical_roots,
     )
@@ -773,7 +823,12 @@ def build_candidate_inventory(
         })
         if len(records) > MAX_INVENTORY_ENTRIES:
             raise CwError("Candidate file inventory exceeds its entry limit", ErrorCode.PROJECT_SCOPE_VIOLATION)
-    if total_bytes + referenced_file_bytes > MAX_BUNDLE_ARTIFACT_BYTES:
+    hierarchical_semantic_bytes = (
+        0
+        if reference_summaries and reference_summaries[0].get("review_representation") == "governed-hierarchical"
+        else referenced_file_bytes
+    )
+    if total_bytes + hierarchical_semantic_bytes > MAX_BUNDLE_ARTIFACT_BYTES:
         raise CwError(
             "Candidate exceeds the semantic review content budget, including hierarchical references",
             ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
@@ -824,6 +879,13 @@ def build_candidate_inventory(
             "hash_claim": "content byte identity only",
         },
     }
+    if phase.review_content_policy is not None:
+        from cw.core.review_content_policy import review_content_policy_sha256
+
+        inventory["review_content_policy"] = phase.review_content_policy
+        inventory["review_content_policy_sha256"] = review_content_policy_sha256(
+            phase.review_content_policy,
+        )
     if reference_summaries:
         inventory["content_references"] = reference_summaries
         inventory["limits"].update({
@@ -835,6 +897,8 @@ def build_candidate_inventory(
             "hierarchical_review_bytes": referenced_file_bytes,
             "max_semantic_review_bytes": MAX_BUNDLE_ARTIFACT_BYTES,
         })
+        if phase.review_content_policy is not None:
+            inventory["limits"]["hierarchical_semantic_content_bytes"] = hierarchical_semantic_bytes
     return {**inventory, "inventory_sha256": sha256_bytes(_canonical(inventory))}
 
 
@@ -982,6 +1046,36 @@ def _validate_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
     if sha256_bytes(_canonical(body)) != payload["inventory_sha256"]:
         raise CwError("Candidate adoption inventory integrity check failed", ErrorCode.INTEGRITY_ERROR)
     inventory = payload["inventory"]
+    review_policy = inventory.get("review_content_policy")
+    if review_policy is not None:
+        from cw.core.review_content_policy import (
+            has_hierarchical_rules,
+            review_content_policy_sha256,
+            validate_review_content_policy,
+        )
+
+        review_paths = inventory.get("review_paths")
+        if not isinstance(review_paths, list) or not all(isinstance(item, str) for item in review_paths):
+            raise CwError("Candidate adoption review scope is invalid", ErrorCode.INTEGRITY_ERROR)
+        try:
+            validate_review_content_policy(review_policy, tuple(review_paths))
+        except (TypeError, ValueError) as exc:
+            raise CwError(
+                "Candidate adoption review content policy is invalid",
+                ErrorCode.INTEGRITY_ERROR,
+            ) from exc
+        hierarchical_count = sum(
+            rule["mode"] == "governed-hierarchical" for rule in review_policy["rules"]
+        )
+        if hierarchical_count > 1 or (has_hierarchical_rules(review_policy) and not inventory.get("content_references")):
+            raise CwError("Candidate adoption is missing its authorized hierarchical reference", ErrorCode.INTEGRITY_ERROR)
+        expected_policy_hash = review_content_policy_sha256(review_policy)
+        if inventory.get("review_content_policy_sha256") != expected_policy_hash:
+            raise CwError("Candidate adoption review content policy identity is invalid", ErrorCode.INTEGRITY_ERROR)
+    else:
+        expected_policy_hash = None
+        if "review_content_policy_sha256" in inventory:
+            raise CwError("Candidate adoption has a policy digest without its policy", ErrorCode.INTEGRITY_ERROR)
     if "content_references" in inventory:
         reference_ids = _content_reference_ids(inventory)
         expected_reference_fields = {
@@ -991,6 +1085,12 @@ def _validate_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
             "directory_count", "review_file_bytes", "comparison", "authorization",
             "authenticity", "provenance", "offline_closure", "authority_effect",
         }
+        if review_policy is not None:
+            from cw.core.review_content_policy import hierarchical_rule_for_reference
+
+            expected_reference_fields |= {
+                "reference_kind", "review_representation", "review_content_policy_sha256",
+            }
         if len(reference_ids) != len(inventory["content_references"]) or any(
             set(item) != expected_reference_fields
             or item.get("inventory_status") != "COMPLETE"
@@ -1005,6 +1105,22 @@ def _validate_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
             or item.get("authenticity") != "NOT_ASSESSED"
             or item.get("provenance") != "NOT_ASSESSED"
             or item.get("offline_closure") != "UNKNOWN"
+            or (
+                expected_policy_hash is not None
+                and (
+                    item.get("reference_kind") != "cargo-vendor"
+                    or item.get("review_content_policy_sha256") != expected_policy_hash
+                    or item.get("review_representation") != (
+                        "governed-hierarchical"
+                        if hierarchical_rule_for_reference(
+                            review_policy,
+                            vendor_path=str(item.get("vendor_path", "")),
+                            reference_kind="cargo-vendor",
+                        ) is not None
+                        else "individual"
+                    )
+                )
+            )
             or any(
                 not isinstance(item.get(key), str) or SHA256.fullmatch(item[key]) is None
                 for key in (
@@ -1015,6 +1131,27 @@ def _validate_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
             for item in inventory["content_references"]
         ):
             raise CwError("Candidate hierarchical content reference evidence is invalid", ErrorCode.INTEGRITY_ERROR)
+    if review_policy is not None:
+        from cw.core.review_content_policy import has_hierarchical_rules
+
+        if has_hierarchical_rules(review_policy):
+            references = inventory.get("content_references")
+            hierarchical_count = sum(
+                rule["mode"] == "governed-hierarchical" for rule in review_policy["rules"]
+            )
+            if (
+                not isinstance(references, list)
+                or len(references) != hierarchical_count
+                or any(
+                    not isinstance(item, dict)
+                    or item.get("review_representation") != "governed-hierarchical"
+                    for item in references
+                )
+            ):
+                raise CwError(
+                    "Candidate adoption does not bind every authorized hierarchical review path",
+                    ErrorCode.INTEGRITY_ERROR,
+                )
     if (
         inventory.get("kind") != "cw_artifact_candidate_inventory"
         or inventory.get("workflow_id") != payload["project_id"]
@@ -1750,12 +1887,15 @@ def adopted_review_evidence(
     phase = workflow.phase(str(receipt["phase"]))
     reference_ids = _content_reference_ids(proposal["inventory"])
     raw_reference_digests: dict[str, str] = {}
+    from cw.core.review_content_policy import has_hierarchical_rules
+
+    hierarchical_review = has_hierarchical_rules(phase.review_content_policy)
     inventory = build_candidate_inventory(
         root, workflow, state, phase,
         content_reference_ids=reference_ids,
         content_file_digest_sink=(
             lambda path, digest: raw_reference_digests.__setitem__(path, digest)
-        ) if reference_ids else None,
+        ) if reference_ids and not hierarchical_review else None,
     )
     if inventory["inventory_sha256"] != expected_inventory_sha256:
         raise CwError("Candidate changed before review evidence was assembled", ErrorCode.OPERATION_CONFLICT)
@@ -1782,6 +1922,14 @@ def adopted_review_evidence(
         if not isinstance(summary, dict) or summary.get("reference_record_sha256") != reference.get("record_sha256"):
             raise CwError("Governed hierarchical reference changed before review", ErrorCode.OPERATION_CONFLICT)
         vendor_path = str(reference["reference_document"]["vendor_path"])
+        summary = summaries.get(reference_id)
+        if hierarchical_review:
+            if not isinstance(summary, dict) or summary.get("review_representation") != "governed-hierarchical":
+                raise CwError(
+                    "Hierarchical review representation is not authorized by the active plan",
+                    ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE,
+                )
+            continue
         for item in reference["expected_entries"]:
             if item.get("kind") != "file":
                 continue

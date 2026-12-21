@@ -98,6 +98,7 @@ class Phase:
     required_integrations: tuple[str, ...] = ()
     expected_evidence: tuple[str, ...] = ()
     completion_requirements: tuple[str, ...] = ()
+    review_content_policy: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Phase:
@@ -114,6 +115,7 @@ class Phase:
             required_integrations=tuple(map(str, data.get("required_integrations", []))),
             expected_evidence=tuple(map(str, data.get("expected_evidence", []))),
             completion_requirements=tuple(map(str, data.get("completion_requirements", []))),
+            review_content_policy=data.get("review_content_policy"),
         )
 
 

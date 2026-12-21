@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import sys
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -49,12 +50,20 @@ from cw.core.revisions import (
     revision_id,
     revision_payload,
 )
-from cw.core.state import bind_plan, initial_state, save_state, transition
+from cw.core.state import (
+    bind_plan,
+    initial_state,
+    load_state,
+    save_state,
+    transition,
+    validate_state,
+)
 from cw.core.utils import atomic_json_new, safe_project_path, sha256_file, utc_now
 from cw.core.workflow import (
     _read_document,
     load_workflow,
-    set_plan_status,
+    load_workflow_document_snapshot,
+    workflow_from_document,
     workflow_hash,
     write_workflow,
 )
@@ -125,6 +134,10 @@ def _plan_payload(workflow: Any) -> dict[str, Any]:
                 "required_integrations": list(phase.required_integrations),
                 "expected_evidence": list(phase.expected_evidence),
                 "completion_requirements": list(phase.completion_requirements),
+                **(
+                    {"review_content_policy": phase.review_content_policy}
+                    if phase.review_content_policy is not None else {}
+                ),
             }
             for phase in workflow.phases
         ],
@@ -192,15 +205,77 @@ def _approve_plan(
     args: argparse.Namespace,
     console: Console,
     root: Path,
-    state: dict[str, Any],
-    workflow: Any,
 ) -> int:
-    if workflow.status != "PROPOSED" or WorkflowState(state["status"]) is not WorkflowState.PLAN_PROPOSED:
-        raise CwError("No proposed plan is awaiting approval", ErrorCode.INVALID_STATE)
     with operation_lock(root, "plan-approve"):
         proposal_path = root / ".codex" / "workflow" / "phases.yaml"
-        proposal_workflow_sha256 = workflow_hash(proposal_path)
-        proposal_document = _read_document(proposal_path)
+        state = load_state(root)
+        proposal_document, proposal_workflow_sha256 = load_workflow_document_snapshot(root)
+        workflow = workflow_from_document(root, proposal_document)
+        if workflow.status != "PROPOSED" or WorkflowState(state["status"]) is not WorkflowState.PLAN_PROPOSED:
+            raise CwError("No proposed plan is awaiting approval", ErrorCode.INVALID_STATE)
+        validate_state(root, state, workflow)
+        bounded_review_paths = [
+            (phase.id, rule["review_path"])
+            for phase in workflow.phases
+            for rule in (phase.review_content_policy or {}).get("rules", [])
+            if rule["mode"] == "governed-hierarchical"
+        ]
+        if bounded_review_paths:
+            if args.expected_workflow_sha256 and args.expected_workflow_sha256 != proposal_workflow_sha256:
+                raise CwError(
+                    "Expected workflow SHA-256 does not match the proposed plan",
+                    ErrorCode.OPERATION_CONFLICT,
+                    "Inspect the current plan again before approving its review representation.",
+                )
+            if not args.json:
+                console.header("Plan approval includes bounded semantic review")
+                console.field("Plan SHA-256", proposal_workflow_sha256)
+                for phase_id, review_path in bounded_review_paths:
+                    console.field("Phase", phase_id)
+                    console.wrapped(
+                        f"{review_path}: the full tree is checked for physical coverage and exact integrity, "
+                        "but individual file contents are omitted from the Reviewer. This does not establish "
+                        "authenticity, provenance, dependency trust, or offline closure.",
+                        2,
+                    )
+            if args.yes:
+                if args.expected_workflow_sha256 != proposal_workflow_sha256:
+                    raise CwError(
+                        "Bounded review approval with --yes requires the exact --expected-workflow-sha256",
+                        ErrorCode.AUTHORIZATION_REQUIRED,
+                        "Run cw plan show --json, then approve with --yes and the exact workflow SHA-256.",
+                        exit_code=3,
+                    )
+            elif args.json or args.non_interactive or not sys.stdin.isatty():
+                raise CwError(
+                    "Bounded review policy requires explicit SHA-bound plan confirmation",
+                    ErrorCode.AUTHORIZATION_REQUIRED,
+                    "Inspect cw plan show --json, then run cw plan approve --yes --expected-workflow-sha256 <exact-sha256>.",
+                    exit_code=3,
+                )
+            else:
+                try:
+                    confirmation = input(
+                        "Type the exact plan SHA-256 to approve this bounded review representation "
+                        f"({proposal_workflow_sha256}): "
+                    ).strip()
+                except (EOFError, OSError) as exc:
+                    raise CwError(
+                        "Interactive bounded review approval is unavailable",
+                        ErrorCode.AUTHORIZATION_REQUIRED,
+                        exit_code=3,
+                    ) from exc
+                if confirmation != proposal_workflow_sha256:
+                    raise CwError("Bounded review policy was not explicitly approved", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+            rechecked_document, rechecked_sha256 = load_workflow_document_snapshot(root)
+            if rechecked_sha256 != proposal_workflow_sha256 or rechecked_document != proposal_document:
+                raise CwError("Plan changed during bounded review approval", ErrorCode.OPERATION_CONFLICT)
+        elif args.expected_workflow_sha256:
+            raise CwError(
+                "--expected-workflow-sha256 is only accepted for a plan with bounded review policy",
+                ErrorCode.USAGE_ERROR,
+                exit_code=2,
+            )
         proposal_identifier = revision_id(proposal_document)
         proposal_snapshot_dir = root / ".cw" / "plan-approvals"
         if proposal_snapshot_dir.is_symlink():
@@ -226,11 +301,22 @@ def _approve_plan(
                 raise CwError("Plan approval snapshot conflicts with this proposal", ErrorCode.INTEGRITY_ERROR)
         else:
             atomic_json_new(proposal_snapshot, snapshot_payload)
-        set_plan_status(root, "APPROVED")
-        workflow = load_workflow(root)
-        document = _read_document(root / ".codex/workflow/phases.yaml")
+        current_document, current_workflow_sha256 = load_workflow_document_snapshot(root)
+        if current_workflow_sha256 != proposal_workflow_sha256 or current_document != proposal_document:
+            raise CwError(
+                "Plan changed before approval could be applied",
+                ErrorCode.OPERATION_CONFLICT,
+                "Inspect the current plan and obtain confirmation for its exact SHA-256.",
+            )
+        approved_document = copy.deepcopy(proposal_document)
+        approved_document.setdefault("workflow", {})["status"] = "APPROVED"
+        write_workflow(proposal_path, approved_document)
+        verified_document, approved_workflow_sha256 = load_workflow_document_snapshot(root)
+        if verified_document != approved_document:
+            raise CwError("Approved plan differs from the exact inspected proposal", ErrorCode.OPERATION_CONFLICT)
+        workflow = workflow_from_document(root, approved_document)
         revision = revision_payload(
-            root, document, parent_revision_id=None,
+            root, approved_document, parent_revision_id=None,
             actor_id="local-operator", actor_origin=ActorOrigin.HUMAN_CLI.value,
         )
         persist_revision(root, revision)
@@ -240,7 +326,7 @@ def _approve_plan(
                 *[item for item in state.get("superseded_plan_revisions", []) if isinstance(item, str)],
                 previous_revision,
             ]
-        state["workflow_sha256"] = workflow_hash(root / ".codex" / "workflow" / "phases.yaml")
+        state["workflow_sha256"] = approved_workflow_sha256
         state["active_plan_revision"] = revision["plan_revision_id"]
         state["active_plan_revision_sha256"] = revision["canonical_workflow_sha256"]
         state.setdefault("history", []).append({
@@ -423,9 +509,24 @@ def command_plan(
             ErrorCode.USAGE_ERROR,
             exit_code=2,
         )
-    if args.action not in {"amend", "import"} and any(value not in {None, False} for value in amend_options):
+    approval_hash = getattr(args, "expected_workflow_sha256", None)
+    disallowed_amend_options = (
+        (*amend_options[:1], *amend_options[2:11])
+        if args.action == "approve"
+        else amend_options
+    )
+    if args.action not in {"amend", "import"} and any(
+        value not in {None, False}
+        for value in disallowed_amend_options
+    ):
         raise CwError(
             "Amendment options require 'cw plan amend'",
+            ErrorCode.USAGE_ERROR,
+            exit_code=2,
+        )
+    if args.action not in {"amend", "import", "approve"} and approval_hash:
+        raise CwError(
+            "--expected-workflow-sha256 requires plan amend or the explicit bounded-review plan approval flow",
             ErrorCode.USAGE_ERROR,
             exit_code=2,
         )
@@ -618,7 +719,7 @@ def command_plan(
     if args.action == "show":
         return _show_plan(args, console, root, state, workflow)
     if args.action == "approve":
-        return _approve_plan(args, console, root, state, workflow)
+        return _approve_plan(args, console, root)
     if args.action == "rebaseline":
         actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
         if args.apply:

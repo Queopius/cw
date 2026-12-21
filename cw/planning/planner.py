@@ -390,6 +390,13 @@ Every artifact must be one literal relative file path: never use `*`, `?`, `[`,
 review_paths, or blocking_criteria. Each required command must be one executable
 with explicit arguments and a timeout_seconds value (use null for the workflow
 default); include completion_requirements as an empty array when none apply.
+Omit review_content_policy unless the user or a reviewed project contract
+explicitly authorizes a bounded representation for a reviewed content tree.
+When present, use only cw.review-content-policy.v1 with default="individual";
+its governed-hierarchical exception must target an exact existing recursive
+review_path and a supported reference kind. Absence of the policy means the
+legacy full-content review behavior. Never infer that dependency semantics can
+be reviewed from hashes or summaries.
 Do not use shell interpreters, chaining, pipelines,
 redirection, command substitution, or other shell syntax. Set valid unique phase
 and criterion IDs. Every completion_requirements entry must reference an ID in
@@ -447,6 +454,8 @@ version bounds as a string or null; use null for each bound that is not set.
             if not isinstance(raw, dict):
                 raise CwError("Planner result schema is invalid", ErrorCode.PLANNER_SCHEMA_ERROR, "Run: cw error")
             phase = dict(raw)
+            if phase.get("review_content_policy") is None:
+                phase.pop("review_content_policy", None)
             text = " ".join((objective, str(phase.get("name", "")), str(phase.get("objective", ""))))
             phase["requires_human_approval"] = bool(phase.get("requires_human_approval")) or self._needs_human_gate(text)
             phases.append(phase)
@@ -475,7 +484,7 @@ version bounds as a string or null; use null for each bound that is not set.
             "required_commands", "acceptance_criteria", "blocking_criteria",
             "requires_human_approval",
         }
-        optional_fields = {"completion_requirements"}
+        optional_fields = {"completion_requirements", "review_content_policy"}
         if not 1 <= len(phases) <= 200:
             raise CwError("Planner result must contain a bounded non-empty phase set", ErrorCode.PLANNER_SCHEMA_ERROR)
         phase_ids: set[str] = set()

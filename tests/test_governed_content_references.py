@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import time
 from contextlib import redirect_stdout
@@ -162,6 +163,24 @@ class GovernedReferenceRepo:
         return governed.apply_content_reference_proposal(
             self.root, proposal["proposal_id"], proposal["proposal_sha256"], self.authorize(proposal),
         )
+
+    def set_review_content_policy(self, mode: str = "governed-hierarchical") -> None:
+        workflow_document = json.loads(
+            (self.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8"),
+        )
+        workflow_document["phases"][0]["review_content_policy"] = {
+            "schema": "cw.review-content-policy.v1",
+            "default": "individual",
+            "rules": [{
+                "review_path": "vendor/**",
+                "mode": mode,
+                "reference_kind": "cargo-vendor" if mode == "governed-hierarchical" else None,
+            }],
+        }
+        write_workflow(self.root / ".codex/workflow/phases.yaml", workflow_document)
+        self.workflow = load_workflow(self.root)
+        bind_plan(self.root, load_state(self.root), self.workflow)
+        self.workflow = load_workflow(self.root)
 
     def close(self) -> None:
         self.repo.close()
@@ -520,12 +539,14 @@ def test_public_reference_schemas_are_discoverable_in_output_envelope(monkeypatc
         assert schemas["content_reference_proposal"] == governed.CONTENT_REFERENCE_PROPOSAL_SCHEMA
         assert schemas["governed_content_reference"] == governed.GOVERNED_CONTENT_REFERENCE_SCHEMA
         assert schemas["content_reference_receipt"] == governed.CONTENT_REFERENCE_RECEIPT_SCHEMA
+        assert schemas["review_content_policy"] == "cw.review-content-policy.v1"
 
         for name in (
             governed.CONTENT_REFERENCE_INPUT_SCHEMA,
             governed.CONTENT_REFERENCE_PROPOSAL_SCHEMA,
             governed.GOVERNED_CONTENT_REFERENCE_SCHEMA,
             governed.CONTENT_REFERENCE_RECEIPT_SCHEMA,
+            "cw.review-content-policy.v1",
         ):
             output = io.StringIO()
             with redirect_stdout(output):
@@ -568,6 +589,23 @@ def test_reference_becomes_stale_after_plan_context_changes() -> None:
         repo.close()
 
 
+def test_reference_becomes_stale_when_approved_review_representation_changes() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        repo.set_review_content_policy()
+        _stage_candidate_tree(repo)
+        reference = repo.apply_reference()
+
+        repo.set_review_content_policy(mode="individual")
+
+        assert governed.show_governed_content_reference(
+            repo.root, reference["reference_id"],
+        )["status"] == "STALE"
+    finally:
+        repo.close()
+
+
 def test_unsupported_reference_input_is_rejected_without_authority() -> None:
     repo = GovernedReferenceRepo()
     try:
@@ -582,6 +620,29 @@ def test_unsupported_reference_input_is_rejected_without_authority() -> None:
         assert not (repo.root / ".cw/adoptions/content-reference-proposals").exists()
     finally:
         repo.close()
+
+
+@pytest.mark.parametrize(
+    ("mode", "reference_kind"),
+    [
+        ([], None),
+        ("governed-hierarchical", {}),
+    ],
+)
+def test_review_content_policy_rejects_malformed_scalar_types(mode, reference_kind) -> None:
+    from cw.core.review_content_policy import validate_review_content_policy
+
+    policy = {
+        "schema": "cw.review-content-policy.v1",
+        "default": "individual",
+        "rules": [{
+            "review_path": "vendor/**",
+            "mode": mode,
+            "reference_kind": reference_kind,
+        }],
+    }
+    with pytest.raises(ValueError):
+        validate_review_content_policy(policy, ("vendor/**",))
 
 
 def _adopt_with_reference(repo: GovernedReferenceRepo, reference_id: str):
@@ -682,11 +743,15 @@ def test_hierarchical_reference_adoption_preserves_full_reviewer_content(monkeyp
 
 def test_hierarchical_adoption_exceeds_flat_entry_limit_without_losing_file_detail(monkeypatch) -> None:
     from cw.adapters.codex import CodexAdapter
-    from cw.agents.reviewer import run_review
+    from cw.agents.reviewer import reviewer_prompt
+    from cw.checks.deterministic import load_readiness, validate_phase
+    from cw.checks.review_evidence import build_semantic_review_evidence_bundle
+    from cw.checks.verification import validate_verification_receipt
     from cw.core.artifact_adoption import (
+        active_candidate,
+        adopted_review_evidence,
         build_candidate_inventory,
     )
-    from tests.helpers import FakeAdapter, result
 
     repo = GovernedReferenceRepo()
     try:
@@ -697,64 +762,80 @@ def test_hierarchical_adoption_exceeds_flat_entry_limit_without_losing_file_deta
         second_package.mkdir(parents=True)
         repo.package_specs.append(("tiny", "1.0.0", "b" * 64))
         for index in range(10_000):
-            (source_root / f"entry-{index:05d}.rs").write_text(f"// serde fixture {index}\n", encoding="utf-8")
+            (source_root / f"entry-{index:05d}.rs").write_text(
+                f"// serde fixture {index}\n" + "s" * 230 + "\n", encoding="utf-8",
+            )
         for index in range(10_001):
-            (second_package / f"entry-{index:05d}.rs").write_text(f"// tiny fixture {index}\n", encoding="utf-8")
+            (second_package / f"entry-{index:05d}.rs").write_text(
+                f"// tiny fixture {index}\n" + "t" * 230 + "\n", encoding="utf-8",
+            )
+        large_file = second_package / "large.rs"
+        large_prefix = b"B5-LARGE-SENTINEL\n"
+        large_file.write_bytes(large_prefix + b"z" * (1_048_577 - len(large_prefix)))
         repo.reference_document = repo._reference_document()
-        _stage_candidate_tree(repo)
 
         with pytest.raises(CwError) as flat_error:
             build_candidate_inventory(repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0])
         assert flat_error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
 
+        repo.set_review_content_policy()
+        _stage_candidate_tree(repo)
         reference = repo.apply_reference()
         proposal, adoption = _adopt_with_reference(repo, reference["reference_id"])
         inventory = proposal["inventory"]
         summary = inventory["content_references"][0]
-        assert summary["file_count"] == 20_004  # 20,002 source files and two checksum files.
+        assert summary["file_count"] == 20_005  # source entries, checksum files, and one large file.
         assert summary["entry_count"] > 20_000
         assert summary["inventory_status"] == "COMPLETE"
+        assert summary["review_representation"] == "governed-hierarchical"
         assert inventory["limits"]["hierarchical_entries_inspected"] == summary["entry_count"]
-        assert inventory["limits"]["hierarchical_review_bytes"] <= inventory["limits"]["max_semantic_review_bytes"]
+        assert inventory["limits"]["hierarchical_review_bytes"] > inventory["limits"]["max_semantic_review_bytes"]
+        assert inventory["limits"]["hierarchical_semantic_content_bytes"] == 0
+        assert re.fullmatch(r"[0-9a-f]{64}", inventory["review_content_policy_sha256"])
         assert not any(item["path"].startswith("vendor/") for item in inventory["files"])
 
         assert adoption["gate_created"] is False
-
-        class CapturingReviewer(FakeAdapter):
-            prompt = ""
-
-            def run_reviewer(self, root, prompt, schema, timeout):
-                self.prompt = prompt
-                return super().run_reviewer(root, prompt, schema, timeout)
 
         def unexpected_implementer(*args, **kwargs):
             raise AssertionError("Hierarchical candidate review invoked Implementer")
 
         monkeypatch.setattr(CodexAdapter, "run_implementer", unexpected_implementer)
-        reviewer = CapturingReviewer(result(1))
-        try:
-            report = run_review(
-                repo.root, repo.workflow, repo.workflow.phases[0], load_state(repo.root), adapter=reviewer,
-            )
-        except CwError as exc:
-            if exc.code is ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR:
-                print(exc.details)
-            raise
-        assert report["decision"] == "APPROVE"
-        assert "cw.semantic-review-evidence.v2" in reviewer.prompt
-        assert "observed_change_content_format" in reviewer.prompt
-        assert "observed_change_record_fields" in reviewer.prompt
-        assert "raw_file_bytes" in reviewer.prompt
-        bundle_start = reviewer.prompt.index("{", reviewer.prompt.index("Bundle SHA-256:"))
-        bundle, _ = json.JSONDecoder().raw_decode(reviewer.prompt[bundle_start:])
-        observed = bundle["observed_changes"]
-        assert len(observed) == summary["file_count"]
-        assert all(isinstance(item, list) and len(item) == 4 for item in observed)
-        final_file = next(item for item in observed if item[0] == "vendor/tiny-1.0.0/src/entry-10000.rs")
-        assert final_file[1] == "candidate"
-        assert final_file[2] is None
-        assert final_file[3] == "// tiny fixture 10000\n"
+        validation = validate_phase(repo.root, repo.workflow, repo.workflow.phases[0])
+        assert validation.passed and validation.receipt is not None
+        readiness = load_readiness(repo.root, repo.workflow.phases[0])
+        verification_receipt = validate_verification_receipt(
+            repo.root, repo.workflow, repo.workflow.phases[0],
+            validation.receipt["reference"], validation.receipt["sha256"],
+        )
+        candidate_receipt = active_candidate(
+            repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0],
+        )
+        assert candidate_receipt is not None
+        observed, current_references = adopted_review_evidence(
+            repo.root, candidate_receipt,
+            readiness["candidate_context"]["candidate_inventory_sha256"],
+        )
+        evidence_bundle = build_semantic_review_evidence_bundle(
+            repo.root, repo.workflow, repo.workflow.phases[0], readiness,
+            validation.receipt, verification_receipt,
+            observed_changes=observed, candidate_content_references=current_references,
+        )
+        prompt = reviewer_prompt(evidence_bundle)
+        assert "cw.semantic-review-evidence.v3" in prompt
+        assert "review_content_policy_sha256" in prompt
+        assert "review_content_coverage" in prompt
+        assert "do not make semantic claims about omitted content" in " ".join(prompt.lower().split())
+        bundle = evidence_bundle.to_dict()
+        assert bundle["observed_changes"] == []
+        assert bundle["observed_change_inventory"]["hierarchically_represented_file_count"] == summary["file_count"]
+        assert bundle["review_content_coverage"][0]["individual_content_included"] is False
+        assert bundle["review_content_coverage"][0]["semantic_coverage"] == "STRUCTURE_AND_INTEGRITY_ONLY"
+        assert bundle["review_content_coverage"][0]["reviewer_context"] == "individual_file_contents_omitted"
+        assert bundle["review_content_coverage"][0]["content_bytes_in_inventory"] > 4_194_304
+        assert "B5-LARGE-SENTINEL" not in prompt
+        assert len(prompt.encode("utf-8")) < 4_194_304
         assert bundle["candidate_content_references"][0]["root_sha256"].startswith("sha256:")
+        assert not (repo.root / ".cw/gates" / f"{repo.workflow.phases[0].id}.approved.json").exists()
     finally:
         repo.close()
 
@@ -795,6 +876,34 @@ def test_hierarchical_reference_candidate_mutation_after_proposal_blocks_apply()
         assert error.value.code in {ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, ErrorCode.OPERATION_CONFLICT}
         assert not (repo.root / ".cw/adoptions" / f"{proposal['proposal_id']}.json").exists()
         assert not (repo.root / ".cw/gates" / f"{repo.workflow.phases[0].id}.approved.json").exists()
+    finally:
+        repo.close()
+
+
+def test_individual_review_policy_keeps_per_file_semantic_limit() -> None:
+    from cw.core.artifact_adoption import build_candidate_inventory
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        source_root = repo.root / "vendor/serde-1.0.0/src"
+        source_root.mkdir(parents=True, exist_ok=True)
+        (source_root / "oversized.rs").write_bytes(b"x" * (1_048_576 + 1))
+        repo.reference_document = repo._reference_document()
+        repo.set_review_content_policy(mode="individual")
+        _stage_candidate_tree(repo)
+        reference = repo.apply_reference()
+
+        with pytest.raises(CwError) as error:
+            build_candidate_inventory(
+                repo.root,
+                repo.workflow,
+                repo.repo.state(),
+                repo.workflow.phases[0],
+                content_reference_ids=(reference["reference_id"],),
+            )
+        assert error.value.code is ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE
+        assert "per-file" in error.value.message
     finally:
         repo.close()
 
