@@ -19,8 +19,12 @@ unsupported for proposal input.
 
 The first supported reference kind is deliberately narrow: `cargo-vendor`.
 It binds the Cargo metadata snapshot and the `cw.content-inventory.v1`
-reference manifest to an exact existing phase scope. Required manifest,
-lockfile and Cargo configuration paths must already be in the approved phase
+reference manifest to an exact existing phase scope. `manifest_path` and
+`lock_path` are explicit canonical project-relative paths; they must end in
+`Cargo.toml` and `Cargo.lock` and share a parent directory. A nested single-
+package manifest is supported without discovery. Workspaces remain unsupported.
+The Cargo configuration path is still the explicit project-root
+`.cargo/config.toml`. All metadata paths must already be in the approved phase
 scope; the vendor directory must already have the exact recursive review path
 `<vendor_path>/**`. The operation cannot amend the plan or add paths.
 

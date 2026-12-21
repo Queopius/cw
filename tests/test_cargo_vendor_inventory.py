@@ -115,6 +115,47 @@ class CargoVendorInventoryTests(unittest.TestCase):
         self.assertEqual("NOT_ASSESSED", result["trust"]["provenance"])
         self.assertEqual("UNKNOWN", result["trust"]["offline_closure"])
 
+    def test_nested_manifest_and_lock_are_supported_when_explicit_and_co_located(self) -> None:
+        nested = self.root / "src-tauri"
+        nested.mkdir()
+        (nested / "Cargo.toml").write_bytes((self.root / "Cargo.toml").read_bytes())
+        (nested / "Cargo.lock").write_bytes((self.root / "Cargo.lock").read_bytes())
+        reference, entries = self.prepare_reference()
+        reference["manifest_path"] = "src-tauri/Cargo.toml"
+        reference["manifest_sha256"] = hashlib.sha256((nested / "Cargo.toml").read_bytes()).hexdigest()
+        reference["lock_path"] = "src-tauri/Cargo.lock"
+        reference["lock_sha256"] = hashlib.sha256((nested / "Cargo.lock").read_bytes()).hexdigest()
+        reference["reference_sha256"] = cargo.cargo_reference_sha256(reference)
+
+        result = self.verify(reference, entries)
+
+        self.assertEqual("COMPLETE", result["status"])
+        self.assertEqual("MATCHED", result["metadata_status"])
+
+    def test_nested_manifest_and_lock_must_share_an_explicit_project_directory(self) -> None:
+        nested = self.root / "src-tauri"
+        nested.mkdir()
+        (nested / "Cargo.toml").write_bytes((self.root / "Cargo.toml").read_bytes())
+        (nested / "Cargo.lock").write_bytes((self.root / "Cargo.lock").read_bytes())
+        reference, entries = self.prepare_reference()
+        reference["manifest_path"] = "src-tauri/Cargo.toml"
+        reference["manifest_sha256"] = hashlib.sha256((nested / "Cargo.toml").read_bytes()).hexdigest()
+        reference["lock_path"] = "Cargo.lock"
+
+        result = self.verify(reference, entries)
+
+        self.assertEqual("UNSUPPORTED", result["status"])
+        self.assertIn("cargo_manifest_lock_location_unsupported", result["diagnostics"])
+
+    def test_nested_manifest_path_traversal_is_rejected(self) -> None:
+        reference, entries = self.prepare_reference()
+        reference["manifest_path"] = "src-tauri/../Cargo.toml"
+
+        result = self.verify(reference, entries)
+
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertIn("cargo_path_invalid", result["diagnostics"])
+
     def test_reference_is_snapshotted_before_later_processing(self) -> None:
         reference, entries = self.prepare_reference()
         parse_manifest = cargo._parse_manifest

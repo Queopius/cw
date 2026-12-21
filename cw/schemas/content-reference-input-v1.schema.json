@@ -19,9 +19,15 @@
         "schema": {"const": "cw.cargo-vendor-reference.v1"},
         "reference_id": {"type": "string", "minLength": 1, "maxLength": 128},
         "reference_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "manifest_path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "manifest_path": {
+          "type": "string", "minLength": 1, "maxLength": 4096,
+          "description": "Explicit canonical project-relative path ending in Cargo.toml. Nested single-package manifests are supported when the lockfile is in the same directory."
+        },
         "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "lock_path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "lock_path": {
+          "type": "string", "minLength": 1, "maxLength": 4096,
+          "description": "Explicit canonical project-relative path ending in Cargo.lock and co-located with manifest_path."
+        },
         "lock_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "config_path": {"type": "string", "minLength": 1, "maxLength": 4096},
         "config_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},

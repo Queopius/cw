@@ -285,6 +285,9 @@ The supported static subset is intentionally narrow:
   bounded SemVer subset (no path/table specs, features, or target sections).
 - Cargo lock format version 4, one root package, and registry packages from
   the canonical crates.io index only.
+- Explicit canonical project-relative manifest and lock paths may be nested,
+  but must end in `Cargo.toml` and `Cargo.lock` and share one directory. The
+  adapter does not discover manifests or infer workspace membership.
 - A project-local `.cargo/config.toml` containing only source replacement from
   crates.io to one relative vendor directory.
 - No Cargo environment overrides (except `CARGO_HOME`), no additional

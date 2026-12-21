@@ -310,6 +310,75 @@ def test_missing_recursive_scope_blocks_reference_proposal() -> None:
         repo.close()
 
 
+def test_nested_cargo_metadata_requires_explicit_phase_scope() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        nested = repo.root / "src-tauri"
+        nested.mkdir()
+        manifest_path = nested / "Cargo.toml"
+        lock_path = nested / "Cargo.lock"
+        manifest_path.write_bytes((repo.root / "Cargo.toml").read_bytes())
+        lock_path.write_bytes((repo.root / "Cargo.lock").read_bytes())
+
+        document = json.loads(repo.source.read_text(encoding="utf-8"))
+        reference = document["reference"]
+        reference["manifest_path"] = "src-tauri/Cargo.toml"
+        reference["manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        reference["lock_path"] = "src-tauri/Cargo.lock"
+        reference["lock_sha256"] = hashlib.sha256(lock_path.read_bytes()).hexdigest()
+        reference["reference_sha256"] = cargo_reference_sha256(reference)
+        repo.source.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+
+        with pytest.raises(CwError) as error:
+            repo.propose()
+        assert error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+
+        workflow_document = json.loads(
+            (repo.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8"),
+        )
+        phase = workflow_document["phases"][0]
+        phase["artifacts"].extend(["src-tauri/Cargo.toml", "src-tauri/Cargo.lock"])
+        phase["review_paths"].extend(["src-tauri/Cargo.toml", "src-tauri/Cargo.lock"])
+        write_workflow(repo.root / ".codex/workflow/phases.yaml", workflow_document)
+        repo.workflow = load_workflow(repo.root)
+        bind_plan(repo.root, load_state(repo.root), repo.workflow)
+        repo.workflow = load_workflow(repo.root)
+
+        proposal = repo.propose()
+        assert proposal["reference_paths"] == [
+            ".cargo/config.toml", "src-tauri/Cargo.lock", "src-tauri/Cargo.toml", "vendor",
+        ]
+        assert {"src-tauri/Cargo.toml", "src-tauri/Cargo.lock"}.issubset(
+            proposal["scope"]["artifacts"],
+        )
+    finally:
+        repo.close()
+
+
+def test_mismatched_nested_cargo_metadata_is_rejected_before_proposal_persistence() -> None:
+    repo = GovernedReferenceRepo()
+    try:
+        nested = repo.root / "src-tauri"
+        nested.mkdir()
+        manifest_path = nested / "Cargo.toml"
+        manifest_path.write_bytes((repo.root / "Cargo.toml").read_bytes())
+
+        document = json.loads(repo.source.read_text(encoding="utf-8"))
+        reference = document["reference"]
+        reference["manifest_path"] = "src-tauri/Cargo.toml"
+        reference["manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        reference["lock_path"] = "Cargo.lock"
+        repo.source.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+
+        with pytest.raises(CwError) as error:
+            repo.propose()
+        assert error.value.code is ErrorCode.INTEGRITY_ERROR
+        proposal_dir = repo.root / governed.REFERENCE_PROPOSALS
+        assert not proposal_dir.exists() or not list(proposal_dir.glob("*.json"))
+    finally:
+        repo.close()
+
+
 def test_reference_entry_cannot_escape_its_vendor_root() -> None:
     repo = GovernedReferenceRepo()
     try:

@@ -299,7 +299,10 @@ at the proposal/application and validation/review boundaries.
 
 - `propose` accepts one bounded reference bundle from an absolute path outside
   the inspected project. It supports the closed synthetic/static Cargo vendor
-  reference contract only; unsupported reference kinds fail closed.
+  reference contract only; unsupported reference kinds fail closed. Cargo
+  manifest and lockfile paths are explicit project-relative paths and may be
+  nested only when both exact files share a directory; the adapter does not
+  discover a manifest or infer workspace membership.
 - Safe proposal input requires descriptor-relative, no-follow file opens.
   Platforms without `openat`/`O_NOFOLLOW` support fail closed; native Windows
   is currently unsupported for this command.

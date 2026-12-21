@@ -3,6 +3,8 @@
 This adapter compares project metadata and vendor bytes with a separately
 supplied reference. It does not execute Cargo, resolve dependency edges,
 authenticate the reference, or prove dependency availability/offline closure.
+Manifest and lockfile locations are explicit relative paths; nested paths are
+accepted only for a co-located single-package manifest and lockfile.
 """
 
 from __future__ import annotations
@@ -175,6 +177,14 @@ def _reference_snapshot(reference: Any, *, allow_missing_digest: bool = False) -
         if not isinstance(top[key], str) or len(top[key]) > 4096:
             raise _InvalidCargo("cargo_reference_path_invalid")
         _safe_relative(top[key])
+    manifest_path = PurePosixPath(top["manifest_path"])
+    lock_path = PurePosixPath(top["lock_path"])
+    if (
+        manifest_path.name != "Cargo.toml"
+        or lock_path.name != "Cargo.lock"
+        or manifest_path.parent != lock_path.parent
+    ):
+        raise _UnsupportedCargo("cargo_manifest_lock_location_unsupported")
     package_value = top["packages"]
     if type(package_value) is not list:
         raise _InvalidCargo("cargo_reference_package_list_invalid")
@@ -397,8 +407,6 @@ def _validate_reference(reference: Any) -> dict[str, Any]:
     snapshot = _reference_snapshot(reference)
     if snapshot.get("schema") != CARGO_REFERENCE_SCHEMA:
         raise _InvalidCargo("cargo_reference_shape_invalid")
-    if snapshot["manifest_path"] != "Cargo.toml" or snapshot["lock_path"] != "Cargo.lock":
-        raise _UnsupportedCargo("cargo_manifest_location_unsupported")
     if snapshot["config_path"] != ".cargo/config.toml":
         raise _UnsupportedCargo("cargo_config_location_unsupported")
     packages = snapshot["packages"]
