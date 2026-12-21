@@ -636,6 +636,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             raise CwError(f"Plan amendment event is invalid: {index}", ErrorCode.INVALID_STATE)
         if action == "plan_amended":
             from .completion import contract_hash
+            from .revisions import load_revision, revision_id
 
             backup = safe_project_path(root, event["backup"], must_exist=True)
             backup_workflow = backup / "phases.yaml"
@@ -649,6 +650,43 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 or event["completion_contract_sha256"] != expected_contract
             ):
                 raise CwError(f"Plan amendment evidence is inconsistent: {index}", ErrorCode.INVALID_STATE)
+            revision_fields = (
+                    "previous_state_sha256", "old_plan_revision_id", "old_plan_revision_sha256",
+                    "new_plan_revision_id", "new_plan_revision_sha256",
+            )
+            if any(key in event for key in revision_fields):
+                if not set(revision_fields).issubset(event):
+                    raise CwError(f"Plan amendment revision transition is incomplete: {index}", ErrorCode.INVALID_STATE)
+                backup_state = backup / "state.json"
+                try:
+                    old_revision = load_revision(root, str(event.get("old_plan_revision_id")))
+                    new_revision = load_revision(root, str(event.get("new_plan_revision_id")))
+                    prior_state = load_json(backup_state)
+                except CwError:
+                    raise
+                if (
+                    any(not isinstance(event.get(key), str) for key in revision_fields)
+                    or any(SHA256.fullmatch(str(event.get(key))) is None for key in (
+                        "previous_state_sha256", "old_plan_revision_sha256", "new_plan_revision_sha256",
+                    ))
+                    or sha256_file(backup_state) != event.get("previous_state_sha256")
+                    or not isinstance(prior_state, dict)
+                    or prior_state.get("active_plan_revision") != event.get("old_plan_revision_id")
+                    or prior_state.get("active_plan_revision_sha256") != event.get("old_plan_revision_sha256")
+                    or old_revision.get("canonical_workflow_sha256") != event.get("old_plan_revision_sha256")
+                    or new_revision.get("canonical_workflow_sha256") != event.get("new_plan_revision_sha256")
+                    or new_revision.get("parent_plan_revision_id") != event.get("old_plan_revision_id")
+                    or revision_id(new_revision.get("workflow", {})) != event.get("new_plan_revision_id")
+                    or not any(
+                        isinstance(candidate, dict)
+                        and candidate.get("action") == "plan_revision_activated"
+                        and candidate.get("timestamp") == event.get("timestamp")
+                        and candidate.get("plan_revision_id") == event.get("new_plan_revision_id")
+                        and candidate.get("parent_plan_revision_id") == event.get("old_plan_revision_id")
+                        for candidate in state.get("history", [])
+                    )
+                ):
+                    raise CwError(f"Plan amendment revision transition is inconsistent: {index}", ErrorCode.INVALID_STATE)
         if action == "phase_artifacts_amended":
             required = {
                 "proposal_id", "previous_workflow_sha256", "workflow_sha256",
@@ -664,9 +702,11 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 ))
                 or not isinstance(event.get("added_artifacts"), list)
                 or not isinstance(event.get("added_review_paths", []), list)
+                or not isinstance(event.get("future_artifact_review_paths", []), list)
                 or (
                     not event["added_artifacts"]
                     and not event.get("added_review_paths", [])
+                    and not event.get("future_artifact_review_paths", [])
                 )
                 or not isinstance(event.get("superseded_evidence"), list)
                 or not isinstance(event.get("reason"), str)
@@ -690,6 +730,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             old_review_paths = previous_phase.get("review_paths", []) if isinstance(previous_phase, dict) else []
             new_review_paths = current_phase.get("review_paths", []) if isinstance(current_phase, dict) else []
             added_review_paths = event.get("added_review_paths", [])
+            future_additions = event.get("future_artifact_review_paths", [])
             normalized_current = copy.deepcopy(current["workflow"])
             normalized_current["workflow"]["status"] = previous["workflow"]["workflow"]["status"]
             normalized_phase = next(
@@ -698,6 +739,73 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             if isinstance(normalized_phase, dict):
                 normalized_phase["artifacts"] = copy.deepcopy(old_artifacts)
                 normalized_phase["review_paths"] = copy.deepcopy(old_review_paths)
+            from .plan_amendment import _covered_by_review_paths
+
+            previous_phases = previous["workflow"].get("phases", [])
+            current_phases = current["workflow"].get("phases", [])
+            previous_positions = {
+                item.get("id"): position
+                for position, item in enumerate(previous_phases)
+                if isinstance(item, dict)
+            }
+            amendment_position = previous_positions.get(phase)
+            future_seen: set[tuple[str, str]] = set()
+            future_valid = isinstance(future_additions, list)
+            if future_valid:
+                for item in future_additions:
+                    if (
+                        not isinstance(item, dict)
+                        or set(item) != {"phase_id", "path", "justification", "observed_sha256"}
+                        or not isinstance(item.get("phase_id"), str)
+                        or not isinstance(item.get("path"), str)
+                        or not isinstance(item.get("justification"), str)
+                        or not item["justification"].strip()
+                        or (
+                            item.get("observed_sha256") is not None
+                            and not re.fullmatch(r"sha256:[0-9a-f]{64}", str(item.get("observed_sha256")))
+                        )
+                    ):
+                        future_valid = False
+                        break
+                    pair = (item["phase_id"], item["path"])
+                    target_position = previous_positions.get(item["phase_id"])
+                    old_target = next(
+                        (candidate for candidate in previous_phases if candidate.get("id") == item["phase_id"]),
+                        None,
+                    )
+                    new_target = next(
+                        (candidate for candidate in current_phases if candidate.get("id") == item["phase_id"]),
+                        None,
+                    )
+                    expected_target_additions = [
+                        entry["path"] for entry in future_additions
+                        if isinstance(entry, dict) and entry.get("phase_id") == item["phase_id"]
+                    ]
+                    observed_target_additions = (
+                        [value for value in new_target.get("review_paths", []) if value not in old_target.get("review_paths", [])]
+                        if isinstance(new_target, dict) and isinstance(old_target, dict) else []
+                    )
+                    if (
+                        pair in future_seen
+                        or amendment_position is None
+                        or target_position is None
+                        or target_position <= amendment_position
+                        or not isinstance(old_target, dict)
+                        or not isinstance(new_target, dict)
+                        or item["path"] not in old_target.get("artifacts", [])
+                        or _covered_by_review_paths(item["path"], tuple(old_target.get("review_paths", [])))
+                        or item["path"] not in new_target.get("review_paths", [])
+                        or observed_target_additions != expected_target_additions
+                        or any(value not in new_target.get("review_paths", []) for value in old_target.get("review_paths", []))
+                    ):
+                        future_valid = False
+                        break
+                    future_seen.add(pair)
+                    normalized_target = next(
+                        candidate for candidate in normalized_current["phases"]
+                        if candidate.get("id") == item["phase_id"]
+                    )
+                    normalized_target["review_paths"] = copy.deepcopy(old_target.get("review_paths", []))
             expected_contract = contract_hash(workflow.completion_target) if workflow.completion_target else "none"
             if (
                 backup.is_symlink()
@@ -712,6 +820,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 or any(value not in new_artifacts for value in old_artifacts)
                 or not isinstance(added_review_paths, list)
                 or any(not isinstance(value, str) for value in added_review_paths)
+                or not future_valid
                 or [value for value in new_review_paths if value not in old_review_paths] != added_review_paths
                 or any(value not in new_review_paths for value in old_review_paths)
                 or normalized_current != previous["workflow"]
@@ -744,6 +853,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                     or result.get("operation") != "ADD_PHASE_REVIEW_SCOPE"
                     or result.get("proposal_sha256") != event.get("proposal_sha256")
                     or result.get("authorization_sha256") != event.get("authorization_sha256")
+                    or result.get("future_artifact_review_paths", []) != event.get("future_artifact_review_paths", [])
                     or not isinstance(grant, dict)
                     or grant.get("action") != "plan.active_amendment.apply"
                     or grant.get("resource_id") != event.get("proposal_sha256")

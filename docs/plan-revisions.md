@@ -147,6 +147,36 @@ path has an individual non-empty justification. Proposed additions cannot
 remove or weaken criteria, commands, dependencies, security restrictions,
 required evidence, or the Completion Contract.
 
+When global proposed-plan validation finds an already-declared artifact in a
+later, ungated phase that is outside that phase's `review_paths`, the active
+proposal may also use repeatable `--cover-future-artifact PHASE PATH
+JUSTIFICATION` entries. Each entry must name one exact artifact already
+declared by a later phase; it cannot add an artifact, use a glob, target a
+phase with review or gate evidence, or change phase criteria. CW records the
+later artifact's exact observed hash, or its absence for a not-yet-built
+declared output, and rechecks that state under CAS before apply. The proposal
+digest covers these additions and their reasons. Their apply is authorized by
+the same exact proposal SHA-256 as the current-phase changes. Audit restores
+the listed review paths against the prior revision and rejects any other
+future-phase change. This supports recovery of a previously approved plan
+whose historical coverage is incomplete; it does not approve the resulting
+plan or completion requirements.
+
+For example, add the current phase paths as usual, then include exact later
+phase entries in the persisted proposal:
+
+```bash
+cw plan amend \
+  --phase 01-example \
+  --add-review-path src/current-security-test.rs \
+  --justification 'src/current-security-test.rs=Required F1 security evidence' \
+  --cover-future-artifact 02-package artifacts/package.deb 'Declared output is reviewed by F2' \
+  --expected-workflow-sha256 sha256:<workflow-hash> \
+  --expected-state-sha256 sha256:<state-hash> \
+  --reason 'Restore declared artifact coverage before proposing the full plan' \
+  --propose --json
+```
+
 Apply uses the project lock and CAS over workflow, state, active revision and
 proposal digest. It rechecks each file, backs up the old workflow/state and
 affected evidence, records an append-only operation receipt, creates immutable
@@ -198,11 +228,15 @@ workflow and state byte-for-byte; a process interruption leaves a journal that
 the same command recovers before retrying.
 
 Successful amendment retains `PLAN_PROPOSED`, zero approved phases and the
-existing completion cycle. It appends only a `plan_amended` history event with
-old/new workflow hashes, input hash, Contract hash and backup path. It does not
-run a planner, implementer or reviewer and cannot create a revision, review,
-gate, readiness manifest or authorization. `cw plan approve` remains a
-separate human decision.
+existing completion cycle. It appends a `plan_amended` history event with
+old/new workflow hashes, input hash, Contract hash and backup path. Legacy
+plans without an explicit plan revision retain their existing behavior. When
+revision state is explicit, `cw plan amend --file` also persists a child
+revision and advances the active revision in the same recovery transaction;
+the old revision remains in the superseded revision set and an activation
+event links it to its parent. It does not run a planner, implementer or
+reviewer and cannot create a review, gate, readiness manifest or authorization.
+`cw plan approve` remains a separate human decision.
 
 Artifact-only amendment is also distinct from rebaseline. Rebaseline permits a
 review-driven phase-contract correction after `REVISE`; active amendment only

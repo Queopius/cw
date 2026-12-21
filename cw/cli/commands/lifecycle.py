@@ -568,13 +568,14 @@ def command_plan(
                 exit_code=2,
             )
         review_additions = getattr(args, "add_review_path", None) or []
+        future_review_additions = getattr(args, "cover_future_artifact", None) or []
         justifications_raw = getattr(args, "justification", None) or []
         proposal_id = getattr(args, "proposal_id", None)
         proposal_sha = getattr(args, "proposal_sha256", None)
         propose = bool(getattr(args, "propose", False))
         authorize = bool(getattr(args, "authorize", False))
         active_mode = bool(
-            args.phase or args.add_artifact or review_additions or justifications_raw
+            args.phase or args.add_artifact or review_additions or future_review_additions or justifications_raw
             or args.expected_state_sha256 or args.reason or args.dry_run or args.apply is True
             or args.yes or args.non_interactive or propose or proposal_id or proposal_sha or authorize
         )
@@ -597,7 +598,7 @@ def command_plan(
         elif proposal_id:
             if (
                 isinstance(args.apply, str) or args.file or propose or args.phase
-                or args.add_artifact or review_additions or justifications_raw or args.reason
+                or args.add_artifact or review_additions or future_review_additions or justifications_raw or args.reason
                 or args.expected_workflow_sha256 or args.expected_state_sha256 or args.dry_run
             ):
                 raise CwError("Proposal inspection or apply cannot be combined with proposal creation options", ErrorCode.USAGE_ERROR, exit_code=2)
@@ -639,7 +640,7 @@ def command_plan(
                 if proposal_sha or authorize or args.yes or args.non_interactive:
                     raise CwError("Proposal inspection does not accept authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
                 payload = show_active_review_scope_proposal(root, proposal_id)
-        elif propose or review_additions or justifications_raw:
+        elif propose or review_additions or future_review_additions or justifications_raw:
             if args.file or args.apply or args.yes or args.non_interactive or authorize or proposal_sha:
                 raise CwError("Proposal creation cannot include apply or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
             if not args.phase or not args.expected_workflow_sha256 or not args.expected_state_sha256 or not args.reason:
@@ -656,6 +657,7 @@ def command_plan(
                 payload = prepare_active_review_scope_amendment(
                     root, args.phase, args.add_artifact or [], review_additions, justifications,
                     args.expected_workflow_sha256, args.expected_state_sha256, args.reason,
+                    future_artifact_review_paths=[tuple(item) for item in future_review_additions],
                 )
                 payload["dry_run"] = True
                 payload["persisted"] = False
@@ -663,6 +665,7 @@ def command_plan(
                 payload = create_active_review_scope_proposal(
                     root, args.phase, args.add_artifact or [], review_additions, justifications,
                     args.expected_workflow_sha256, args.expected_state_sha256, args.reason,
+                    future_artifact_review_paths=[tuple(item) for item in future_review_additions],
                 )
         else:
             if isinstance(args.apply, str):
@@ -727,6 +730,8 @@ def command_plan(
             console.field("Proposal SHA-256", payload.get("proposal_sha256", ""))
             console.field("Added artifacts", ", ".join(payload.get("added_artifacts", [])))
             console.field("Added review paths", ", ".join(payload.get("added_review_paths", [])))
+            for item in payload.get("future_artifact_review_paths", []):
+                console.field("Future phase coverage", f"{item['phase_id']}: {item['path']}")
             if payload.get("backup"):
                 console.field("Backup", payload["backup"])
             if payload.get("completion_contract_preserved"):

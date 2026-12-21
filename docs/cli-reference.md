@@ -95,7 +95,7 @@ not silently launch a mutating agent.
 
 ## cw plan
 
-**Syntax:** `cw plan [show|approve|rebuild|rebaseline [recover]|amend] [--goal TEXT] [--file PATH] [--phase ID] [--review-ref PATH] [--expected-review-sha256 SHA256] [--add-artifact PATH] [--add-review-path PATH] [--justification PATH=REASON] [--propose] [--proposal-id ID] [--proposal-sha256 SHA256] [--expected-workflow-sha256 SHA256] [--expected-state-sha256 SHA256] [--expected-prior-gate-ref PATH] [--expected-prior-gate-sha256 SHA256] [--no-prior-gate] [--reason TEXT] [--dry-run|--apply [ID]] [--yes] [--non-interactive] [--proposal PATH] [--authorize] [--operation-id ID]`
+**Syntax:** `cw plan [show|approve|rebuild|rebaseline [recover]|amend] [--goal TEXT] [--file PATH] [--phase ID] [--review-ref PATH] [--expected-review-sha256 SHA256] [--add-artifact PATH] [--add-review-path PATH] [--cover-future-artifact PHASE PATH JUSTIFICATION] [--justification PATH=REASON] [--propose] [--proposal-id ID] [--proposal-sha256 SHA256] [--expected-workflow-sha256 SHA256] [--expected-state-sha256 SHA256] [--expected-prior-gate-ref PATH] [--expected-prior-gate-sha256 SHA256] [--no-prior-gate] [--reason TEXT] [--dry-run|--apply [ID]] [--yes] [--non-interactive] [--proposal PATH] [--authorize] [--operation-id ID]`
 
 - `--goal TEXT` supplies an explicit planning goal.
 - `--file PATH` supplies the repository-relative corrected proposal for `amend`.
@@ -107,6 +107,7 @@ not silently launch a mutating agent.
   different review.
 - `--phase ID` selects the current phase; `--add-artifact PATH` adds one explicit existing file and is repeatable.
 - `--add-review-path PATH` adds one exact existing file to the active phase review scope; it is repeatable.
+- `--cover-future-artifact PHASE PATH JUSTIFICATION` adds one exact artifact already declared by a later ungated phase to that phase's review scope; it is repeatable and is covered by the same persisted proposal digest and authorization as current-phase changes.
 - `--justification PATH=REASON` gives an individual reason for each governed review-scope addition; it is repeatable.
 - `--propose` persists an immutable active review-scope proposal without changing the plan or evidence.
 - `--proposal-id ID` inspects a proposal read-only, or selects it for apply when combined with `--proposal-sha256 SHA256 --apply --authorize`.
