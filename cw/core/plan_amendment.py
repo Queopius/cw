@@ -48,6 +48,14 @@ ACTIVE_AMENDMENT_AUTHORIZATION = "plan.active_amendment.apply"
 
 
 def ensure_no_pending_plan_amendment(root: Path) -> None:
+    protected_transaction = root / ".cw/runtime/protected-metadata-reconciliation-transaction.json"
+    if protected_transaction.exists() or protected_transaction.is_symlink():
+        raise CwError(
+            "An interrupted protected metadata reconciliation requires recovery",
+            ErrorCode.TRANSACTION_RECOVERY_REQUIRED,
+            "Run: cw repair --reconcile-protected-metadata --recover",
+            details=protected_transaction.relative_to(root).as_posix(),
+        )
     if (root / TRANSACTION).exists():
         raise CwError(
             "An interrupted plan amendment requires recovery",

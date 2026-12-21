@@ -51,10 +51,14 @@ def _context(root: Path) -> tuple[Any, dict[str, Any], Any]:
 
 def _raw_context(root: Path) -> tuple[Any, dict[str, Any], Any]:
     from cw.core.plan_amendment import ensure_no_pending_plan_amendment
+    from cw.core.protected_metadata_reconciliation import (
+        ensure_no_pending_protected_metadata_reconciliation,
+    )
     from cw.core.session_disposition import ensure_no_pending_session_disposition
 
     ensure_no_pending_plan_amendment(root)
     ensure_no_pending_session_disposition(root)
+    ensure_no_pending_protected_metadata_reconciliation(root)
     return load_project_context(root, validate=False)
 
 
@@ -129,6 +133,8 @@ def command_capabilities(args: argparse.Namespace, console: Console) -> int:
             "governed_content_reference": "cw.governed-content-reference.v1",
             "content_reference_receipt": "cw.content-reference-receipt.v1",
             "review_content_policy": "cw.review-content-policy.v1",
+            "protected_metadata_reconciliation_proposal": "cw.protected-metadata-reconciliation-proposal.v1",
+            "protected_metadata_reconciliation_receipt": "cw.protected-metadata-reconciliation-receipt.v1",
         },
         "output": {
             "modes": ["human", "json", "jsonl", "llm"],
@@ -168,6 +174,8 @@ def command_schema(args: argparse.Namespace, console: Console) -> int:
             "cw.governed-content-reference.v1": "governed-content-reference-v1.schema.json",
             "cw.content-reference-receipt.v1": "content-reference-receipt-v1.schema.json",
             "cw.review-content-policy.v1": "review-content-policy-v1.schema.json",
+            "cw.protected-metadata-reconciliation-proposal.v1": "protected-metadata-reconciliation-proposal-v1.schema.json",
+            "cw.protected-metadata-reconciliation-receipt.v1": "protected-metadata-reconciliation-receipt-v1.schema.json",
         }[args.schema_name]
         schema_path = Path(__file__).resolve().parents[1] / "schemas" / schema_name
         schema = json.loads(schema_path.read_text(encoding="utf-8"))

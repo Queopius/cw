@@ -542,9 +542,23 @@ def _content_reference_ids(inventory: dict[str, Any]) -> tuple[str, ...]:
     return tuple(result)
 
 
+def _protected_metadata_reconciliation_id(inventory: dict[str, Any]) -> str | None:
+    value = inventory.get("protected_metadata_reconciliation")
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("reconciliation_id"), str):
+        raise CwError("Candidate protected metadata reconciliation identity is invalid", ErrorCode.INTEGRITY_ERROR)
+    return value["reconciliation_id"]
+
+
 def _adoption_content_reference_ids(root: Path, receipt: dict[str, Any]) -> tuple[str, ...]:
     proposal = _validate_inventory_shape(root, receipt)
     return _content_reference_ids(proposal["inventory"])
+
+
+def _adoption_metadata_reconciliation_id(root: Path, receipt: dict[str, Any]) -> str | None:
+    proposal = _validate_inventory_shape(root, receipt)
+    return _protected_metadata_reconciliation_id(proposal["inventory"])
 
 
 def _load_current_content_reference(
@@ -692,6 +706,7 @@ def build_candidate_inventory(
     phase: Phase,
     *,
     content_reference_ids: tuple[str, ...] = (),
+    protected_metadata_reconciliation_id: str | None = None,
     content_file_digest_sink: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Build a bounded candidate inventory; hashes identify bytes, not authorship."""
@@ -707,6 +722,13 @@ def build_candidate_inventory(
     git_identity = _git_identity(root)
     status, status_bytes = _status_entries(root)
     status_digest = sha256_bytes(status_bytes)
+    protected_metadata_evidence = None
+    if protected_metadata_reconciliation_id is not None:
+        from .protected_metadata_reconciliation import candidate_metadata_evidence
+
+        protected_metadata_evidence = candidate_metadata_evidence(
+            root, protected_metadata_reconciliation_id, workflow, state, phase,
+        )
     for value in (*phase.artifacts, *phase.review_paths):
         _safe_relative(value.rstrip("/"), label="Approved phase scope")
     reference_summaries: list[dict[str, Any]] = []
@@ -766,13 +788,19 @@ def build_candidate_inventory(
         if status[path] != "!!"
         and path not in phase.artifacts
         and not _scope_matches(path, phase)
+        and not any(path == value or path.startswith(value + "/") for value in hierarchical_roots)
+        and not (
+            protected_metadata_evidence is not None
+            and path in {item["path"] for item in protected_metadata_evidence["entries"]}
+        )
     ]
     if outside_scope:
         raise CwError(
             "Candidate has changed files outside the approved phase scope",
             ErrorCode.PROJECT_SCOPE_VIOLATION,
             "Use the governed plan amendment before adopting additional work.",
-            details=", ".join(outside_scope[:40]),
+            details=f"{len(outside_scope)} changed paths remain outside approved scope; sample (up to 40): "
+            + ", ".join(outside_scope[:40]),
         )
     flat_status_paths = [
         path for path in status_paths
@@ -899,6 +927,8 @@ def build_candidate_inventory(
         })
         if phase.review_content_policy is not None:
             inventory["limits"]["hierarchical_semantic_content_bytes"] = hierarchical_semantic_bytes
+    if protected_metadata_evidence is not None:
+        inventory["protected_metadata_reconciliation"] = protected_metadata_evidence
     return {**inventory, "inventory_sha256": sha256_bytes(_canonical(inventory))}
 
 
@@ -933,6 +963,7 @@ def _check_eligibility(root: Path, workflow: Workflow, state: dict[str, Any], ph
         (root / ".cw/runtime/plan-rebaseline-transaction.json", "Plan rebaseline transaction"),
         (root / ".cw/runtime/rebaseline-recovery-transaction.json", "Rebaseline recovery transaction"),
         (root / ".cw/runtime/session-disposition-transaction.json", "Session disposition transaction"),
+        (root / ".cw/runtime/protected-metadata-reconciliation-transaction.json", "Protected metadata reconciliation transaction"),
         (root / ADOPTION_TRANSACTION, "Candidate adoption transaction"),
     ):
         if path.exists() or path.is_symlink():
@@ -1047,6 +1078,48 @@ def _validate_proposal(root: Path, proposal_id: str) -> dict[str, Any]:
     if sha256_bytes(_canonical(body)) != payload["inventory_sha256"]:
         raise CwError("Candidate adoption inventory integrity check failed", ErrorCode.INTEGRITY_ERROR)
     inventory = payload["inventory"]
+    metadata_reconciliation = inventory.get("protected_metadata_reconciliation")
+    if metadata_reconciliation is not None:
+        metadata_paths = (
+            ".codex/hooks.json",
+            ".codex/hooks/phase_gate.py",
+            ".codex/prompts/reviewer.md",
+            ".codex/schemas/phase-review.schema.json",
+            ".codex/schemas/ready-for-review.schema.json",
+            ".codex/workflow/phases.yaml",
+        )
+        if (
+            not isinstance(metadata_reconciliation, dict)
+            or set(metadata_reconciliation) != {
+                "reconciliation_id", "receipt_sha256", "metadata_sha256", "entries", "authority_effect",
+            }
+            or not isinstance(metadata_reconciliation.get("reconciliation_id"), str)
+            or re.fullmatch(r"pmr-[0-9a-f]{64}", metadata_reconciliation["reconciliation_id"]) is None
+            or any(
+                not isinstance(metadata_reconciliation.get(key), str)
+                or SHA256.fullmatch(metadata_reconciliation[key]) is None
+                for key in ("receipt_sha256", "metadata_sha256")
+            )
+            or metadata_reconciliation.get("authority_effect") != "inventory_only"
+            or not isinstance(metadata_reconciliation.get("entries"), list)
+            or [item.get("path") for item in metadata_reconciliation["entries"] if isinstance(item, dict)] != list(metadata_paths)
+            or not all(isinstance(item, dict) for item in metadata_reconciliation["entries"])
+            or any(
+                set(item) != {"path", "classification", "historical_writer", "observed_sha256"}
+                or item.get("classification") != (
+                    "active_governed_workflow" if item.get("path") == ".codex/workflow/phases.yaml"
+                    else "current_core_generator_equivalent"
+                )
+                or item.get("historical_writer") != (
+                    "governed_revision_and_audited_backup" if item.get("path") == ".codex/workflow/phases.yaml"
+                    else "not_attested"
+                )
+                or not isinstance(item.get("observed_sha256"), str)
+                or SHA256.fullmatch(item["observed_sha256"]) is None
+                for item in metadata_reconciliation["entries"]
+            )
+        ):
+            raise CwError("Candidate protected metadata reconciliation evidence is invalid", ErrorCode.INTEGRITY_ERROR)
     review_policy = inventory.get("review_content_policy")
     if review_policy is not None:
         from cw.core.review_content_policy import (
@@ -1205,6 +1278,7 @@ def _current_inventory_for_proposal(root: Path, proposal: dict[str, Any]) -> tup
     inventory = build_candidate_inventory(
         root, workflow, state, phase,
         content_reference_ids=_content_reference_ids(proposal["inventory"]),
+        protected_metadata_reconciliation_id=_protected_metadata_reconciliation_id(proposal["inventory"]),
     )
     if (
         inventory["inventory_sha256"] != proposal["inventory_sha256"]
@@ -1219,11 +1293,13 @@ def _current_inventory_for_proposal(root: Path, proposal: dict[str, Any]) -> tup
 def prepare_candidate_adoption(
     root: Path, workflow: Workflow, state: dict[str, Any], phase: Phase,
     reason: str, *, operator: str = "local-operator", content_reference_id: str | None = None,
+    protected_metadata_reconciliation_id: str | None = None,
 ) -> dict[str, Any]:
     _check_eligibility(root, workflow, state, phase)
     reference_ids = () if content_reference_id is None else (content_reference_id,)
     inventory = build_candidate_inventory(
         root, workflow, state, phase, content_reference_ids=reference_ids,
+        protected_metadata_reconciliation_id=protected_metadata_reconciliation_id,
     )
     return _make_proposal(root, workflow, state, phase, inventory, reason, operator)
 
@@ -1231,6 +1307,7 @@ def prepare_candidate_adoption(
 def create_candidate_adoption_proposal(
     root: Path, workflow: Workflow, state: dict[str, Any], phase: Phase,
     reason: str, *, operator: str = "local-operator", content_reference_id: str | None = None,
+    protected_metadata_reconciliation_id: str | None = None,
 ) -> dict[str, Any]:
     expected_state_sha = sha256_file(root / ".cw/state.json")
     expected_workflow_sha = workflow_hash(root / ".codex/workflow/phases.yaml")
@@ -1249,6 +1326,7 @@ def create_candidate_adoption_proposal(
         proposal = prepare_candidate_adoption(
             root, current_workflow, current_state, current_phase, reason,
             operator=operator, content_reference_id=content_reference_id,
+            protected_metadata_reconciliation_id=protected_metadata_reconciliation_id,
         )
         directory = safe_directory(root / ADOPTION_PROPOSALS, ADOPTION_PROPOSALS, create=True)
         path = directory / f"{proposal['proposal_id']}.json"
@@ -1592,6 +1670,7 @@ def apply_candidate_adoption(
         if build_candidate_inventory(
             root, workflow, state, phase,
             content_reference_ids=_content_reference_ids(proposal["inventory"]),
+            protected_metadata_reconciliation_id=_protected_metadata_reconciliation_id(proposal["inventory"]),
         )["inventory_sha256"] != proposal_sha256_to_inventory(proposal):
             raise CwError("Candidate changed immediately before application", ErrorCode.OPERATION_CONFLICT)
         previous_state_sha = sha256_file(root / ".cw/state.json")
@@ -1693,6 +1772,7 @@ def active_candidate(root: Path, workflow: Workflow, state: dict[str, Any], phas
     inventory = build_candidate_inventory(
         root, workflow, state, phase,
         content_reference_ids=_adoption_content_reference_ids(root, receipt),
+        protected_metadata_reconciliation_id=_adoption_metadata_reconciliation_id(root, receipt),
     )
     session = load_session(root, workflow, phase)
     if session is not None:
@@ -1748,6 +1828,7 @@ def validate_candidate_context(
     inventory = build_candidate_inventory(
         root, workflow, state, phase,
         content_reference_ids=_adoption_content_reference_ids(root, receipt),
+        protected_metadata_reconciliation_id=_adoption_metadata_reconciliation_id(root, receipt),
     )
     if inventory["inventory_sha256"] != context.get("candidate_inventory_sha256"):
         raise CwError("Candidate content changed after its current inventory was recorded", ErrorCode.OPERATION_CONFLICT)
@@ -1894,6 +1975,7 @@ def adopted_review_evidence(
     inventory = build_candidate_inventory(
         root, workflow, state, phase,
         content_reference_ids=reference_ids,
+        protected_metadata_reconciliation_id=_protected_metadata_reconciliation_id(proposal["inventory"]),
         content_file_digest_sink=(
             lambda path, digest: raw_reference_digests.__setitem__(path, digest)
         ) if reference_ids and not hierarchical_review else None,

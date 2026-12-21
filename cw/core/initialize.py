@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
+from stat import S_IMODE
 
 from cw import __version__
 from cw.core.build import controller_command_prefix, controller_hook_command
@@ -28,6 +30,7 @@ from .state import initial_state
 from .utils import (
     atomic_json,
     atomic_write,
+    atomic_write_bytes,
     load_json,
     sha256_bytes,
     sha256_file,
@@ -52,20 +55,15 @@ def template_root() -> Path:
     return Path(__file__).resolve().parents[1] / "templates"
 
 
-def _copy_static(root: Path) -> None:
+def managed_codex_assets() -> dict[str, bytes]:
+    """Return the exact static and controller-rendered assets owned by this Core build."""
     template = template_root()
-    codex = root / ".codex"
-    for directory in ("hooks", "schemas", "prompts"):
-        target = codex / directory
-        target.mkdir(parents=True, exist_ok=True)
-        for source in (template / ".codex" / directory).iterdir():
-            if source.is_file():
-                safe_file(target / source.name, f".codex/{directory}/{source.name}")
-                shutil.copy2(source, target / source.name)
-    safe_file(codex / "hooks.json", ".codex/hooks.json")
-    shutil.copy2(template / ".codex" / "hooks.json", codex / "hooks.json")
-    hooks_path = codex / "hooks.json"
-    hooks = load_json(hooks_path)
+    assets = {
+        ".codex/prompts/reviewer.md": (template / ".codex/prompts/reviewer.md").read_bytes(),
+        ".codex/schemas/phase-review.schema.json": (template / ".codex/schemas/phase-review.schema.json").read_bytes(),
+        ".codex/schemas/ready-for-review.schema.json": (template / ".codex/schemas/ready-for-review.schema.json").read_bytes(),
+    }
+    hooks = load_json(template / ".codex/hooks.json")
     configured = False
     stop_groups = hooks.get("hooks", {}).get("Stop", []) if isinstance(hooks, dict) else []
     if isinstance(stop_groups, list):
@@ -82,9 +80,9 @@ def _copy_static(root: Path) -> None:
                     configured = True
     if not configured:
         raise CwError("CW Stop hook template is invalid", ErrorCode.INTEGRITY_ERROR)
-    atomic_json(hooks_path, hooks)
-    hook_script = codex / "hooks" / "phase_gate.py"
-    script_source = hook_script.read_text(encoding="utf-8")
+    assets[".codex/hooks.json"] = (json.dumps(hooks, indent=2, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8")
+    hook_source_path = template / ".codex/hooks/phase_gate.py"
+    script_source = hook_source_path.read_text(encoding="utf-8")
     controller_marker = "CONTROLLER_COMMAND: list[str] = []"
     if script_source.count(controller_marker) != 1:
         raise CwError("CW phase hook template is invalid", ErrorCode.INTEGRITY_ERROR)
@@ -92,7 +90,22 @@ def _copy_static(root: Path) -> None:
         controller_marker,
         f"CONTROLLER_COMMAND: list[str] = {json.dumps(controller_command_prefix(), ensure_ascii=False)}",
     )
-    atomic_write(hook_script, script_source)
+    assets[".codex/hooks/phase_gate.py"] = script_source.encode("utf-8")
+    return assets
+
+
+def _copy_static(root: Path) -> None:
+    template = template_root()
+    codex = root / ".codex"
+    assets = managed_codex_assets()
+    for relative, content in assets.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        safe_file(target, relative)
+        atomic_write_bytes(target, content)
+        source_relative = relative.removeprefix(".codex/")
+        source = template / ".codex" / source_relative
+        os.chmod(target, S_IMODE(source.stat().st_mode))
     (codex / "workflow").mkdir(parents=True, exist_ok=True)
 
 
@@ -417,6 +430,7 @@ def backup_metadata(root: Path) -> Path:
         "completion", "validation", "plan-revisions", "plan-proposals", "plan-approvals",
         "supersessions", "evidence-supersessions", "plan-amendments", "adoption-proposals", "adoptions",
         "session-disposition-proposals", "session-dispositions", "repair-receipts",
+        "protected-metadata-proposals", "protected-metadata-reconciliations",
         "rebaseline-recoveries", "retry-reconciliations", "logs", "locks",
     )
     for relative in relatives:
@@ -430,6 +444,18 @@ def backup_metadata(root: Path) -> Path:
             raise CwError(f"Legacy metadata cannot be a symlink: {source.name}", ErrorCode.SCHEMA_VALIDATION_ERROR)
         if source.is_dir():
             validate_tree(source, f"Legacy {source.relative_to(root).as_posix()}")
+    protected_codex_files = (
+        ".codex/hooks.json",
+        ".codex/hooks/phase_gate.py",
+        ".codex/prompts/reviewer.md",
+        ".codex/schemas/phase-review.schema.json",
+        ".codex/schemas/ready-for-review.schema.json",
+        ".codex/workflow/phases.yaml",
+    )
+    for relative in protected_codex_files:
+        path = root / relative
+        if path.exists() or path.is_symlink():
+            safe_file(path, relative)
     stamp = utc_now().replace("-", "").replace(":", "")
     destination = root / ".cw" / "backups" / stamp
     counter = 0
@@ -455,6 +481,12 @@ def backup_metadata(root: Path) -> Path:
         elif source.is_file():
             legacy_destination.mkdir(exist_ok=True)
             shutil.copy2(source, legacy_destination / "state.json")
+    for relative in protected_codex_files:
+        source = root / relative
+        if source.is_file():
+            destination_path = destination / "protected-codex" / relative.removeprefix(".codex/")
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination_path)
     return destination
 
 

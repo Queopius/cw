@@ -175,6 +175,7 @@ def build_parser() -> argparse.ArgumentParser:
     candidate.add_argument("--phase", help="Exact active phase for candidate adoption")
     candidate.add_argument("--reason", help="Auditable reason for proposing this candidate")
     candidate.add_argument("--content-reference-id", help="Exact previously authorized hierarchical content reference for the candidate inventory")
+    candidate.add_argument("--protected-metadata-reconciliation-id", help="Exact applied protected metadata reconciliation included in the candidate inventory")
     candidate.add_argument("--proposal-id", help="Inspect or apply an immutable candidate proposal")
     candidate.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
     candidate.add_argument("--dry-run", action="store_true", help="Build a read-only candidate proposal preview")
@@ -208,15 +209,17 @@ def build_parser() -> argparse.ArgumentParser:
     _common(repair, suppress_defaults=True)
     repair.add_argument("--reopen", metavar="PHASE", help="Back up gates and explicitly reopen a phase")
     repair.add_argument("--dispose-session", action="store_true", help="Use the governed disposition for a completed session with unavailable change observation")
-    repair.add_argument("--dry-run", action="store_true", help="Preview a session disposition without writing")
-    repair.add_argument("--propose", action="store_true", help="Persist an immutable session disposition proposal")
-    repair.add_argument("--proposal-id", help="Inspect or apply an immutable session disposition proposal")
+    repair.add_argument("--reconcile-protected-metadata", action="store_true", help="Reconcile exact Core-managed protected metadata through an immutable human-authorized proposal")
+    repair.add_argument("--reason", help="Auditable reason for a protected metadata reconciliation")
+    repair.add_argument("--dry-run", action="store_true", help="Preview a selected repair proposal without writing")
+    repair.add_argument("--propose", action="store_true", help="Persist an immutable repair proposal")
+    repair.add_argument("--proposal-id", help="Inspect or apply an immutable repair proposal")
     repair.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
-    repair.add_argument("--apply", action="store_true", help="Apply the exact human-authorized session disposition")
+    repair.add_argument("--apply", action="store_true", help="Apply the exact human-authorized repair proposal")
     repair.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact proposal SHA-256")
     repair.add_argument("--yes", action="store_true", help="Confirm the exact proposal in non-interactive mode")
     repair.add_argument("--non-interactive", action="store_true", help="Disable interactive authorization prompts")
-    repair.add_argument("--recover", action="store_true", help="Recover an interrupted session disposition transaction")
+    repair.add_argument("--recover", action="store_true", help="Recover the selected interrupted repair transaction")
     config = subcommands.add_parser("config", add_help=True)
     _common(config, suppress_defaults=True)
     config.add_argument("action", nargs="?", choices=("set",))
@@ -266,6 +269,8 @@ def build_parser() -> argparse.ArgumentParser:
         "cw.content-reference-input.v1", "cw.content-reference-proposal.v1",
         "cw.governed-content-reference.v1", "cw.content-reference-receipt.v1",
         "cw.review-content-policy.v1",
+        "cw.protected-metadata-reconciliation-proposal.v1",
+        "cw.protected-metadata-reconciliation-receipt.v1",
     ))
     mcp = subcommands.add_parser("mcp", add_help=True)
     _common(mcp, suppress_defaults=True)

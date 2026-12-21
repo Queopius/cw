@@ -178,6 +178,7 @@ def _validate_target(root: Path, *, allowed_lock_operations: tuple[str, ...] = (
         ".cw/runtime/plan-amend-transaction.json",
         ".cw/runtime/rebaseline-recovery-transaction.json",
         ".cw/runtime/candidate-adoption-transaction.json",
+        ".cw/runtime/protected-metadata-reconciliation-transaction.json",
         ".cw/runtime/batch.json",
     ):
         path = root / relative

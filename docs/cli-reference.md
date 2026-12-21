@@ -264,7 +264,7 @@ normal start, validation, independent review, and gate creation. It never uses
 
 ## cw candidate
 
-**Syntax:** `cw candidate adopt --phase ID --reason TEXT [--content-reference-id ID] (--dry-run | --propose) | cw candidate adopt --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]] | cw candidate recover`
+**Syntax:** `cw candidate adopt --phase ID --reason TEXT [--content-reference-id ID] [--protected-metadata-reconciliation-id ID] (--dry-run | --propose) | cw candidate adopt --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]] | cw candidate recover`
 
 - `--dry-run` builds a read-only candidate inventory and proposal preview.
 - `--propose` persists an immutable proposal bound to project, phase, plan,
@@ -282,6 +282,9 @@ normal start, validation, independent review, and gate creation. It never uses
   The reference must match the exact project, phase, plan revision, policy,
   Completion Contract and existing phase scope. It is included by digest in
   the adoption inventory; it does not authorize or trust dependency content.
+- `--protected-metadata-reconciliation-id` includes the exact applied
+  protected metadata receipt in the inventory. It is separate from adoption
+  and only accounts for its six verified protected `.codex` paths.
 - `recover` resolves a pending candidate-adoption transaction from its durable
   journal and exact before/after state.
 
@@ -296,6 +299,7 @@ for inventory limits, recovery behavior and trust boundaries.
 ```bash
 cw candidate adopt --phase 01-example --reason "Inspect existing phase work" --dry-run --json
 cw candidate adopt --phase 01-example --reason "Reuse compatible existing work" --content-reference-id gcr-<64-hex-digits> --propose --json
+cw candidate adopt --phase 01-example --reason "Include verified Core metadata" --protected-metadata-reconciliation-id pmr-<64-hex-digits> --propose --json
 cw candidate adopt --proposal-id ca-<64-hex-digits> --json
 cw candidate adopt --proposal-id ca-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
 cw candidate recover
@@ -744,6 +748,9 @@ cw repair [--reopen PHASE]
 cw repair --dispose-session (--dry-run | --propose)
 cw repair --dispose-session --proposal-id ID [--apply --proposal-sha256 SHA --authorize]
 cw repair --dispose-session --recover
+cw repair --reconcile-protected-metadata --reason TEXT (--dry-run | --propose)
+cw repair --reconcile-protected-metadata --proposal-id ID [--apply --proposal-sha256 SHA --authorize]
+cw repair --reconcile-protected-metadata --recover
 ```
 
 Backs up and atomically reconciles CW metadata from validated evidence.
@@ -761,6 +768,20 @@ readiness or completion. A later adoption flow must build a new inventory.
 Its mode flags are `--dry-run`, `--propose`, `--proposal-id`, `--proposal-sha256`,
 `--apply`, `--authorize`, `--yes`, `--non-interactive`, and `--recover`.
 
+`--reconcile-protected-metadata` separately records exact content provenance
+for the six protected Core `.codex` files. It requires an explicit active plan
+revision, valid project identity, a quiescent workflow, exact current Core
+generator bytes for hooks/prompts/schemas, and the current workflow's audited
+revision/history. The five template-equivalent files do not attest their
+historical writer. Exact application backs up all six files, binds their hashes
+to the human-authorized proposal digest, and records an audit receipt without
+changing `.codex`, granting readiness, or creating a gate. Unknown or modified
+content blocks proposal creation. An applied receipt may be supplied separately
+to `cw candidate adopt --protected-metadata-reconciliation-id ID`; Core checks
+its identity, revision and file hashes again. The reconciliation flags are
+`--reason`, `--dry-run`, `--propose`, `--proposal-id`, `--proposal-sha256`,
+`--apply`, `--authorize`, `--yes`, `--non-interactive`, and `--recover`.
+
 ```bash
 cw explain
 cw repair
@@ -770,6 +791,12 @@ cw repair --dispose-session --proposal-id <proposal-id>
 cw repair --dispose-session --proposal-id <proposal-id> --apply \
   --proposal-sha256 sha256:<exact-digest> --authorize
 cw repair --dispose-session --recover
+cw repair --reconcile-protected-metadata --reason "Record verified managed metadata" --dry-run --json
+cw repair --reconcile-protected-metadata --reason "Record verified managed metadata" --propose --json
+cw repair --reconcile-protected-metadata --proposal-id <proposal-id>
+cw repair --reconcile-protected-metadata --proposal-id <proposal-id> --apply \
+  --proposal-sha256 sha256:<exact-digest> --authorize
+cw repair --reconcile-protected-metadata --recover
 cw repair --dry-run --dispose-session
 cw repair --propose --dispose-session
 cw repair --proposal-id <proposal-id> --dispose-session

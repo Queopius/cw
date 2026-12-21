@@ -411,6 +411,7 @@
         "--proposal-id",
         "--proposal-sha256",
         "--propose",
+        "--protected-metadata-reconciliation-id",
         "--quiet",
         "--reason",
         "--verbose",
@@ -508,6 +509,8 @@
         "--proposal-sha256",
         "--propose",
         "--quiet",
+        "--reason",
+        "--reconcile-protected-metadata",
         "--recover",
         "--reopen",
         "--verbose",
@@ -739,7 +742,9 @@
             "cw.content-reference-proposal.v1",
             "cw.governed-content-reference.v1",
             "cw.content-reference-receipt.v1",
-            "cw.review-content-policy.v1"
+            "cw.review-content-policy.v1",
+            "cw.protected-metadata-reconciliation-proposal.v1",
+            "cw.protected-metadata-reconciliation-receipt.v1"
           ],
           "required": true
         }

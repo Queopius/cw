@@ -26,6 +26,64 @@ Adoption does not reconcile unknown historical operations. Indeterminate retry
 records remain indeterminate until an applicable reconciliation contract proves
 more. It does not transfer historical readiness, reviews, gates, or approvals.
 
+## Protected Core metadata
+
+The six protected `.codex` resources remain outside ordinary plan amendments
+and artifact adoption. When their provenance must be recorded, use the separate
+protected metadata reconciliation operation:
+
+```bash
+cw repair --reconcile-protected-metadata \
+  --reason "Record the verified Core-managed project metadata" --dry-run --json
+
+cw repair --reconcile-protected-metadata \
+  --reason "Record the verified Core-managed project metadata" --propose --json
+
+cw repair --reconcile-protected-metadata \
+  --proposal-id pmr-<64-hex-digits> --json
+
+cw repair --reconcile-protected-metadata \
+  --proposal-id pmr-<64-hex-digits> \
+  --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
+```
+
+Core compares five hook, prompt, and schema files byte for byte with this
+installed Core build's templates and controller rendering. This establishes
+exact current generator equivalence, not the historical writer of those five
+files. It verifies the workflow file through the project identity, explicit active plan revision,
+state binding, validated workflow history, and matching governed backups when
+available. Unknown or modified content blocks proposal creation; an operator
+must preserve it and use an independently verified Core source or backup before
+retrying. A location or filename alone is not provenance.
+
+Application makes a full metadata backup, records all six exact hashes, and
+adds one audited event under the exact proposal digest. It does not change the
+protected files, workflow state or plan, and grants no readiness, gate,
+acceptance, or completion result. The separate adoption proposal may include
+the applied reconciliation with
+`--protected-metadata-reconciliation-id pmr-<64-hex-digits>`. Core then checks
+the receipt, workflow revision, project identity, and current bytes again.
+Only those six exact paths are accounted for; other `.codex` paths remain
+protected and block ordinary adoption.
+
+If the transaction stops after the state CAS, recover only its recorded
+receipt:
+
+```bash
+cw repair --reconcile-protected-metadata --recover
+```
+
+## Exact plan scope
+
+A verified Cargo hierarchical reference accounts for the complete physical
+tree only after Core validates its exact reference, path, and current tree
+comparison. Those descendants are represented by that reference in the
+candidate inventory and do not also appear as ordinary out-of-scope paths.
+This handling applies only to the exact authorized reference path; vendor
+content remains subject to physical integrity limits and is not hidden from
+inventory. Core reports the total count and a bounded sample of any other
+out-of-scope changes.
+
 ## Inspect and authorize an exact candidate
 
 First request a read-only preview. Persisting a proposal is a separate operation

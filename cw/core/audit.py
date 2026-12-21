@@ -33,6 +33,7 @@ EVENT_ACTIONS = {
     "artifact_candidate_adopted",
     "candidate_continuation_started",
     "session_disposition_applied",
+    "protected_metadata_reconciled",
     "rebaseline_recovery_applied",
     "semantic_review_superseded_as_infrastructure",
 }
@@ -298,6 +299,12 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             from cw.core.session_disposition import validate_session_disposition_event
 
             validate_session_disposition_event(root, event)
+        if action == "protected_metadata_reconciled":
+            from cw.core.protected_metadata_reconciliation import (
+                validate_protected_metadata_event,
+            )
+
+            validate_protected_metadata_event(root, event)
         if (
             action in {"infrastructure_error", "infrastructure_error_migrated"}
             and (not isinstance(event.get("error_code"), str) or not isinstance(event.get("operation"), str))
@@ -806,6 +813,35 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
         for event in adoption_events:
             receipt = validate_adoption_event(root, event)
             adoption_references.add(f".cw/adoptions/{receipt['adoption_id']}.json")
+    metadata_events = [
+        event for event in history
+        if isinstance(event, dict) and event.get("action") == "protected_metadata_reconciled"
+    ]
+    metadata_references: set[str] = set()
+    if metadata_events:
+        from .protected_metadata_reconciliation import validate_protected_metadata_event
+
+        for event in metadata_events:
+            receipt = validate_protected_metadata_event(root, event)
+            metadata_references.add(f".cw/protected-metadata-reconciliations/{receipt['proposal_id']}.json")
+    metadata_receipt_directory = root / ".cw/protected-metadata-reconciliations"
+    if metadata_receipt_directory.exists() or metadata_receipt_directory.is_symlink():
+        if metadata_receipt_directory.is_symlink() or not metadata_receipt_directory.is_dir():
+            raise CwError("Protected metadata reconciliation receipt directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        for entry in metadata_receipt_directory.iterdir():
+            reference = entry.relative_to(root).as_posix()
+            if entry.is_symlink() or not entry.is_file() or entry.suffix != ".json" or reference not in metadata_references:
+                raise CwError("Unexpected or unreferenced protected metadata reconciliation receipt", ErrorCode.INTEGRITY_ERROR)
+    metadata_proposal_directory = root / ".cw/protected-metadata-proposals"
+    if metadata_proposal_directory.exists() or metadata_proposal_directory.is_symlink():
+        if metadata_proposal_directory.is_symlink() or not metadata_proposal_directory.is_dir():
+            raise CwError("Protected metadata proposal directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        from .protected_metadata_reconciliation import _validate_proposal
+
+        for entry in metadata_proposal_directory.iterdir():
+            if entry.is_symlink() or not entry.is_file() or entry.suffix != ".json":
+                raise CwError("Unexpected protected metadata reconciliation proposal", ErrorCode.INTEGRITY_ERROR)
+            _validate_proposal(root, entry.stem)
     from .artifact_adoption import validate_adoption_event
 
     for index, event in enumerate(history):
@@ -863,6 +899,8 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
     result = {"reviews": len(review_files), "gates": len(gate_files), "events": len(history)}
     if adoption_events:
         result["artifact_adoptions"] = len(adoption_events)
+    if metadata_events:
+        result["protected_metadata_reconciliations"] = len(metadata_events)
     if not revision_audit["legacy_derived"] or revision_audit["superseded_reviews"]:
         result.update({
             "plan_revisions": 1 + len(revision_audit["superseded_plan_revisions"]),

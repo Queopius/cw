@@ -27,12 +27,15 @@ CORE_PROTECTED_PATHS = (
     ".cw/plan-amendments",
     ".cw/session-disposition-proposals",
     ".cw/session-dispositions",
+    ".cw/protected-metadata-proposals",
+    ".cw/protected-metadata-reconciliations",
     ".cw/repair-receipts",
     ".cw/rebaseline-recoveries",
     ".cw/runtime/plan-rebaseline-transaction.json",
     ".cw/runtime/plan-amend-transaction.json",
     ".cw/runtime/rebaseline-recovery-transaction.json",
     ".cw/runtime/session-disposition-transaction.json",
+    ".cw/runtime/protected-metadata-reconciliation-transaction.json",
     ".codex/workflow/phases.yaml",
 )
 
