@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from cw.checks.review_evidence import observed_change_evidence
@@ -68,6 +69,124 @@ class ExecutionChangeEvidenceTests(unittest.TestCase):
         extra.write_text("new\n", encoding="utf-8")
         with patch("cw.execution.changes.MAX_STATUS_BYTES", 1):
             self.assertIsNone(project_change_snapshot(self.repo.root))
+
+    def test_dense_directory_uses_complete_hierarchical_fingerprint(self) -> None:
+        vendor = self.repo.root / "vendor" / "fixture"
+        vendor.mkdir(parents=True)
+        for name in ("one.rs", "two.rs", "three.rs", "four.rs"):
+            (vendor / name).write_text(f"// {name}\n", encoding="utf-8")
+        supplemental = self.repo.root / "docs" / "supplemental.md"
+        supplemental.parent.mkdir(parents=True, exist_ok=True)
+        supplemental.write_text("reviewed separately\n", encoding="utf-8")
+
+        with patch("cw.execution.changes.MAX_CHANGE_ENTRIES", 3):
+            before = project_change_snapshot(self.repo.root)
+            self.assertIsNotNone(before)
+            self.assertIn("vendor", before)
+            self.assertTrue(before["vendor"].startswith("content-tree:sha256:"))
+            self.assertIn("docs/supplemental.md", before)
+            self.assertFalse(any(path.startswith("vendor/") for path in before))
+
+            after = project_change_snapshot(self.repo.root)
+            self.assertEqual([], changed_project_paths(before, after))
+
+            supplemental.write_text("unrelated change\n", encoding="utf-8")
+            unrelated = changed_project_paths(before, project_change_snapshot(self.repo.root))
+            self.assertEqual(["docs/supplemental.md"], [item["path"] for item in unrelated or []])
+            supplemental.write_text("reviewed separately\n", encoding="utf-8")
+
+            (vendor / "two.rs").write_text("// changed\n", encoding="utf-8")
+            changed = changed_project_paths(before, project_change_snapshot(self.repo.root))
+
+        self.assertEqual(1, len(changed or []))
+        self.assertEqual("vendor", changed[0]["path"])
+        self.assertTrue(changed[0]["hierarchical_inventory"])
+
+    def test_dense_out_of_scope_tree_change_still_blocks_review(self) -> None:
+        vendor = self.repo.root / "vendor" / "fixture"
+        vendor.mkdir(parents=True)
+        for name in ("one.rs", "two.rs", "three.rs", "four.rs"):
+            (vendor / name).write_text(f"// {name}\n", encoding="utf-8")
+
+        with patch("cw.execution.changes.MAX_CHANGE_ENTRIES", 3):
+            phase, session, recorder = self._managed_run()
+            (vendor / "two.rs").write_text("// changed\n", encoding="utf-8")
+            recorder.set_project_changes_after(project_change_snapshot(self.repo.root))
+
+            with self.assertRaises(CwError) as caught:
+                observed_change_evidence(self.repo.root, self.repo.workflow, phase, session)
+
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, caught.exception.code)
+        self.assertIn("changed_path_outside_review_scope", caught.exception.details)
+
+    def test_dense_in_scope_tree_change_requires_governed_adoption(self) -> None:
+        vendor = self.repo.root / "vendor" / "fixture"
+        vendor.mkdir(parents=True)
+        for name in ("one.rs", "two.rs", "three.rs", "four.rs"):
+            (vendor / name).write_text(f"// {name}\n", encoding="utf-8")
+
+        with patch("cw.execution.changes.MAX_CHANGE_ENTRIES", 3):
+            phase, session, recorder = self._managed_run()
+            phase = replace(phase, review_paths=("vendor/**",))
+            (vendor / "two.rs").write_text("// changed\n", encoding="utf-8")
+            recorder.set_project_changes_after(project_change_snapshot(self.repo.root))
+
+            with self.assertRaises(CwError) as caught:
+                observed_change_evidence(self.repo.root, self.repo.workflow, phase, session)
+
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, caught.exception.code)
+        self.assertIn("hierarchical_change_requires_governed_adoption", caught.exception.details)
+
+    def test_workflow_metadata_is_excluded_before_flat_snapshot_limit(self) -> None:
+        supplemental = self.repo.root / "docs" / "supplemental.md"
+        supplemental.parent.mkdir(parents=True, exist_ok=True)
+        supplemental.write_text("reviewed separately\n", encoding="utf-8")
+        status = b"?? .cw/logs/old.json\0?? .codex/hooks.json\0?? docs/supplemental.md\0"
+
+        with (
+            patch("cw.execution.changes.MAX_CHANGE_ENTRIES", 1),
+            patch("cw.execution.changes._bounded_git_status", return_value=status),
+        ):
+            snapshot = project_change_snapshot(self.repo.root)
+
+        self.assertEqual({"docs/supplemental.md"}, set(snapshot or {}))
+
+    def test_raw_status_path_limit_remains_fail_closed(self) -> None:
+        status = b"?? docs/one.md\0?? docs/two.md\0"
+        with (
+            patch("cw.execution.changes.MAX_STATUS_PATHS", 1),
+            patch("cw.execution.changes._bounded_git_status", return_value=status),
+        ):
+            self.assertIsNone(project_change_snapshot(self.repo.root))
+
+    def test_hierarchical_snapshot_bounds_root_count(self) -> None:
+        for directory in ("vendor-a", "vendor-b"):
+            path = self.repo.root / directory
+            path.mkdir()
+            (path / "one.rs").write_text("one\n", encoding="utf-8")
+            (path / "two.rs").write_text("two\n", encoding="utf-8")
+
+        with (
+            patch("cw.execution.changes.MAX_CHANGE_ENTRIES", 3),
+            patch("cw.execution.changes.MAX_HIERARCHICAL_ROOTS", 1),
+        ):
+            self.assertIsNone(project_change_snapshot(self.repo.root))
+
+    def test_multiple_hierarchical_roots_share_valid_entry_limits(self) -> None:
+        for directory in ("vendor-a", "vendor-b"):
+            path = self.repo.root / directory
+            path.mkdir()
+            for index in range(4):
+                (path / f"file-{index}.rs").write_text(f"// {index}\n", encoding="utf-8")
+
+        with patch("cw.execution.changes.MAX_CHANGE_ENTRIES", 3):
+            snapshot = project_change_snapshot(self.repo.root)
+
+        self.assertIsNotNone(snapshot)
+        self.assertIn("vendor-a", snapshot)
+        self.assertIn("vendor-b", snapshot)
+        self.assertTrue(snapshot["vendor-a"].startswith("content-tree:sha256:"))
+        self.assertTrue(snapshot["vendor-b"].startswith("content-tree:sha256:"))
 
     def test_event_log_size_limit_blocks_review_evidence(self) -> None:
         phase, session, recorder = self._managed_run()

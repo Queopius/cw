@@ -70,6 +70,20 @@ def _unavailable(reason: str, *, artifact: str | None = None) -> CwError:
     )
 
 
+def _hierarchical_root_is_reviewed(path: str, review_paths: tuple[str, ...]) -> bool:
+    """Return whether an exact recursive scope covers this aggregated root."""
+    normalized_path = path.replace("\\", "/").removeprefix("./").rstrip("/")
+    for pattern in review_paths:
+        normalized = pattern.replace("\\", "/").removeprefix("./")
+        if normalized == "**":
+            return True
+        if normalized.endswith("/**") and normalized[:-3].rstrip("/") == normalized_path:
+            return True
+        if normalized.endswith("/") and normalized[:-1] == normalized_path:
+            return True
+    return False
+
+
 def _relative_artifact(value: str) -> Path:
     posix = PurePosixPath(value)
     windows = PureWindowsPath(value)
@@ -287,8 +301,15 @@ def observed_change_evidence(
             relative = _relative_artifact(path)
             if relative.parts[0] in {".cw", ".codex", ".git"}:
                 raise _unavailable("changed_path_is_workflow_metadata", artifact=path)
-            if not _is_reviewed_path(path, phase.review_paths):
+            hierarchical = change.get("hierarchical_inventory") is True
+            if not _is_reviewed_path(path, phase.review_paths) and not (
+                hierarchical and _hierarchical_root_is_reviewed(path, phase.review_paths)
+            ):
                 raise _unavailable("changed_path_outside_review_scope", artifact=path)
+            if hierarchical:
+                raise _unavailable(
+                    "hierarchical_change_requires_governed_adoption", artifact=path,
+                )
             candidate = safe_project_path(root, path, must_exist=True)
             metadata = candidate.lstat()
             if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):

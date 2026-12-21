@@ -71,6 +71,8 @@ class ContentInventoryTests(unittest.TestCase):
         self.assertEqual(2, left_evidence["observed"]["file_count"])
         self.assertEqual(1, left_evidence["observed"]["directory_count"])
         self.assertEqual(4, left_evidence["observed"]["bytes_hashed"])
+        self.assertNotIn("symlink_count", left_evidence["observed"])
+        self.assertNotIn("hardlink_count", left_evidence["observed"])
         self.assertEqual("NOT_ESTABLISHED", left_evidence["stability"]["external_writer_exclusion"])
         self.assertEqual("NOT_ASSESSED", left_evidence["coverage"]["same_device_mounts"])
         self.assertEqual(0, left_evidence["temporary_storage_bytes"])
@@ -262,6 +264,11 @@ class ContentInventoryTests(unittest.TestCase):
         result = inventory_content_tree(root, root_reference="fixture")
         self.assertEqual("INCOMPLETE", result["status"])
         self.assertEqual("hardlink_not_permitted", result["errors"]["samples"][0]["code"])
+        fingerprinted_links = inventory_content_tree(
+            root, root_reference="fixture", fingerprint_symlinks=True,
+        )
+        self.assertEqual("INCOMPLETE", fingerprinted_links["status"])
+        self.assertEqual("hardlink_not_permitted", fingerprinted_links["errors"]["samples"][0]["code"])
         (root / "hard-a").unlink()
         (root / "hard-b").unlink()
         if hasattr(os, "mkfifo"):
@@ -269,6 +276,115 @@ class ContentInventoryTests(unittest.TestCase):
             result = inventory_content_tree(root, root_reference="fixture")
             self.assertEqual("INCOMPLETE", result["status"])
             self.assertEqual("unsupported_file_type", result["errors"]["samples"][0]["code"])
+
+    def test_internal_symlink_fingerprint_is_no_follow_and_detects_replacement(self) -> None:
+        self.require_safe_walk()
+        if os.readlink not in os.supports_dir_fd:
+            self.skipTest("platform lacks descriptor-relative readlink")
+        root = self.tree()
+        outside = self.base / "outside"
+        other = self.base / "other"
+        outside.write_text("first target contents", encoding="utf-8")
+        other.write_text("second target contents", encoding="utf-8")
+        link = root / "link"
+        try:
+            link.symlink_to(outside)
+        except OSError as exc:
+            self.skipTest(f"symlinks unavailable in test filesystem: {exc}")
+
+        rejected = inventory_content_tree(root, root_reference="fixture")
+        self.assertEqual("INCOMPLETE", rejected["status"])
+        self.assertEqual("symlink_not_permitted", rejected["errors"]["samples"][0]["code"])
+
+        real_open = os.open
+
+        def refuse_target(path: object, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+            if dir_fd is None and os.fspath(path) in {str(outside), str(other)}:
+                raise AssertionError("symlink target was opened")
+            if dir_fd is None:
+                return real_open(path, flags, mode)
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.object(inventory.os, "open", refuse_target), patch.object(
+            inventory.os, "supports_dir_fd", inventory.os.supports_dir_fd | {refuse_target}
+        ):
+            first = inventory_content_tree(root, root_reference="fixture", fingerprint_symlinks=True)
+        outside.write_text("changed target contents", encoding="utf-8")
+        with patch.object(inventory.os, "open", refuse_target), patch.object(
+            inventory.os, "supports_dir_fd", inventory.os.supports_dir_fd | {refuse_target}
+        ):
+            same_link = inventory_content_tree(root, root_reference="fixture", fingerprint_symlinks=True)
+
+        self.assertEqual("COMPLETE", first["status"])
+        self.assertEqual("TARGET_HASHED_NOFOLLOW", first["coverage"]["symlinks"])
+        self.assertEqual(1, first["observed"]["symlink_count"])
+        self.assertNotIn("hardlink_count", first["observed"])
+        self.assertEqual(first["root"]["sha256"], same_link["root"]["sha256"])
+
+        link.unlink()
+        link.symlink_to(other)
+        retargeted = inventory_content_tree(root, root_reference="fixture", fingerprint_symlinks=True)
+        self.assertEqual("COMPLETE", retargeted["status"])
+        self.assertNotEqual(first["root"]["sha256"], retargeted["root"]["sha256"])
+
+        real_readlink = os.readlink
+
+        def replace_after_read(path: object, *, dir_fd: int | None = None) -> str:
+            target = real_readlink(path, dir_fd=dir_fd)
+            if path == "link":
+                link.unlink()
+                link.symlink_to(outside)
+            return target
+
+        with patch.object(inventory.os, "readlink", replace_after_read), patch.object(
+            inventory.os, "supports_dir_fd", inventory.os.supports_dir_fd | {replace_after_read}
+        ):
+            changed_during_read = inventory_content_tree(
+                root, root_reference="fixture", fingerprint_symlinks=True,
+            )
+        self.assertEqual("INCOMPLETE", changed_during_read["status"])
+        self.assertEqual(
+            "symlink_changed_during_read",
+            changed_during_read["errors"]["samples"][0]["code"],
+        )
+
+    def test_link_fingerprinting_cannot_emit_governed_reference(self) -> None:
+        root = self.tree()
+        for option in ("fingerprint_symlinks", "fingerprint_hardlinks"):
+            for comparison in (
+                {"entry_sink": lambda _entry: None},
+                {"expected_root_sha256": "0" * 64},
+                {"expected_reference_sha256": "0" * 64},
+            ):
+                with self.subTest(option=option, comparison=tuple(comparison)), self.assertRaises(ValueError):
+                    inventory_content_tree(
+                        root, root_reference="fixture", **{option: True}, **comparison,
+                    )
+
+    def test_internal_hardlink_fingerprint_binds_content_and_link_count(self) -> None:
+        self.require_safe_walk()
+        root = self.tree()
+        first_path = root / "first"
+        second_path = root / "second"
+        first_path.write_text("shared bytes", encoding="utf-8")
+        try:
+            os.link(first_path, second_path)
+        except OSError as exc:
+            self.skipTest(f"hard links unavailable in test filesystem: {exc}")
+
+        rejected = inventory_content_tree(root, root_reference="fixture")
+        self.assertEqual("INCOMPLETE", rejected["status"])
+        self.assertEqual("hardlink_not_permitted", rejected["errors"]["samples"][0]["code"])
+
+        first = inventory_content_tree(root, root_reference="fixture", fingerprint_hardlinks=True)
+        self.assertEqual("COMPLETE", first["status"])
+        self.assertEqual("CONTENT_HASHED_WITH_LINK_COUNT", first["coverage"]["hardlinks"])
+        self.assertEqual(2, first["observed"]["hardlink_count"])
+        self.assertNotIn("symlink_count", first["observed"])
+        first_path.write_text("changed shared bytes", encoding="utf-8")
+        changed = inventory_content_tree(root, root_reference="fixture", fingerprint_hardlinks=True)
+        self.assertEqual("COMPLETE", changed["status"])
+        self.assertNotEqual(first["root"]["sha256"], changed["root"]["sha256"])
 
     def test_root_symlink_is_rejected(self) -> None:
         self.require_safe_walk()

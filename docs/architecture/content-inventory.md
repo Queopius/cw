@@ -136,6 +136,24 @@ requires one bounded name list; no temporary spool is used. A reference stream
 is consumed incrementally. A platform lacking the descriptor-relative no-follow
 primitives returns `INCOMPLETE`; no weaker path-based fallback is used.
 
+The internal execution change snapshot has one opt-in use for dense project
+trees. `fingerprint_symlinks=True` reads a symlink target through
+`readlink(..., dir_fd=...)`, checks the link identity before and after the
+read, and hashes the bounded target bytes as a distinct node type. It never
+opens or follows the target. `fingerprint_hardlinks=True` hashes each regular
+file through an `O_NOFOLLOW` descriptor and binds the node to its observed
+link count; it checks file identity before and after the read. These modes
+cannot emit governed references or use inventory sinks. Special entries,
+device crossings, and traversal limits still fail closed. Link counts are
+reported separately, and symlink entries also count as leaf files in tree
+totals. The additional counters and coverage values appear only in opt-in mode;
+the default result and reference encoding remain unchanged. Candidate
+references and Artifact Adoption use the default mode and continue to reject
+symlinks and hardlinks. A changed compacted subtree is never submitted as
+semantic evidence from a directory digest alone: out-of-scope changes remain
+blocked, and in-scope hierarchical changes require governed candidate
+adoption, which rebuilds the exact reviewed content context.
+
 ## Result semantics and trust boundary
 
 - `COMPLETE` means the lexical subtree was traversed and hashed without a

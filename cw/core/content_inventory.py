@@ -30,6 +30,7 @@ _MAX_TOTAL_BYTES = 16 * 1024 * 1024 * 1024
 _MAX_PENDING_NAME_WEIGHT_BYTES = 64 * 1024 * 1024
 _MAX_DIFFERENCE_SAMPLES = 100
 _MAX_METADATA_FILE_BYTES = 16 * 1024 * 1024
+_MAX_SYMLINK_TARGET_BYTES = _MAX_PATH_BYTES
 
 EntryKind = Literal["file", "directory"]
 
@@ -70,7 +71,7 @@ class InventoryReferenceEntry:
 
 @dataclass(frozen=True, slots=True)
 class _Node:
-    kind: EntryKind
+    kind: Literal["file", "directory", "symlink"]
     node_sha256: str
     mode: int
     size_bytes: int
@@ -320,13 +321,19 @@ class _InventoryRun:
         reference: _ReferenceCursor | None,
         entry_sink: Callable[[InventoryReferenceEntry], None] | None,
         file_digest_sink: Callable[[str, str], None] | None,
+        fingerprint_symlinks: bool,
+        fingerprint_hardlinks: bool,
     ) -> None:
         self.limits = limits
         self.reference = reference
         self.entry_sink = entry_sink
         self.file_digest_sink = file_digest_sink
+        self.fingerprint_symlinks = fingerprint_symlinks
+        self.fingerprint_hardlinks = fingerprint_hardlinks
         self.entry_count = 0  # Descendants of the root; the root is reported separately.
         self.file_count = 0
+        self.symlink_count = 0
+        self.hardlink_count = 0
         self.directory_count = 0
         self.bytes_read = 0
         self.bytes_hashed = 0
@@ -447,7 +454,7 @@ class _InventoryRun:
     def _node_hash(
         self,
         *,
-        kind: EntryKind,
+        kind: Literal["file", "directory", "symlink"],
         mode: int,
         size_bytes: int,
         entry_count: int,
@@ -455,12 +462,19 @@ class _InventoryRun:
         directory_count: int,
         content_sha256: str | None = None,
         directory_digest: bytes | None = None,
+        link_count: int | None = None,
     ) -> str:
         digest = hashlib.sha256()
-        if kind == "file":
+        if kind in {"file", "symlink"}:
             if content_sha256 is None:
                 raise _InventoryFailure("internal_file_digest_missing")
-            digest.update(b"cw-content-file-v1\0")
+            if kind == "symlink":
+                digest.update(b"cw-content-symlink-v1\0")
+            elif link_count is not None:
+                digest.update(b"cw-content-hardlinked-file-v1\0")
+                digest.update(_u64(link_count))
+            else:
+                digest.update(b"cw-content-file-v1\0")
             digest.update(mode.to_bytes(4, "big"))
             digest.update(_u64(size_bytes))
             digest.update(bytes.fromhex(content_sha256))
@@ -478,7 +492,7 @@ class _InventoryRun:
     def _hash_file(self, parent_fd: int, name: str, path: str, metadata: os.stat_result) -> _Node:
         if not stat.S_ISREG(metadata.st_mode):
             self._unsupported(path, "unsupported_file_type")
-        if metadata.st_nlink != 1:
+        if metadata.st_nlink != 1 and not self.fingerprint_hardlinks:
             self._unsupported(path, "hardlink_not_permitted")
         if metadata.st_size < 0 or metadata.st_size > self.limits.max_file_bytes:
             raise _InventoryFailure("file_size_limit", path, limit=True)
@@ -495,7 +509,8 @@ class _InventoryRun:
             before = os.fstat(file_fd)
             if (
                 not stat.S_ISREG(before.st_mode)
-                or before.st_nlink != 1
+                or before.st_nlink != metadata.st_nlink
+                or (before.st_nlink != 1 and not self.fingerprint_hardlinks)
                 or self._stat_identity(before) != self._stat_identity(metadata)
             ):
                 raise _InventoryFailure("file_identity_changed", path)
@@ -533,9 +548,12 @@ class _InventoryRun:
                 kind="file", mode=mode, size_bytes=read_size, entry_count=1,
                 file_count=1, directory_count=0,
                 content_sha256=content_sha256,
+                link_count=after.st_nlink if after.st_nlink > 1 else None,
             )
             self.bytes_hashed += read_size
             self.file_count += 1
+            if after.st_nlink > 1:
+                self.hardlink_count += 1
             return _Node("file", node_hash, mode, read_size, 1, 1, 0)
         except OSError as exc:
             raise _InventoryFailure("file_read_failed", path, unknown=True) from exc
@@ -547,6 +565,38 @@ class _InventoryRun:
         if len(self.unsupported_samples) < self.limits.max_difference_samples:
             self.unsupported_samples.append({"path": path, "reason": reason})
         raise _InventoryFailure(reason, path)
+
+    def _fingerprint_symlink(
+        self, parent_fd: int, name: str, path: str, metadata: os.stat_result,
+    ) -> _Node:
+        try:
+            target = os.readlink(name, dir_fd=parent_fd)
+            after = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except OSError as exc:
+            raise _InventoryFailure(
+                "symlink_read_failed", path, unknown=not _is_namespace_race(exc),
+            ) from exc
+        if not stat.S_ISLNK(after.st_mode) or self._stat_identity(metadata) != self._stat_identity(after):
+            raise _InventoryFailure("symlink_changed_during_read", path)
+        target_bytes = os.fsencode(target)
+        if len(target_bytes) > _MAX_SYMLINK_TARGET_BYTES:
+            raise _InventoryFailure("symlink_target_limit", path, limit=True)
+        if self.bytes_read + len(target_bytes) > self.limits.max_total_bytes:
+            raise _InventoryFailure("total_byte_limit", path, limit=True)
+        content_hash = hashlib.sha256(
+            b"cw-content-symlink-target-v1\0" + _frame(target_bytes)
+        ).hexdigest()
+        self.bytes_read += len(target_bytes)
+        self.bytes_hashed += len(target_bytes)
+        self.file_count += 1
+        self.symlink_count += 1
+        mode = stat.S_IMODE(after.st_mode)
+        node_hash = self._node_hash(
+            kind="symlink", mode=mode, size_bytes=len(target_bytes),
+            entry_count=1, file_count=1, directory_count=0,
+            content_sha256=content_hash,
+        )
+        return _Node("symlink", node_hash, mode, len(target_bytes), 1, 1, 0)
 
     def _walk_directory(self, directory_fd: int, relative: str, depth: int) -> _Node:
         if depth > self.limits.max_depth:
@@ -578,11 +628,13 @@ class _InventoryRun:
                     raise _InventoryFailure(
                         "entry_stat_failed", child_path, unknown=not _is_namespace_race(exc)
                     ) from exc
-                if stat.S_ISLNK(metadata.st_mode):
-                    self._unsupported(child_path, "symlink_not_permitted")
                 if metadata.st_dev != before_directory.st_dev:
                     self._unsupported(child_path, "filesystem_boundary")
-                if stat.S_ISDIR(metadata.st_mode):
+                if stat.S_ISLNK(metadata.st_mode):
+                    if not self.fingerprint_symlinks:
+                        self._unsupported(child_path, "symlink_not_permitted")
+                    child = self._fingerprint_symlink(directory_fd, name, child_path, metadata)
+                elif stat.S_ISDIR(metadata.st_mode):
                     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
                     try:
                         child_fd = os.open(name, flags, dir_fd=directory_fd)
@@ -604,7 +656,7 @@ class _InventoryRun:
                     self._unsupported(child_path, "unsupported_file_type")
                 self._emit(child_path, child)
                 directory_digest.update(_frame(name.encode("utf-8")))
-                directory_digest.update(b"F" if child.kind == "file" else b"D")
+                directory_digest.update({"file": b"F", "directory": b"D", "symlink": b"L"}[child.kind])
                 directory_digest.update(bytes.fromhex(child.node_sha256))
                 directory_digest.update(_u64(child.entry_count))
                 directory_digest.update(_u64(child.file_count))
@@ -753,6 +805,8 @@ def inventory_content_tree(
     *,
     root_reference: str,
     limits: InventoryLimits = _DEFAULT_LIMITS,
+    fingerprint_symlinks: bool = False,
+    fingerprint_hardlinks: bool = False,
     expected_entries: Iterable[InventoryReferenceEntry] | None = None,
     expected_reference_sha256: str | None = None,
     expected_root_sha256: str | None = None,
@@ -769,11 +823,30 @@ def inventory_content_tree(
     does not change the public evidence schema. A recorder failure makes the
     run ``UNKNOWN``.
 
+    ``fingerprint_symlinks`` is a narrow no-follow mode for internal change
+    snapshots. It hashes link target bytes without opening the target and
+    cannot be combined with reference comparison or inventory sinks.
+    ``fingerprint_hardlinks`` hashes regular-file contents with ``O_NOFOLLOW``
+    and binds each node to its observed link count. These modes are for
+    internal change snapshots; the default continues to reject both kinds.
+
     ``COMPLETE`` means traversal and hashing completed without a detected
     mutation. It does not prove external-writer exclusion, authenticity,
     provenance, legitimacy or dependency closure.
     """
     _validate_limits(limits)
+    if not isinstance(fingerprint_symlinks, bool):
+        raise ValueError("fingerprint_symlinks must be a boolean")
+    if not isinstance(fingerprint_hardlinks, bool):
+        raise ValueError("fingerprint_hardlinks must be a boolean")
+    if (fingerprint_symlinks or fingerprint_hardlinks) and (
+        expected_entries is not None
+        or expected_reference_sha256 is not None
+        or expected_root_sha256 is not None
+        or entry_sink is not None
+        or file_digest_sink is not None
+    ):
+        raise ValueError("link fingerprinting cannot use reference comparisons or inventory sinks")
     try:
         _validate_reference_path(root_reference)
     except _ReferenceFailure as exc:
@@ -821,8 +894,8 @@ def inventory_content_tree(
         },
         "coverage": {
             "lexical_subtree": "UNKNOWN",
-            "symlinks": "REJECTED",
-            "hardlinks": "REJECTED",
+            "symlinks": "TARGET_HASHED_NOFOLLOW" if fingerprint_symlinks else "REJECTED",
+            "hardlinks": "CONTENT_HASHED_WITH_LINK_COUNT" if fingerprint_hardlinks else "REJECTED",
             "cross_device_entries": "REJECTED",
             "same_device_mounts": "NOT_ASSESSED",
             "special_entries": "REJECTED",
@@ -833,6 +906,10 @@ def inventory_content_tree(
         "authenticity": "NOT_ASSESSED",
         "dependency_closure": "NOT_ASSESSED",
     }
+    if fingerprint_symlinks:
+        evidence["observed"]["symlink_count"] = 0
+    if fingerprint_hardlinks:
+        evidence["observed"]["hardlink_count"] = 0
     if (
         os.open not in os.supports_dir_fd
         or os.stat not in os.supports_dir_fd
@@ -843,6 +920,13 @@ def inventory_content_tree(
         evidence["errors"] = {"count": 1, "samples": [{"code": "safe_descriptor_walk_unsupported"}]}
         return evidence
 
+    if fingerprint_symlinks and os.readlink not in os.supports_dir_fd:
+        evidence["status"] = "INCOMPLETE"
+        evidence["errors"] = {"count": 1, "samples": [{"code": "safe_symlink_read_unsupported"}]}
+        evidence["stability"]["during_read"] = "UNKNOWN"
+        evidence["coverage"]["lexical_subtree"] = "INCOMPLETE"
+        return evidence
+
     root_path = Path(root)
     root_fd: int | None = None
     reference = (
@@ -850,7 +934,10 @@ def inventory_content_tree(
         if expected_entries is not None
         else None
     )
-    run = _InventoryRun(limits, reference, entry_sink, file_digest_sink)
+    run = _InventoryRun(
+        limits, reference, entry_sink, file_digest_sink,
+        fingerprint_symlinks, fingerprint_hardlinks,
+    )
     root_sha256: str | None = None
     initial_root: os.stat_result | None = None
     try:
@@ -922,7 +1009,7 @@ def inventory_content_tree(
         if root_fd is not None:
             os.close(root_fd)
 
-    evidence["observed"] = {
+    observed = {
         "entry_count": run.entry_count,
         "file_count": run.file_count,
         "directory_count": run.directory_count,
@@ -931,6 +1018,11 @@ def inventory_content_tree(
         "max_directory_entries_seen": run.max_directory_entries_seen,
         "max_pending_name_weight_bytes": run.max_pending_name_weight_bytes,
     }
+    if fingerprint_symlinks:
+        observed["symlink_count"] = run.symlink_count
+    if fingerprint_hardlinks:
+        observed["hardlink_count"] = run.hardlink_count
+    evidence["observed"] = observed
     evidence["unsupported"] = {"count": run.unsupported_count, "samples": run.unsupported_samples}
     evidence["comparison"]["samples"] = run.diff_samples
     if reference is not None:
