@@ -98,8 +98,22 @@ def _file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
 def _windows_file_object_identity(metadata: os.stat_result) -> tuple[int, int]:
     """Return the stable Windows volume and file index used across path and handle stats."""
     if metadata.st_ino == 0:
-        raise CwError("Phase evidence file identity is unavailable", ErrorCode.SUPERSESSION_INVALID)
+        raise CwError("File identity is unavailable", ErrorCode.SUPERSESSION_INVALID)
     return metadata.st_dev, metadata.st_ino
+
+
+def _path_snapshot_matches(
+    metadata: os.stat_result,
+    expected: tuple[int, int, int, int, int],
+) -> bool:
+    """Compare a path stat with an opened-file snapshot using portable Windows fields."""
+    if os.name == "nt":
+        return (
+            _windows_file_object_identity(metadata) == expected[:2]
+            and metadata.st_size == expected[2]
+            and metadata.st_mtime_ns == expected[3]
+        )
+    return _file_identity(metadata) == expected
 
 
 def _ensure_safe_input(
@@ -255,18 +269,19 @@ def _read_input_bytes(
         opened_metadata = os.fstat(descriptor)
         if (
             not stat.S_ISREG(opened_metadata.st_mode)
-            or _file_identity(opened_metadata) != expected_identity
+            or not _path_snapshot_matches(opened_metadata, expected_identity)
         ):
             raise CwError(
                 "Plan amendment file changed before it could be read safely",
                 ErrorCode.USAGE_ERROR,
                 exit_code=2,
             )
+        opened_identity = _file_identity(opened_metadata)
         with os.fdopen(descriptor, "rb") as stream:
             descriptor = -1
             content = stream.read()
             final_metadata = os.fstat(stream.fileno())
-            if _file_identity(final_metadata) != expected_identity:
+            if _file_identity(final_metadata) != opened_identity:
                 raise CwError(
                     "Plan amendment file changed while it was being read",
                     ErrorCode.USAGE_ERROR,
@@ -922,7 +937,7 @@ def _read_windows_active_phase_evidence(root: Path, path: Path, parts: tuple[str
         before = os.fstat(descriptor)
         identity = _file_identity(before)
         if (
-            _windows_file_object_identity(before) != _windows_file_object_identity(before_path)
+            not _path_snapshot_matches(before_path, identity)
             or not stat.S_ISREG(before.st_mode)
             or before.st_nlink != 1
             or before.st_size > MAX_ACTIVE_EVIDENCE_BYTES
@@ -942,7 +957,7 @@ def _read_windows_active_phase_evidence(root: Path, path: Path, parts: tuple[str
         if _file_identity(after) != identity or total != after.st_size:
             raise CwError("Phase evidence changed while it was read", ErrorCode.OPERATION_CONFLICT)
         after_path = metadata_for(candidate, directory=False)
-        if _windows_file_object_identity(after_path) != _windows_file_object_identity(before):
+        if not _path_snapshot_matches(after_path, identity):
             raise CwError("Phase evidence path changed while it was read", ErrorCode.OPERATION_CONFLICT)
         for directory, expected in directories:
             current = metadata_for(directory, directory=True)
@@ -1262,8 +1277,8 @@ def _hash_scope_file(
         if (
             not stat.S_ISREG(before.st_mode)
             or before.st_nlink != 1
-            or (expected_path_identity is not None and observed_identity != expected_path_identity)
-            or (expected_identity is not None and observed_identity != expected_identity)
+            or (expected_path_identity is not None and not _path_snapshot_matches(before, expected_path_identity))
+            or (expected_identity is not None and not _path_snapshot_matches(before, expected_identity))
         ):
             raise CwError("Review path changed or is not a regular file", ErrorCode.OPERATION_CONFLICT, exit_code=4)
         digest = hashlib.sha256()

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -35,6 +36,7 @@ from cw.core.models import WorkflowState
 from cw.core.plan_amendment import (
     ACTIVE_AMENDMENT_AUTHORIZATION,
     TRANSACTION,
+    _path_snapshot_matches,
     _read_active_phase_evidence,
     amend_plan,
     apply_active_artifact_amendment,
@@ -843,6 +845,29 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
         )
         self.assertEqual(self.case.phase_id, payload["phase"])
         self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
+
+    def test_windows_path_snapshot_uses_file_index_size_and_mtime(self) -> None:
+        expected = (7, 42, 100, 200, 300)
+        observed = SimpleNamespace(
+            st_dev=7, st_ino=42, st_size=100, st_mtime_ns=200, st_ctime_ns=999,
+        )
+        with patch("cw.core.plan_amendment.os.name", "nt"):
+            self.assertTrue(_path_snapshot_matches(observed, expected))
+            self.assertFalse(
+                _path_snapshot_matches(
+                    SimpleNamespace(
+                        st_dev=7, st_ino=42, st_size=100, st_mtime_ns=201, st_ctime_ns=999,
+                    ),
+                    expected,
+                )
+            )
+            with self.assertRaises(CwError):
+                _path_snapshot_matches(
+                    SimpleNamespace(
+                        st_dev=7, st_ino=0, st_size=100, st_mtime_ns=200, st_ctime_ns=999,
+                    ),
+                    expected,
+                )
 
     def tree(self) -> dict[str, bytes]:
         return {
