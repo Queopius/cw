@@ -428,12 +428,11 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
             completed = subprocess.run(
                 [
                     "git", "-C", str(canonical_root), "rev-parse",
-                    "--path-format=absolute", flag,
+                    "--path-format=relative", flag,
                 ],
                 cwd=canonical_root,
                 env=environment,
                 capture_output=True,
-                text=True,
                 check=True,
             )
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -441,18 +440,47 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
                 "Unable to resolve Git administrative directory",
                 ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
             ) from exc
-        value = completed.stdout.strip()
+        value = os.fsdecode(completed.stdout.rstrip(b"\r\n"))
         if not value:
             raise CwError("Git repository identity is incoherent", ErrorCode.INTEGRITY_ERROR)
         path = Path(value)
         return path.resolve() if path.is_absolute() else (canonical_root / path).resolve()
 
-    observed_root = query("--show-toplevel")
     try:
-        same_repository_root = os.path.samefile(observed_root, canonical_root)
-    except OSError:
-        same_repository_root = False
-    if not same_repository_root:
+        worktree = subprocess.run(
+            [
+                "git", "-C", str(canonical_root), "rev-parse",
+                "--is-inside-work-tree",
+            ],
+            cwd=canonical_root,
+            env=environment,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise CwError(
+            "Unable to resolve Git repository identity",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    if worktree.stdout.strip() != b"true":
+        raise CwError("Git repository identity is incoherent", ErrorCode.INTEGRITY_ERROR)
+    try:
+        prefix = subprocess.run(
+            ["git", "-C", str(canonical_root), "rev-parse", "--show-prefix"],
+            cwd=canonical_root,
+            env=environment,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise CwError(
+            "Unable to resolve Git repository identity",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    # Git emits a path prefix relative to the worktree root. An empty prefix
+    # proves that the supplied root itself is the worktree root without
+    # decoding and comparing an absolute Unicode path on Windows.
+    if prefix.stdout.rstrip(b"\r\n"):
         raise CwError("Git repository identity is incoherent", ErrorCode.INTEGRITY_ERROR)
     paths = [query("--git-dir"), query("--git-common-dir")]
     snap: dict[str, tuple[str, int, str | None]] = {}
@@ -467,6 +495,94 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
             kind = "symlink" if stat.S_ISLNK(meta.st_mode) else "directory" if stat.S_ISDIR(meta.st_mode) else "file" if stat.S_ISREG(meta.st_mode) else "special"
             snap[f"{base}:{rel}"] = (kind, stat.S_IMODE(meta.st_mode), sha256_file(path) if kind == "file" else None)
     return snap
+
+
+def _namespace_directory_metadata(path: Path) -> os.stat_result:
+    try:
+        metadata = path.lstat()
+    except OSError as exc:
+        raise CwError(
+            "Verification runtime namespace is unavailable",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    is_junction = getattr(path, "is_junction", lambda: False)()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    is_reparse_point = bool(
+        getattr(metadata, "st_file_attributes", 0) & reparse_flag
+    )
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or stat.S_ISLNK(metadata.st_mode)
+        or is_junction
+        or is_reparse_point
+    ):
+        raise CwError(
+            "Verification runtime namespace is unsafe",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
+    return metadata
+
+
+def _diagnostic_temp_parent(root: Path) -> Path:
+    """Resolve the host temp parent and reject project-controlled locations."""
+    try:
+        canonical_root = root.resolve(strict=True)
+        parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise CwError(
+            "Verification diagnostic temp parent is unavailable",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    if not parent.is_dir():
+        raise CwError(
+            "Verification diagnostic temp parent is unsafe",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
+    try:
+        parent.relative_to(canonical_root)
+    except ValueError:
+        return parent
+    raise CwError(
+        "Verification diagnostic temp parent is inside the project",
+        ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+    )
+
+
+def _restore_namespace_timestamps(path: Path, original: os.stat_result) -> None:
+    """Restore a namespace directory only while its filesystem identity holds."""
+    metadata = _namespace_directory_metadata(path)
+    if (metadata.st_dev, metadata.st_ino) != (original.st_dev, original.st_ino):
+        raise CwError(
+            "Verification runtime namespace identity changed",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
+    times = (original.st_atime_ns, original.st_mtime_ns)
+    try:
+        try:
+            os.utime(path, ns=times, follow_symlinks=False)
+        except NotImplementedError:
+            # Some Windows/filesystem combinations cannot request no-follow
+            # utime. Recheck the same directory identity and reject links,
+            # junctions and other reparse points before the portable fallback.
+            metadata = _namespace_directory_metadata(path)
+            if (metadata.st_dev, metadata.st_ino) != (original.st_dev, original.st_ino):
+                raise CwError(
+                    "Verification runtime namespace identity changed",
+                    ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                )
+            os.utime(path, ns=times)
+    except OSError as exc:
+        raise CwError(
+            "Verification runtime namespace timestamps could not be restored",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+            details=redact(str(exc)),
+        ) from exc
+    metadata = _namespace_directory_metadata(path)
+    if (metadata.st_dev, metadata.st_ino) != (original.st_dev, original.st_ino):
+        raise CwError(
+            "Verification runtime namespace identity changed",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
 
 
 def _completion_digest(workflow: Workflow) -> str | None:
@@ -551,11 +667,13 @@ def private_runtime_directory(root: Path, namespace: str):
     initialized = (root / ".cw").is_dir() and not (root / ".cw").is_symlink()
     base = root / ".cw/runtime" if initialized else root / ".cw-adapter-runtime"
     paths = (root, *( (root / ".cw",) if initialized else () ), base, base / namespace)
-    original = {
-        path: (path.stat().st_atime_ns, path.stat().st_mtime_ns)
-        for path in paths
-        if path.exists()
-    }
+    original: dict[Path, os.stat_result] = {}
+    for path in paths:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        original[path] = _namespace_directory_metadata(path)
     parent = _runtime_parent(root, namespace, allow_uninitialized=True)
     runtime = Path(tempfile.mkdtemp(prefix=f"cw-{namespace}-", dir=parent))
     primary_error: BaseException | None = None
@@ -570,26 +688,19 @@ def private_runtime_directory(root: Path, namespace: str):
         cleanup_error: CwError | None = None
         try:
             _cleanup_runtime(runtime)
-            try:
-                parent.rmdir()
-            except OSError:
-                pass
+            if parent not in original:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
             for path in reversed(paths):
                 if path not in original:
                     try:
                         path.rmdir()
                     except OSError:
                         pass
-                elif path.exists():
-                    try:
-                        os.utime(path, ns=original[path], follow_symlinks=False)
-                    except NotImplementedError:
-                        if path.is_symlink():
-                            raise CwError(
-                                "Verification runtime namespace is unsafe",
-                                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
-                            )
-                        os.utime(path, ns=original[path])
+                else:
+                    _restore_namespace_timestamps(path, original[path])
         except OSError as exc:
             cleanup_error = CwError(
                 "Verification runtime namespace cleanup failed",
@@ -1138,15 +1249,36 @@ def doctor_verification_runtime(root: Path) -> list[dict[str, Any]]:
     runtime: Path | None = None
     checks: list[dict[str, Any]] = []
     namespaces = (root / ".cw", root / ".cw/runtime", root / ".cw/runtime/verification")
-    namespace_state = {
-        path: (path.exists(), path.stat().st_atime_ns, path.stat().st_mtime_ns)
-        for path in namespaces
-        if path.exists()
-    }
+    namespace_state: dict[Path, os.stat_result | None] = {}
+    namespace_snapshot_complete = False
     try:
+        for path in namespaces:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                namespace_state[path] = None
+                continue
+            namespace_state[path] = _namespace_directory_metadata(path)
+        namespace_snapshot_complete = True
+        missing_namespaces = [
+            path.relative_to(root).as_posix()
+            for path, metadata in namespace_state.items()
+            if metadata is None
+        ]
+        checks.append(
+            {
+                "name": "Verification runtime namespace",
+                "status": "unknown" if missing_namespaces else "pass",
+                "detail": (
+                    "not provisioned; diagnostic did not create project directories"
+                    if missing_namespaces
+                    else "existing directory chain; no symlinks or reparse points observed"
+                ),
+            }
+        )
         runtime = Path(
             tempfile.mkdtemp(
-                prefix="cw-verification-doctor-", dir=_runtime_parent(root)
+                prefix="cw-verification-doctor-", dir=_diagnostic_temp_parent(root)
             )
         )
         os.chmod(runtime, 0o700)
@@ -1186,7 +1318,11 @@ def doctor_verification_runtime(root: Path) -> list[dict[str, Any]]:
     except (CwError, OSError) as exc:
         checks.append(
             {
-                "name": "Verification runtime",
+                "name": (
+                    "Verification runtime"
+                    if namespace_snapshot_complete
+                    else "Verification runtime namespace"
+                ),
                 "status": "error",
                 "detail": redact(str(exc)),
             }
@@ -1211,13 +1347,43 @@ def doctor_verification_runtime(root: Path) -> list[dict[str, Any]]:
                         "detail": "removed",
                     }
                 )
-        for path in reversed(namespaces):
-            existed = namespace_state.get(path)
-            if existed is None:
+        namespace_changes: list[str] = []
+        if namespace_snapshot_complete:
+            for path, original in namespace_state.items():
                 try:
-                    path.rmdir()
+                    current = path.lstat()
+                except FileNotFoundError:
+                    if original is not None:
+                        namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
                 except OSError:
-                    pass
-            elif path.exists():
-                os.utime(path, ns=(existed[1], existed[2]), follow_symlinks=False)
+                    namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
+                if original is None:
+                    namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
+                try:
+                    current = _namespace_directory_metadata(path)
+                except CwError:
+                    namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
+                if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+                    namespace_changes.append(path.relative_to(root).as_posix())
+        if namespace_changes:
+            checks.append(
+                {
+                    "name": "Verification runtime namespace stability",
+                    "status": "error",
+                    "detail": "identity or presence changed during diagnostic: "
+                    + ", ".join(namespace_changes),
+                }
+            )
+        elif namespace_snapshot_complete:
+            checks.append(
+                {
+                    "name": "Verification runtime namespace stability",
+                    "status": "pass",
+                    "detail": "project namespace remained unchanged",
+                }
+            )
     return checks

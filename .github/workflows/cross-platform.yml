@@ -45,6 +45,7 @@ jobs:
       - name: Run native platform and fake-Codex contract tests
         run: python -m unittest tests.test_platform tests.test_fake_codex
       - name: Run platform-neutral MCP stdio and controlled-action contract tests
+        shell: bash
         env:
           CW_TEST_GIT_MARKETPLACE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
