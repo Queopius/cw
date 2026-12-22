@@ -18,6 +18,7 @@ from cw.adapters.result import CodexResult
 from cw.agents.reviewer import reviewer_prompt, run_review
 from cw.checks.review_evidence import SemanticReviewEvidenceBundle
 from cw.checks.verification import (
+    _CURRENT_RUNTIME_ENV,
     _LEGACY_PRIVATE_ENV,
     VerificationExecutor,
     _cleanup_runtime,
@@ -197,6 +198,57 @@ class VerificationExecutorTests(unittest.TestCase):
         self.assertTrue(all(not Path(value).exists() for value in captured.values()))
         serialized = json.dumps(validation.receipt)
         self.assertTrue(all(value not in serialized for value in captured.values()))
+
+    def test_runtime_environment_reuses_existing_rustup_home_without_exposing_host_home(self) -> None:
+        with tempfile.TemporaryDirectory() as host_home, tempfile.TemporaryDirectory() as runtime_root:
+            rustup_home = Path(host_home) / ".rustup"
+            rustup_home.mkdir()
+            runtime = Path(runtime_root)
+            with patch.dict(os.environ, {"HOME": host_home}, clear=True):
+                environment = _runtime_environment(runtime)
+
+        self.assertEqual(str(rustup_home), environment["RUSTUP_HOME"])
+        self.assertEqual(str(runtime / "home"), environment["HOME"])
+        self.assertNotEqual(host_home, environment["HOME"])
+
+    def test_runtime_environment_rejects_symlinked_rustup_home(self) -> None:
+        with tempfile.TemporaryDirectory() as host_home, tempfile.TemporaryDirectory() as runtime_root:
+            rustup_target = Path(host_home) / "rustup-target"
+            rustup_target.mkdir()
+            rustup_link = Path(host_home) / ".rustup"
+            rustup_link.symlink_to(rustup_target, target_is_directory=True)
+            runtime = Path(runtime_root)
+            with patch.dict(
+                os.environ,
+                {"HOME": host_home, "RUSTUP_HOME": str(rustup_link)},
+                clear=True,
+            ):
+                environment = _runtime_environment(runtime)
+
+        self.assertNotIn("RUSTUP_HOME", environment)
+        self.assertEqual(str(runtime / "home"), environment["HOME"])
+
+    def test_receipt_accepts_isolated_runtime_with_reused_rustup_home(self) -> None:
+        validation = VerificationExecutor().execute(
+            self.repo.root, self.workflow, self.phase
+        )
+        self.assertTrue(validation.passed, (validation.errors, validation.checks))
+        reference = validation.receipt["reference"]
+        path = self.repo.root / reference
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["runtime"]["environment"] = list(_CURRENT_RUNTIME_ENV)
+        payload["receipt_sha256"] = _receipt_digest(payload)
+        atomic_json(path, payload)
+
+        validated = validate_verification_receipt(
+            self.repo.root,
+            self.workflow,
+            self.phase,
+            reference,
+            sha256_file(path),
+        )
+
+        self.assertEqual(list(_CURRENT_RUNTIME_ENV), validated["runtime"]["environment"])
 
     def test_timeout_and_process_infrastructure_are_structured(self) -> None:
         import subprocess

@@ -47,6 +47,8 @@ _LARAVEL_CACHE_ENV = (
     "APP_ROUTES_CACHE", "APP_SERVICES_CACHE",
 )
 _PRIVATE_ENV = (*_LEGACY_PRIVATE_ENV, *_LARAVEL_CACHE_ENV)
+_RUSTUP_HOME_ENV = "RUSTUP_HOME"
+_CURRENT_RUNTIME_ENV = (*_PRIVATE_ENV, _RUSTUP_HOME_ENV)
 _EPHEMERAL_CACHE_PREFIXES = (".phpunit.cache", ".phpstan.cache")
 _EMPTY_EPHEMERAL_CACHE_DIRECTORIES = ("node_modules/.vite-temp",)
 _EPHEMERAL_CACHE_FILES = {
@@ -143,6 +145,23 @@ def _runtime_environment(
         "COMSPEC",
     }
     environment = {key: value for key, value in os.environ.items() if key in allowed}
+    raw_rustup_home = os.environ.get(_RUSTUP_HOME_ENV)
+    if raw_rustup_home is None:
+        host_home = os.environ.get("HOME")
+        if not host_home:
+            try:
+                host_home = str(Path.home())
+            except RuntimeError:
+                host_home = ""
+        if host_home:
+            raw_rustup_home = str(Path(host_home) / ".rustup")
+    if raw_rustup_home:
+        rustup_home = Path(raw_rustup_home)
+        try:
+            if rustup_home.is_absolute() and not rustup_home.is_symlink() and rustup_home.is_dir():
+                environment[_RUSTUP_HOME_ENV] = str(rustup_home.resolve(strict=True))
+        except (OSError, RuntimeError):
+            pass
     path_root = project_root if project_root is not None else Path.cwd()
     environment["PATH"] = search_path or normalize_executable_search_path(
         path_root, os.environ.get("PATH"),
@@ -739,7 +758,9 @@ def validate_verification_receipt(
         or runtime.get("private") is not True
         or runtime.get("cache_isolated") is not True
         or runtime.get("environment")
-        not in (list(_LEGACY_PRIVATE_ENV), list(_PRIVATE_ENV))
+        not in (
+            list(_LEGACY_PRIVATE_ENV), list(_PRIVATE_ENV), list(_CURRENT_RUNTIME_ENV),
+        )
     ):
         raise CwError(
             "Verification receipt preflight is invalid", ErrorCode.INTEGRITY_ERROR
@@ -1037,7 +1058,10 @@ class VerificationExecutor:
                     "id": runtime_id,
                     "private": True,
                     "cache_isolated": True,
-                    "environment": list(_PRIVATE_ENV),
+                    "environment": [
+                        *list(_PRIVATE_ENV),
+                        *([_RUSTUP_HOME_ENV] if _RUSTUP_HOME_ENV in environment else []),
+                    ],
                 },
                 "result": "PASSED",
             }

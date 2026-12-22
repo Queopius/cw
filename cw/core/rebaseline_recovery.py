@@ -200,19 +200,24 @@ def _validate_recovery_backup(
     request: dict[str, Any],
 ) -> None:
     review_name = Path(str(request["review_reference"])).name
+    backup_workflow_path = safe_file(
+        backup / "phases.yaml", "Recovery backup workflow", required=True,
+    )
+    backup_workflow = workflow_from_document(root, _read_document(backup_workflow_path))
+    try:
+        phase_index = backup_workflow.index(str(request["phase"]))
+    except KeyError as exc:
+        raise CwError("Recovery phase is absent from its backup workflow", ErrorCode.PLAN_REVISION_INVALID) from exc
+    prior_phases = backup_workflow.phases[:phase_index]
+    prior_gate_names = {f"{phase.id}.approved.json" for phase in prior_phases}
     expected_entries = {
         "state.json",
         "phases.yaml",
         "reviews/",
         f"reviews/{review_name}",
         "gates/",
+        *(f"gates/{name}" for name in prior_gate_names),
     }
-    live_gates = safe_directory(root / ".cw/gates", ".cw/gates")
-    for gate in sorted(live_gates.iterdir()):
-        metadata = gate.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-            raise CwError("Recovery gate inventory is unsafe", ErrorCode.INVALID_GATE)
-        expected_entries.add(f"gates/{gate.name}")
     observed_entries: set[str] = set()
     for entry in sorted(backup.rglob("*")):
         metadata = entry.lstat()
@@ -223,11 +228,23 @@ def _validate_recovery_backup(
             observed_entries.add(relative)
         else:
             raise CwError("Recovery backup contains an unsafe entry", ErrorCode.PLAN_REVISION_INVALID)
-    backup_gates = safe_directory(backup / "gates", "Recovery backup gates")
+    safe_directory(backup / "gates", "Recovery backup gates")
+    prior_gate_reference = (
+        gate_path(root, prior_phases[-1].id).relative_to(root).as_posix()
+        if prior_phases else None
+    )
+    if request.get("prior_gate_reference") != prior_gate_reference:
+        raise CwError("Recovery prior gate identity changed", ErrorCode.PLAN_REVISION_INVALID)
+    if prior_gate_reference is not None:
+        prior_gate = safe_file(
+            backup / "gates" / Path(prior_gate_reference).name,
+            "Recovery backup prior gate",
+            required=True,
+        )
+        if sha256_file(prior_gate) != request.get("prior_gate_sha256"):
+            raise CwError("Recovery backup prior gate changed", ErrorCode.PLAN_REVISION_INVALID)
     if (
         observed_entries != expected_entries
-        or _directory_digest(backup_gates, "Recovery backup gates")
-        != _directory_digest(live_gates, "Current recovery gates")
         or sha256_file(safe_file(
             backup / "reviews" / review_name,
             "Recovery backup review",
