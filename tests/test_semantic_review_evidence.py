@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import unittest
 from dataclasses import FrozenInstanceError, replace
@@ -121,6 +122,62 @@ class SemanticReviewEvidenceBundleTests(unittest.TestCase):
         payload = bundle.to_dict()
         self.assertEqual("Additional reviewed context.\n", payload["observed_changes"][0]["content"])
         self.assertIn("docs/extra.md", bundle.artifact_paths)
+
+    def test_supplemental_non_utf8_file_is_losslessly_bundled_without_text_claims(self) -> None:
+        extra = self.repo.root / "docs" / "icon.png"
+        raw = b"\x89PNG\r\n\x1a\n\x00fixture-bytes\xff"
+        extra.write_bytes(raw)
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        bundle = build_semantic_review_evidence_bundle(
+            self.repo.root,
+            self.repo.workflow,
+            phase,
+            readiness,
+            reference,
+            receipt,
+            observed_changes=[{
+                "path": "docs/icon.png",
+                "kind": "added",
+                "sha256": sha256_file(extra),
+            }],
+        )
+
+        payload = bundle.to_dict()
+        self.assertEqual([], payload["observed_changes"])
+        binary = payload["binary_observed_changes"][0]
+        self.assertEqual("docs/icon.png", binary["path"])
+        self.assertEqual("base64", binary["content_encoding"])
+        self.assertEqual(len(raw), binary["size_bytes"])
+        self.assertEqual(sha256_file(extra), binary["sha256"])
+        self.assertEqual(raw, base64.b64decode(binary["content_base64"], validate=True))
+        self.assertTrue(payload["binary_observed_change_content_format"]["content_is_lossless"])
+        self.assertIn("docs/icon.png", bundle.artifact_paths)
+        self.assertIn("not readable artifact text", reviewer_prompt(bundle))
+
+    def test_non_utf8_supplemental_secret_like_bytes_are_rejected(self) -> None:
+        extra = self.repo.root / "docs" / "icon.png"
+        extra.write_bytes(b"\x89PNG\r\napi_key = local-private-value\xff")
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        with self.assertRaises(CwError) as raised:
+            build_semantic_review_evidence_bundle(
+                self.repo.root,
+                self.repo.workflow,
+                phase,
+                readiness,
+                reference,
+                receipt,
+                observed_changes=[{
+                    "path": "docs/icon.png",
+                    "kind": "added",
+                    "sha256": sha256_file(extra),
+                }],
+            )
+
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, raised.exception.code)
+        self.assertIn("supplemental_content_requires_redaction", raised.exception.details)
+        self.assertNotIn("local-private-value", raised.exception.details)
 
     def test_malformed_hierarchical_reference_fails_closed(self) -> None:
         extra = self.repo.root / "docs" / "extra.md"

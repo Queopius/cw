@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -387,7 +388,8 @@ def build_semantic_review_evidence_bundle(
             }
         )
 
-    supplemental: list[dict[str, Any]] = []
+    supplemental: list[dict[str, Any] | list[Any]] = []
+    binary_supplemental: list[dict[str, Any]] = []
     supplemental_paths: list[str] = []
     content_references = candidate_content_references or []
     if not isinstance(content_references, list) or len(content_references) > 1:
@@ -510,7 +512,27 @@ def build_semantic_review_evidence_bundle(
         total_bytes += len(raw)
         if total_bytes > max_total_bytes:
             raise _unavailable("global_size_limit")
-        normalized = _normalize_text(raw, artifact=path)
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # Supplemental review files may be legitimate binary assets. Keep
+            # their complete raw bytes in the bounded bundle without pretending
+            # they are text; the digest remains over the original bytes.
+            probe = raw.decode("utf-8", errors="ignore")
+            if redact(probe) != probe:
+                raise _unavailable("supplemental_content_requires_redaction", artifact=path)
+            binary_supplemental.append({
+                "path": path,
+                "kind": kind,
+                "sha256": expected_sha256,
+                "size_bytes": len(raw),
+                "content_encoding": "base64",
+                "content_base64": base64.b64encode(raw).decode("ascii"),
+                "sha256_basis": "raw_file_bytes",
+            })
+            supplemental_paths.append(path)
+            continue
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
         if redact(normalized) != normalized:
             raise _unavailable("supplemental_content_requires_redaction", artifact=path)
         if content_references:
@@ -692,6 +714,17 @@ def build_semantic_review_evidence_bundle(
         # deliberately omits dependency file contents and reports that semantic
         # coverage boundary above.
         payload["candidate_content_references"] = content_references
+    if binary_supplemental:
+        payload["binary_observed_changes"] = binary_supplemental
+        payload["binary_observed_change_content_format"] = {
+            "content_encoding": "base64",
+            "content_is_lossless": True,
+            "sha256_basis": "raw_file_bytes",
+            "review_limit": (
+                "base64 is transport for exact bytes, not readable text; do not make visual or "
+                "semantic claims that are not supported by other evidence"
+            ),
+        }
     canonical_json = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )

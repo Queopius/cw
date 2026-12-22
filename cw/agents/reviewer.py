@@ -64,6 +64,11 @@ SECURITY BOUNDARY:
   digest of raw file bytes. A null record hash is used only for files covered
   by the exact hierarchical reference root digest; Core verified those raw
   bytes against that reference before building this bundle.
+- When present, `binary_observed_changes` carries supplemental non-UTF-8 files
+  losslessly as base64. Its SHA-256 is over the original raw bytes. Base64 is a
+  transport encoding, not readable artifact text; do not infer visual or
+  semantic properties from it. Mark any criterion requiring such inspection
+  UNKNOWN unless other included evidence establishes it.
 - The validated Verification Receipt is authoritative for command argv, exit
   status, and output digests.
 - Do not rerun or reinterpret deterministic command execution.
