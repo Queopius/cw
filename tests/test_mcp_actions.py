@@ -9,6 +9,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from cw.adapters.mcp import MCPRuntime, RuntimeConfig
 from cw.agents.reviewer import run_review
@@ -83,6 +84,67 @@ class MCPControlledActionTests(unittest.TestCase):
             poll += 1
             time.sleep(0.01)
         self.fail(f"operation did not finish: {operation_id}")
+
+    def test_operation_status_serializes_with_terminal_supervisor_write(self) -> None:
+        supervisor = self.runtime.application._operations
+        write_started = threading.Event()
+        release_write = threading.Event()
+        poll_started = threading.Event()
+        poll_returned = threading.Event()
+        observed: list[object] = []
+        original_write = supervisor._write
+        original_load = supervisor._load
+
+        def hold_terminal_write(project, record) -> None:
+            if record["status"] == "SUCCEEDED":
+                write_started.set()
+                if not release_write.wait(2):
+                    raise RuntimeError("fixture did not release terminal record write")
+            original_write(project, record)
+
+        def reject_read_during_replace(project, operation_id: str):
+            if write_started.is_set() and not release_write.is_set():
+                raise PermissionError("fixture Windows sharing violation")
+            return original_load(project, operation_id)
+
+        def read_status() -> None:
+            poll_started.set()
+            observed.append(self.call(
+                "cw_operation_status",
+                operation_id="poll-status-race",
+                target_operation_id="status-race",
+            ))
+            poll_returned.set()
+
+        request = OperationContext(
+            "status-race", self.runtime.config.actor, "phase.start",
+        )
+        try:
+            with (
+                patch.object(supervisor, "_write", side_effect=hold_terminal_write),
+                patch.object(supervisor, "_load", side_effect=reject_read_during_replace),
+            ):
+                supervisor.submit(
+                    self.runtime.application.open_project(self.repo.root),
+                    request,
+                    operation="phase.start",
+                    capability="phase.start",
+                    phase="01-phase-1",
+                    payload={},
+                    executor=lambda: {"started": True},
+                )
+                self.assertTrue(write_started.wait(2), "operation did not reach terminal write")
+                poller = threading.Thread(target=read_status, name="operation-status-race")
+                poller.start()
+                self.assertTrue(poll_started.wait(1))
+                self.assertFalse(poll_returned.wait(0.05))
+                release_write.set()
+                self.assertTrue(poll_returned.wait(2), "status poll did not resume after write")
+                poller.join(timeout=1)
+                self.assertFalse(poller.is_alive())
+            self.assertEqual("SUCCEEDED", observed[0]["status"], observed[0])
+        finally:
+            release_write.set()
 
     def test_fake_codex_controlled_flow_creates_gate_only_through_supervisor(self) -> None:
         started = self.call("cw_phase_start", operation_id="phase-start-1")
