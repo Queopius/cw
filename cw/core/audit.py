@@ -984,10 +984,25 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
     if adoption_directory.exists() or adoption_directory.is_symlink():
         if adoption_directory.is_symlink() or not adoption_directory.is_dir():
             raise CwError("Candidate adoption receipt directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        from .governed_content_references import (
+            REFERENCES as CONTENT_REFERENCES,
+            REFERENCE_PROPOSALS as CONTENT_REFERENCE_PROPOSALS,
+            audit_content_reference_storage,
+        )
+
+        content_reference_directories = {
+            CONTENT_REFERENCES.rsplit("/", 1)[-1],
+            CONTENT_REFERENCE_PROPOSALS.rsplit("/", 1)[-1],
+        }
         for entry in adoption_directory.iterdir():
+            if entry.name in content_reference_directories:
+                if entry.is_symlink() or not entry.is_dir():
+                    raise CwError("Governed content reference directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+                continue
             reference = entry.relative_to(root).as_posix()
             if entry.is_symlink() or not entry.is_file() or entry.suffix != ".json" or reference not in adoption_references:
                 raise CwError("Unexpected or unreferenced candidate adoption receipt", ErrorCode.INTEGRITY_ERROR)
+        audit_content_reference_storage(root)
     proposal_directory = root / ".cw/adoption-proposals"
     if proposal_directory.exists() or proposal_directory.is_symlink():
         if proposal_directory.is_symlink() or not proposal_directory.is_dir():

@@ -1023,6 +1023,28 @@ def show_governed_content_reference(root: Path, reference_id: str) -> dict[str, 
     }
 
 
+def audit_content_reference_storage(root: Path) -> None:
+    """Validate persisted reference proposals and records without granting authority."""
+    for relative, directory_name, identifier_pattern, reader in (
+        (REFERENCE_PROPOSALS, "proposal", _PROPOSAL_ID, _read_proposal),
+        (REFERENCES, "reference", _REFERENCE_ID, _read_record),
+    ):
+        path = root / relative
+        if not path.exists() and not path.is_symlink():
+            continue
+        directory = safe_directory(path, relative)
+        for entry in directory.iterdir():
+            if (
+                entry.is_symlink() or not entry.is_file() or entry.suffix != ".json"
+                or identifier_pattern.fullmatch(entry.stem) is None
+            ):
+                raise CwError(
+                    f"Unexpected governed content {directory_name} entry: {entry.name}",
+                    ErrorCode.INTEGRITY_ERROR,
+                )
+            reader(root, entry.stem)
+
+
 def load_current_governed_content_reference(
     root: Path, reference_id: str, *, project_id: str, phase_id: str,
     workflow_sha256: str, plan_revision_id: str, plan_revision_sha256: str,

@@ -27,6 +27,13 @@ The Cargo configuration path is still the explicit project-root
 `.cargo/config.toml`. All metadata paths must already be in the approved phase
 scope; the vendor directory must already have the exact recursive review path
 `<vendor_path>/**`. The operation cannot amend the plan or add paths.
+The supported manifest subset includes package `description` and `authors`,
+`[lib]` `name` and `crate-type`, and dependency inline tables containing only
+`version` and `features`. Other target, workspace, source, or dependency fields
+remain unsupported and fail closed.
+Cargo vendor checksum files may omit `$comment` or use Cargo's exact generated
+non-security warning. Other checksum metadata fields or comment values remain
+unsupported and fail closed; this marker is not authentication evidence.
 
 ## Propose and inspect
 

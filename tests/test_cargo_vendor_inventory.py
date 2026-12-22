@@ -115,6 +115,71 @@ class CargoVendorInventoryTests(unittest.TestCase):
         self.assertEqual("NOT_ASSESSED", result["trust"]["provenance"])
         self.assertEqual("UNKNOWN", result["trust"]["offline_closure"])
 
+    def test_tauri_library_and_version_features_manifest_matches_exact_vendor(self) -> None:
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "fixture"\nversion = "1.0.0"\n'
+            'description = "Tauri manifest fixture"\nauthors = ["CW Test"]\nedition = "2021"\n\n'
+            '[lib]\nname = "fixture_lib"\ncrate-type = ["staticlib", "cdylib", "rlib"]\n\n'
+            '[build-dependencies]\nserde = { version = "1.0", features = [] }\n\n'
+            '[dependencies]\nserde = { version = "1.0", features = ["derive"] }\n\n'
+            '[dev-dependencies]\nserde = { version = "1.0", features = ["test"] }\n',
+            encoding="utf-8",
+        )
+
+        result = self.verify()
+
+        self.assertEqual("COMPLETE", result["status"])
+        self.assertEqual("MATCHED", result["metadata_status"])
+        self.assertEqual("MATCHED_TO_SCANNED_BYTES", result["checksum_coverage"])
+
+    def test_cargo_generated_vendor_checksum_comment_is_supported(self) -> None:
+        checksum_path = self.root / "vendor/serde-1.0.0/.cargo-checksum.json"
+        checksum = json.loads(checksum_path.read_text(encoding="utf-8"))
+        checksum["$comment"] = cargo._CARGO_VENDOR_COMMENT
+        checksum_path.write_text(json.dumps(checksum, sort_keys=True), encoding="utf-8")
+
+        result = self.verify()
+
+        self.assertEqual("COMPLETE", result["status"])
+        self.assertEqual("MATCHED_TO_SCANNED_BYTES", result["checksum_coverage"])
+
+    def test_vendor_checksum_comment_and_extra_fields_remain_strict(self) -> None:
+        checksum_path = self.root / "vendor/serde-1.0.0/.cargo-checksum.json"
+        original = json.loads(checksum_path.read_text(encoding="utf-8"))
+        for field, value in (("$comment", "unrecognized comment"), ("generated_by", "cargo")):
+            with self.subTest(field=field):
+                checksum = {**original, field: value}
+                checksum_path.write_text(json.dumps(checksum), encoding="utf-8")
+                result = self.verify()
+                self.assertEqual("INCOMPLETE", result["status"])
+                self.assertIn("vendor_checksum_package_or_shape_mismatch", result["diagnostics"])
+
+    def test_tauri_manifest_extension_rejects_unmodeled_fields_and_dependency_sources(self) -> None:
+        unsupported_manifests = (
+            '[package]\nname = "fixture"\nversion = "1.0.0"\n'
+            '[lib]\npath = "src/lib.rs"\n',
+            '[package]\nname = "fixture"\nversion = "1.0.0"\n'
+            '[dependencies]\nserde = { version = "1.0", path = "../serde" }\n',
+            '[package]\nname = "fixture"\nversion = "1.0.0"\n'
+            '[dependencies]\nserde = { version = "1.0", features = [{ name = "derive" }] }\n',
+        )
+        for manifest in unsupported_manifests:
+            with self.subTest(manifest=manifest):
+                (self.root / "Cargo.toml").write_text(manifest, encoding="utf-8")
+                reference, entries = self.prepare_reference()
+                result = self.verify(reference, entries)
+                self.assertEqual("UNSUPPORTED", result["status"])
+
+    def test_dependency_version_string_remains_supported(self) -> None:
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "fixture"\nversion = "1.0.0"\n'
+            '[dependencies]\nserde = "^1.0"\n', encoding="utf-8",
+        )
+
+        result = self.verify()
+
+        self.assertEqual("COMPLETE", result["status"])
+
     def test_nested_manifest_and_lock_are_supported_when_explicit_and_co_located(self) -> None:
         nested = self.root / "src-tauri"
         nested.mkdir()

@@ -45,6 +45,23 @@ class GovernedReferenceRepo:
         phase = document["phases"][0]
         phase["artifacts"].extend(["Cargo.toml", "Cargo.lock", ".cargo/config.toml"])
         phase["review_paths"].extend(["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "vendor/**"])
+        requirement_ids = [f"DESKTOP_{index:02d}" for index in range(1, 12)]
+        phase["completion_requirements"] = requirement_ids
+        document["completion_target"] = {
+            "id": "desktop-reference-fixture",
+            "name": "Desktop reference recovery fixture",
+            "description": "Preserve the blocking acceptance contract while adopting existing work.",
+            "target_type": "desktop-recovery",
+            "requirements": [
+                {
+                    "id": requirement_id,
+                    "description": f"Blocking Desktop recovery requirement {index} remains unchanged.",
+                    "severity": "blocking",
+                    "evidence_expectations": [f"Evidence for Desktop requirement {index} is preserved."],
+                }
+                for index, requirement_id in enumerate(requirement_ids, start=1)
+            ],
+        }
         write_workflow(self.root / ".codex/workflow/phases.yaml", document)
         self.workflow = load_workflow(self.root)
         bind_plan(self.root, load_state(self.root), self.workflow)
@@ -53,63 +70,61 @@ class GovernedReferenceRepo:
         self.reference_document = self._reference_document()
 
     def _write_project(self) -> None:
-        self.package_specs = [("serde", "1.0.0", self.package_checksum)]
+        self.package_specs = [
+            ("serde", "1.0.0", self.package_checksum),
+            ("tauri", "2.0.0", "b" * 64),
+            ("tauri-build", "2.0.0", "c" * 64),
+        ]
         (self.root / ".cargo").mkdir()
         (self.root / ".cargo/config.toml").write_text(
             '[source.crates-io]\nreplace-with = "vendored-sources"\n'
             '[source.vendored-sources]\ndirectory = "vendor"\n', encoding="utf-8",
         )
-        (self.root / "Cargo.toml").write_text(
-            '[package]\nname = "fixture"\nversion = "1.0.0"\nedition = "2021"\n'
-            '[dependencies]\nserde = "1.0"\n', encoding="utf-8",
-        )
-        (self.root / "Cargo.lock").write_text(
-            'version = 4\n\n[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
-            'dependencies = ["serde 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"]\n\n'
-            '[[package]]\nname = "serde"\nversion = "1.0.0"\n'
-            f'source = "{self.registry}"\nchecksum = "{self.package_checksum}"\n', encoding="utf-8",
-        )
-        package = self.root / "vendor/serde-1.0.0"
-        (package / "src").mkdir(parents=True)
-        file_path = package / "src/lib.rs"
-        file_path.write_text("pub fn fixture() {}\n", encoding="utf-8")
-        file_digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
-        (package / ".cargo-checksum.json").write_text(
-            json.dumps({"package": self.package_checksum, "files": {"src/lib.rs": file_digest}}, sort_keys=True),
-            encoding="utf-8",
-        )
 
-    def _reference_document(self) -> dict[str, object]:
-        self.root.joinpath("Cargo.toml").write_text(
-            "[package]\nname = \"fixture\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\n"
-            + "".join(f'{name} = "{version.split(".")[0]}.0"\n' for name, version, _ in self.package_specs),
+        self._write_cargo_manifest_and_lock()
+
+    def _write_cargo_manifest_and_lock(self) -> None:
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "fixture"\nversion = "1.0.0"\n'
+            'description = "Tauri-shaped governed reference fixture"\n'
+            'authors = ["CW Test"]\nedition = "2021"\n\n'
+            '[lib]\nname = "fixture_lib"\ncrate-type = ["staticlib", "cdylib", "rlib"]\n\n'
+            '[build-dependencies]\ntauri-build = { version = "2", features = [] }\n\n'
+            '[dependencies]\nserde = { version = "1.0", features = ["derive"] }\n'
+            'tauri = { version = "2", features = [] }\n\n'
+            '[dev-dependencies]\ntauri = { version = "2", features = ["test"] }\n',
             encoding="utf-8",
+        )
+        root_dependencies = ", ".join(
+            f'"{name} {version} ({self.registry})"'
+            for name, version, _ in self.package_specs
         )
         dependency_lines = "".join(
             f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
             f'source = "{self.registry}"\nchecksum = "{checksum}"\n'
             for name, version, checksum in self.package_specs
         )
-        root_dependencies = ", ".join(
-            f'"{name} {version} ({self.registry})"'
-            for name, version, _ in self.package_specs
-        )
-        self.root.joinpath("Cargo.lock").write_text(
-            f'version = 4\n\n[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
-            f"dependencies = [{root_dependencies}]\n{dependency_lines}",
-            encoding="utf-8",
+        (self.root / "Cargo.lock").write_text(
+            'version = 4\n\n[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
+            f"dependencies = [{root_dependencies}]\n{dependency_lines}", encoding="utf-8",
         )
         for name, version, checksum in self.package_specs:
-            package_root = self.root / f"vendor/{name}-{version}"
+            package = self.root / f"vendor/{name}-{version}"
+            (package / "src").mkdir(parents=True, exist_ok=True)
+            file_path = package / "src/lib.rs"
+            file_path.write_text(f"pub fn {name.replace('-', '_')}_fixture() {{}}\n", encoding="utf-8")
             package_files = {
-                path.relative_to(package_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in sorted(package_root.rglob("*"))
+                path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(package.rglob("*"))
                 if path.is_file() and path.name != ".cargo-checksum.json"
             }
-            (package_root / ".cargo-checksum.json").write_text(
+            (package / ".cargo-checksum.json").write_text(
                 json.dumps({"package": checksum, "files": package_files}, sort_keys=True),
                 encoding="utf-8",
             )
+
+    def _reference_document(self) -> dict[str, object]:
+        self._write_cargo_manifest_and_lock()
         vendor_root = self.root / "vendor"
         entries = []
         inventory = inventory_content_tree(vendor_root, root_reference="vendor", entry_sink=entries.append)
@@ -262,6 +277,75 @@ def test_apply_requires_exact_human_authorization_and_creates_receipt_without_ga
             scope=reference["context"]["scope"],
         )
         assert loaded["reference_id"] == applied["reference_id"]
+    finally:
+        repo.close()
+
+
+def test_history_audit_accepts_pending_and_applied_governed_reference_evidence() -> None:
+    from cw.core.audit import audit_history
+    from cw.core.state import load_state
+
+    repo = GovernedReferenceRepo()
+    try:
+        proposal = repo.propose()
+        initial_events = len(load_state(repo.root)["history"])
+        pending_audit = audit_history(repo.root, repo.workflow, load_state(repo.root))
+        assert pending_audit["events"] == initial_events
+
+        applied = governed.apply_content_reference_proposal(
+            repo.root, proposal["proposal_id"], proposal["proposal_sha256"], repo.authorize(proposal),
+        )
+        assert applied["status"] == "AUTHORIZED_REFERENCE"
+        audit = audit_history(repo.root, repo.workflow, load_state(repo.root))
+        assert audit["events"] == initial_events
+    finally:
+        repo.close()
+
+
+def test_history_audit_rejects_tampered_or_orphaned_reference_receipts() -> None:
+    from cw.core.audit import audit_history
+    from cw.core.state import load_state
+
+    repo = GovernedReferenceRepo()
+    try:
+        applied = repo.apply_reference()
+        reference_path = repo.root / governed.REFERENCES / f"{applied['reference_id']}.json"
+        record = json.loads(reference_path.read_text(encoding="utf-8"))
+        record["receipt"]["authority_effect"] = "acceptance"
+        reference_path.write_text(json.dumps(record), encoding="utf-8")
+        with pytest.raises(CwError) as tampered:
+            audit_history(repo.root, repo.workflow, load_state(repo.root))
+        assert tampered.value.code is ErrorCode.INTEGRITY_ERROR
+
+        # A fresh fixture proves that deleting the exact source proposal cannot
+        # leave an apparently valid, orphaned governed reference.
+    finally:
+        repo.close()
+
+    repo = GovernedReferenceRepo()
+    try:
+        applied = repo.apply_reference()
+        proposal_id = "gcrp-" + applied["reference_id"].removeprefix("gcr-")
+        proposal_path = repo.root / governed.REFERENCE_PROPOSALS / f"{proposal_id}.json"
+        proposal_path.unlink()
+        with pytest.raises(CwError) as orphaned:
+            audit_history(repo.root, repo.workflow, load_state(repo.root))
+        assert orphaned.value.code in {ErrorCode.INTEGRITY_ERROR, ErrorCode.SCHEMA_VALIDATION_ERROR}
+    finally:
+        repo.close()
+
+
+def test_history_audit_rejects_unknown_adoption_subdirectories() -> None:
+    from cw.core.audit import audit_history
+    from cw.core.state import load_state
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.apply_reference()
+        (repo.root / ".cw/adoptions/unexpected").mkdir()
+        with pytest.raises(CwError) as unknown:
+            audit_history(repo.root, repo.workflow, load_state(repo.root))
+        assert unknown.value.code is ErrorCode.INTEGRITY_ERROR
     finally:
         repo.close()
 
@@ -691,10 +775,15 @@ def test_hierarchical_reference_adoption_preserves_full_reviewer_content(monkeyp
     from cw.adapters.codex import CodexAdapter
     from cw.agents.reviewer import run_review
     from cw.checks.deterministic import validate_phase
+    from cw.core.audit import audit_history
+    from cw.core.completion import contract_hash
     from tests.helpers import FakeAdapter, result
 
     repo = GovernedReferenceRepo()
     try:
+        original_contract_hash = contract_hash(repo.workflow.completion_target)
+        assert len(repo.workflow.completion_target.requirements) == 11
+        assert all(item.severity.value == "blocking" for item in repo.workflow.completion_target.requirements)
         repo.repo.artifact()
         _stage_candidate_tree(repo)
         reference = repo.apply_reference()
@@ -733,10 +822,16 @@ def test_hierarchical_reference_adoption_preserves_full_reviewer_content(monkeyp
         )
         assert report["decision"] == "APPROVE"
         assert "vendor/serde-1.0.0/src/lib.rs" in reviewer.prompt
-        assert "pub fn fixture() {}" in reviewer.prompt
+        assert "pub fn serde_fixture() {}" in reviewer.prompt
         assert "candidate_content_references" in reviewer.prompt
         assert "authenticity" in reviewer.prompt and "NOT_ASSESSED" in reviewer.prompt
         assert adoption["gate_created"] is False
+        audit = audit_history(repo.root, load_workflow(repo.root), load_state(repo.root))
+        assert audit["artifact_adoptions"] == 1
+        current_contract = load_workflow(repo.root).completion_target
+        assert len(current_contract.requirements) == 11
+        assert all(item.severity.value == "blocking" for item in current_contract.requirements)
+        assert contract_hash(current_contract) == original_contract_hash
     finally:
         repo.close()
 
@@ -784,7 +879,7 @@ def test_hierarchical_adoption_exceeds_flat_entry_limit_without_losing_file_deta
         proposal, adoption = _adopt_with_reference(repo, reference["reference_id"])
         inventory = proposal["inventory"]
         summary = inventory["content_references"][0]
-        assert summary["file_count"] == 20_005  # source entries, checksum files, and one large file.
+        assert summary["file_count"] == 20_010  # source entries, four package checksum files, and one large file.
         assert summary["entry_count"] > 20_000
         assert summary["inventory_status"] == "COMPLETE"
         assert summary["review_representation"] == "governed-hierarchical"

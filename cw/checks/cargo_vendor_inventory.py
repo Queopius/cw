@@ -36,8 +36,15 @@ except ImportError:  # Python 3.10 has no stdlib TOML parser.
 CARGO_VENDOR_SCHEMA = "cw.cargo-vendor-inventory.v1"
 CARGO_REFERENCE_SCHEMA = "cw.cargo-vendor-reference.v1"
 _LOCK_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+_CARGO_VENDOR_COMMENT = (
+    "This file only protects against accidental modifications. It is not a security mechanism and "
+    "does not protect against malicious changes."
+)
 _CHECKSUM = re.compile(r"[0-9a-f]{64}")
 _PACKAGE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_FEATURE_REFERENCE = re.compile(
+    r"(?:[A-Za-z0-9_-]+|dep:[A-Za-z0-9_-]+|[A-Za-z0-9_-]+(?:\?/|/)[A-Za-z0-9_-]+)"
+)
 _VERSION_CORE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 _VERSION_IDENTIFIER = re.compile(r"[0-9A-Za-z-]+")
 _MAX_CARGO_METADATA_BYTES = 8 * 1024 * 1024
@@ -304,18 +311,76 @@ def _reject_external_cargo_configuration(root: Path, environment: Mapping[str, s
 
 
 def _parse_manifest(manifest: dict[str, Any]) -> tuple[str, str]:
-    if set(manifest) - {"package", "dependencies", "dev-dependencies", "build-dependencies"}:
+    if set(manifest) - {"package", "lib", "dependencies", "dev-dependencies", "build-dependencies"}:
         raise _UnsupportedCargo("manifest_workspace_target_feature_or_extra_fields_unsupported")
     package = manifest.get("package")
-    if not isinstance(package, dict) or set(package) - {"name", "version", "edition"}:
+    if not isinstance(package, dict) or set(package) - {
+        "name", "version", "edition", "description", "authors",
+    }:
         raise _UnsupportedCargo("narrow_single_package_manifest_required")
     name, version = package.get("name"), package.get("version")
     if not isinstance(name, str) or len(name) > 128 or _PACKAGE_NAME.fullmatch(name) is None:
         raise _InvalidCargo("package_name_invalid")
     if not _valid_semver(version):
         raise _InvalidCargo("package_version_invalid")
-    if "edition" in package and package["edition"] not in {"2015", "2018", "2021", "2024"}:
+    description = package.get("description")
+    if description is not None and (
+        not isinstance(description, str) or len(description) > 4096
+        or any(ord(char) < 32 and char not in "\t" for char in description)
+    ):
+        raise _UnsupportedCargo("package_description_unsupported")
+    authors = package.get("authors")
+    if authors is not None and (
+        not isinstance(authors, list) or len(authors) > 128
+        or any(
+            not isinstance(author, str) or not author or len(author) > 256
+            or any(ord(char) < 32 for char in author)
+            for author in authors
+        )
+    ):
+        raise _UnsupportedCargo("package_authors_unsupported")
+    if "edition" in package and (
+        not isinstance(package["edition"], str)
+        or package["edition"] not in {"2015", "2018", "2021", "2024"}
+    ):
         raise _UnsupportedCargo("cargo_edition_unsupported")
+
+    library = manifest.get("lib")
+    if library is not None:
+        if not isinstance(library, dict) or set(library) - {"name", "crate-type"}:
+            raise _UnsupportedCargo("cargo_library_fields_unsupported")
+        library_name = library.get("name")
+        if library_name is not None and (
+            not isinstance(library_name, str) or len(library_name) > 128
+            or _PACKAGE_NAME.fullmatch(library_name) is None
+        ):
+            raise _UnsupportedCargo("cargo_library_name_invalid")
+        crate_types = library.get("crate-type")
+        if crate_types is not None and (
+            not isinstance(crate_types, list) or not crate_types or len(crate_types) > 3
+            or not all(isinstance(item, str) for item in crate_types)
+            or len(set(crate_types)) != len(crate_types)
+            or any(item not in {"staticlib", "cdylib", "rlib"} for item in crate_types)
+        ):
+            raise _UnsupportedCargo("cargo_library_crate_types_unsupported")
+
+    def valid_dependency_spec(spec: Any) -> bool:
+        if isinstance(spec, str):
+            return _valid_version_requirement(spec)
+        if not isinstance(spec, dict) or set(spec) - {"version", "features"} or "version" not in spec:
+            return False
+        requirement = spec.get("version")
+        features = spec.get("features", [])
+        return (
+            isinstance(requirement, str)
+            and _valid_version_requirement(requirement)
+            and isinstance(features, list)
+            and len(features) <= 256
+            and all(isinstance(item, str) for item in features)
+            and len(set(features)) == len(features)
+            and all(_FEATURE_REFERENCE.fullmatch(item) is not None for item in features)
+        )
+
     for table_name in ("dependencies", "dev-dependencies", "build-dependencies"):
         dependencies = manifest.get(table_name, {})
         if not isinstance(dependencies, dict):
@@ -324,7 +389,7 @@ def _parse_manifest(manifest: dict[str, Any]) -> tuple[str, str]:
             raise _UnknownCargo("cargo_dependency_count_limit")
         if any(
             not isinstance(name, str) or len(name) > 128 or _PACKAGE_NAME.fullmatch(name) is None
-            or not isinstance(spec, str) or not _valid_version_requirement(spec)
+            or not valid_dependency_spec(spec)
             for name, spec in dependencies.items()
         ):
             raise _UnsupportedCargo("dependency_requirement_outside_supported_semver_subset")
@@ -450,9 +515,10 @@ def _read_vendor_checksums(
             raise _InvalidCargo("vendor_checksum_json_invalid") from exc
         if (
             not isinstance(parsed, dict)
-            or set(parsed) != {"package", "files"}
+            or set(parsed) not in ({"package", "files"}, {"$comment", "package", "files"})
             or parsed.get("package") != package["checksum"]
             or not isinstance(parsed.get("files"), dict)
+            or ("$comment" in parsed and parsed["$comment"] != _CARGO_VENDOR_COMMENT)
         ):
             raise _InvalidCargo("vendor_checksum_package_or_shape_mismatch")
         checksum_metadata_paths.add(checksum_path.removeprefix(vendor_path + "/"))
