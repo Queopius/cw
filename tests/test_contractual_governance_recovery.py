@@ -76,7 +76,7 @@ class ContractualGovernanceRecoveryReproductionTests(unittest.TestCase):
         )
         self.assertEqual(source_bytes, FIXTURE.read_bytes())
 
-    def test_active_plan_cannot_use_file_amendment_or_add_non_owner_future_review_reference(self) -> None:
+    def test_active_file_amendment_stays_unavailable_but_cross_phase_review_is_proposable(self) -> None:
         document = self.fixture_document()
         document["workflow"]["status"] = "PROPOSED"
         document["phases"][1]["review_paths"].append("vendor/**")
@@ -121,8 +121,27 @@ class ContractualGovernanceRecoveryReproductionTests(unittest.TestCase):
             "--reason", "Reproduce a non-owner cross-phase review reference.",
             "--propose", "--json",
         )
-        self.assertEqual(3, code, output)
-        self.assertIn("FORBIDDEN_PLAN_CHANGE", output)
-        self.assertIn("02-reviewer:src/assets/branding/cw-lockup-dark.png", output)
+        self.assertEqual(0, code, output)
+        proposal_summary = json.loads(output)
+        self.assertEqual("PENDING", proposal_summary["status"])
+        self.assertEqual(workflow_before, workflow_path.read_bytes())
+        self.assertEqual(state_before, state_path.read_bytes())
+
+        code, output = self.invoke(
+            "plan", "amend", "--proposal-id", proposal_summary["proposal_id"], "--json",
+        )
+        self.assertEqual(0, code, output)
+        proposal = json.loads(output)
+        self.assertEqual(3, proposal["schema_version"])
+        self.assertEqual(
+            [{
+                "phase_id": "02-reviewer",
+                "producer_phase_id": "01-producer",
+                "path": "src/assets/branding/cw-lockup-dark.png",
+                "justification": "D2 must review the artifact produced by D1.",
+                "observed_sha256": None,
+            }],
+            proposal["future_artifact_review_paths"],
+        )
         self.assertEqual(workflow_before, workflow_path.read_bytes())
         self.assertEqual(state_before, state_path.read_bytes())

@@ -739,10 +739,23 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             if isinstance(normalized_phase, dict):
                 normalized_phase["artifacts"] = copy.deepcopy(old_artifacts)
                 normalized_phase["review_paths"] = copy.deepcopy(old_review_paths)
-            from .plan_amendment import _covered_by_review_paths
+            from .plan_amendment import (
+                _covered_by_review_paths,
+                _declared_review_producer,
+            )
+            from .workflow import workflow_from_document
 
             previous_phases = previous["workflow"].get("phases", [])
             current_phases = current["workflow"].get("phases", [])
+            previous_workflow_model = (
+                workflow_from_document(root, previous["workflow"])
+                if isinstance(future_additions, list)
+                and any(
+                    isinstance(item, dict) and "producer_phase_id" in item
+                    for item in future_additions
+                )
+                else None
+            )
             previous_positions = {
                 item.get("id"): position
                 for position, item in enumerate(previous_phases)
@@ -753,13 +766,19 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             future_valid = isinstance(future_additions, list)
             if future_valid:
                 for item in future_additions:
+                    old_future_keys = {"phase_id", "path", "justification", "observed_sha256"}
+                    new_future_keys = old_future_keys | {"producer_phase_id"}
                     if (
                         not isinstance(item, dict)
-                        or set(item) != {"phase_id", "path", "justification", "observed_sha256"}
+                        or frozenset(item) not in {frozenset(old_future_keys), frozenset(new_future_keys)}
                         or not isinstance(item.get("phase_id"), str)
                         or not isinstance(item.get("path"), str)
                         or not isinstance(item.get("justification"), str)
                         or not item["justification"].strip()
+                        or (
+                            "producer_phase_id" in item
+                            and (not isinstance(item.get("producer_phase_id"), str) or not item["producer_phase_id"])
+                        )
                         or (
                             item.get("observed_sha256") is not None
                             and not re.fullmatch(r"sha256:[0-9a-f]{64}", str(item.get("observed_sha256")))
@@ -785,6 +804,19 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                         [value for value in new_target.get("review_paths", []) if value not in old_target.get("review_paths", [])]
                         if isinstance(new_target, dict) and isinstance(old_target, dict) else []
                     )
+                    producer_valid = item["path"] in old_target.get("artifacts", []) if isinstance(old_target, dict) else False
+                    if "producer_phase_id" in item:
+                        try:
+                            if previous_workflow_model is None:
+                                raise CwError(
+                                    "Historical workflow cannot verify the artifact producer",
+                                    ErrorCode.INVALID_STATE,
+                                )
+                            producer_valid = _declared_review_producer(
+                                previous_workflow_model, item["phase_id"], item["path"],
+                            ) == item["producer_phase_id"]
+                        except CwError:
+                            producer_valid = False
                     if (
                         pair in future_seen
                         or amendment_position is None
@@ -792,7 +824,7 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                         or target_position <= amendment_position
                         or not isinstance(old_target, dict)
                         or not isinstance(new_target, dict)
-                        or item["path"] not in old_target.get("artifacts", [])
+                        or not producer_valid
                         or _covered_by_review_paths(item["path"], tuple(old_target.get("review_paths", [])))
                         or item["path"] not in new_target.get("review_paths", [])
                         or observed_target_additions != expected_target_additions

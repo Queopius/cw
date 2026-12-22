@@ -114,7 +114,10 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "--cover-future-artifact", action="append", nargs=3,
         metavar=("PHASE", "PATH", "JUSTIFICATION"),
-        help="Add an exact declared artifact path to a later ungated phase's review scope; repeatable",
+        help=(
+            "Add an exact artifact owned by the target phase or its transitive prerequisite "
+            "to a later ungated phase's review scope; ownership and write scope do not change"
+        ),
     )
     plan.add_argument("--justification", action="append", metavar="PATH=REASON", help="Per-path reason for an active review-scope addition; repeatable")
     plan.add_argument("--propose", action="store_true", help="Persist an immutable active review-scope proposal without changing the plan")
