@@ -1099,9 +1099,11 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
             with (
                 patch("cw.cli.commands.read.shutil.which", return_value="/fixture/bin/tool"),
                 patch("cw.adapters.codex.CodexAdapter.smoke_test", return_value=None),
-                redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(0, main(("doctor", "--reviewer", "--json")))
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    status = main(("doctor", "--reviewer", "--json"))
+                self.assertEqual(0, status, output.getvalue())
             from cw.core.audit import audit_history
 
             audit_history(self.case.root, load_workflow(self.case.root), load_state(self.case.root))

@@ -541,7 +541,13 @@ class MCPControlledActionTests(unittest.TestCase):
     def test_stale_supervisor_operation_reconciles_to_retryable_blocked(self) -> None:
         identifier = "stale-supervisor"
         self.call("cw_phase_start", operation_id=identifier)
-        self.assertEqual("SUCCEEDED", self.wait(identifier)["status"])
+        started = self.wait(identifier)
+        error = (started.get("data") or {}).get("error") or {}
+        self.assertEqual(
+            "SUCCEEDED",
+            started["status"],
+            f"phase-start error code: {error.get('code', 'unavailable')}",
+        )
         name = hashlib.sha256(identifier.encode()).hexdigest() + ".json"
         path = self.repo.root / ".cw/runtime/operations" / name
         record = json.loads(path.read_text(encoding="utf-8"))

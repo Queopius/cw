@@ -869,7 +869,13 @@ class PlanRevisionTransactionTests(unittest.TestCase):
 
 class PlanRevisionPortabilityTests(unittest.TestCase):
     def test_spaces_unicode_and_legacy_schema_one(self) -> None:
-        case = RebaselineCase(unicode_name=True)
+        try:
+            case = RebaselineCase(unicode_name=True)
+        except CwError as exc:
+            self.fail(
+                "Unicode-path review failed: "
+                f"{exc.code.value}: {exc.message}; {exc.details or 'no details'}"
+            )
         try:
             proposal = case.preview()
             case.apply(proposal)
