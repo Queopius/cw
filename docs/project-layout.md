@@ -59,6 +59,13 @@ proposals. `adoptions/` stores receipts for exact human-authorized candidate
 inventories. Neither directory creates readiness, review evidence or gates;
 the current candidate must still pass normal validation and review.
 
+`.cw/runtime/runtime-binding-proposals/` stores immutable proposals to update
+only the project's Stop hook and phase-gate controller command to a verified
+runtime. `.cw/runtime/runtime-binding-receipts/` records exact authorized
+applications and their metadata backups. A pending transaction uses the shared
+`.cw/runtime/protected-metadata-reconciliation-transaction.json` recovery
+boundary; runtime binding does not update workflow state or authorize a phase.
+
 Contract-aware completion evidence is also mutable only through the CW
 supervisor. Reviews, extension proposals, and human authorizations are
 append-only. The singular completion gate is created only after a `SATISFIED`

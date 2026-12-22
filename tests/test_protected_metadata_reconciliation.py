@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
 
+import cw.core.protected_metadata_reconciliation as protected_metadata
 from cw.core.audit import audit_history
 from cw.core.authorization import (
     Actor,
@@ -16,12 +23,19 @@ from cw.core.errors import CwError
 from cw.core.protected_metadata_reconciliation import (
     AUTHORIZATION_ACTION,
     PROTECTED_PATHS,
+    RUNTIME_BINDING_AUTHORIZATION,
+    RUNTIME_BINDING_ROLLBACK_AUTHORIZATION,
     TRANSACTION,
     apply_protected_metadata_reconciliation,
+    apply_runtime_binding,
     create_protected_metadata_reconciliation_proposal,
+    create_runtime_binding_proposal,
+    create_runtime_binding_rollback_proposal,
     prepare_protected_metadata_reconciliation,
+    prepare_runtime_binding,
     recover_protected_metadata_reconciliation,
     show_protected_metadata_reconciliation_proposal,
+    show_runtime_binding_proposal,
 )
 from cw.core.revisions import persist_revision, revision_payload
 from cw.core.state import load_state, save_state
@@ -60,9 +74,52 @@ def _authorization(proposal: dict, *, expired: bool = False) -> OperationContext
     return OperationContext(proposal["proposal_id"], actor, AUTHORIZATION_ACTION, grant)
 
 
+def _runtime_authorization(proposal: dict, *, digest: str | None = None) -> OperationContext:
+    actor = Actor("test-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+    action = (
+        RUNTIME_BINDING_ROLLBACK_AUTHORIZATION
+        if proposal.get("kind") == "cw_runtime_binding_rollback_proposal"
+        else RUNTIME_BINDING_AUTHORIZATION
+    )
+    grant = issue_user_authorization(
+        action=action,
+        resource_id=digest or proposal["proposal_sha256"],
+        operation_id=proposal["proposal_id"],
+        actor=actor,
+    )
+    return OperationContext(proposal["proposal_id"], actor, action, grant)
+
+
+def _make_runtime_binding_needed(repo: TempRepo) -> tuple[bytes, bytes]:
+    hooks = repo.root / ".codex/hooks.json"
+    phase_gate = repo.root / ".codex/hooks/phase_gate.py"
+    old_hooks = hooks.read_bytes()
+    old_phase_gate = phase_gate.read_bytes()
+    document = json.loads(old_hooks.decode("utf-8"))
+    for group in document["hooks"]["Stop"]:
+        for entry in group["hooks"]:
+            if entry.get("type") == "command" and entry.get("command", "").endswith(' review --hook'):
+                entry["command"] = "cw review --hook"
+    hooks.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    source = old_phase_gate.decode("utf-8")
+    source, count = re.subn(
+        r"(?m)^CONTROLLER_COMMAND: list\[str\] = .+$",
+        "CONTROLLER_COMMAND: list[str] = []",
+        source,
+    )
+    if count != 1:
+        raise AssertionError("fixture must contain one controller command binding")
+    phase_gate.write_text(source, encoding="utf-8", newline="")
+    return hooks.read_bytes(), phase_gate.read_bytes()
+
+
 class ProtectedMetadataReconciliationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.repo = _revisioned_repo()
+
+    def require_atomic_runtime_binding(self, proposal: dict) -> None:
+        if proposal["target_runtime"].get("filesystem_identity") != "descriptor_relative_nofollow":
+            self.skipTest("this platform is covered by the explicit fail-closed runtime-binding test")
 
     def tearDown(self) -> None:
         self.repo.close()
@@ -233,6 +290,379 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
         self.assertEqual(applied["receipt_sha256"], evidence["receipt_sha256"])
         self.assertEqual("inventory_only", evidence["authority_effect"])
         self.assertEqual([], inventory["out_of_scope_changes"])
+
+    def test_runtime_binding_dry_run_is_read_only_and_exactly_scoped(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        hooks = self.repo.root / ".codex/hooks.json"
+        phase_gate = self.repo.root / ".codex/hooks/phase_gate.py"
+        preview = prepare_runtime_binding(self.repo.root, "Bind the isolated fixture to this verified runtime")
+
+        self.assertEqual("DRY_RUN", preview["status"])
+        self.assertTrue(preview["approval_required"])
+        self.assertEqual({".codex/hooks.json", ".codex/hooks/phase_gate.py"}, {item["path"] for item in preview["entries"]})
+        self.assertTrue(all(item["diff"] for item in preview["entries"]))
+        self.assertEqual(old_hooks, hooks.read_bytes())
+        self.assertEqual(old_phase_gate, phase_gate.read_bytes())
+        self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-proposals").exists())
+
+    def test_runtime_binding_apply_fails_closed_without_atomic_nofollow_identity(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        from cw.core.build import runtime_identity
+
+        weak_identity = {**runtime_identity(), "filesystem_identity": "path_checked_only"}
+        with patch("cw.core.protected_metadata_reconciliation.runtime_identity", return_value=weak_identity):
+            proposal = create_runtime_binding_proposal(self.repo.root, "Verify unsupported atomic runtime binding is rejected")
+            with self.assertRaisesRegex(CwError, "descriptor-relative no-follow"):
+                apply_runtime_binding(
+                    self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                    _runtime_authorization(proposal),
+                )
+
+        self.assertEqual(old_hooks, (self.repo.root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (self.repo.root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertFalse((self.repo.root / TRANSACTION).exists())
+        self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
+
+    def test_runtime_binding_requires_exact_authorization_and_replays_idempotently(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Bind the isolated fixture to this verified runtime")
+        self.require_atomic_runtime_binding(proposal)
+        with self.assertRaises(CwError):
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], "sha256:" + "0" * 64,
+                _runtime_authorization(proposal),
+            )
+
+        result = apply_runtime_binding(
+            self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+            _runtime_authorization(proposal),
+        )
+        self.assertEqual("APPLIED", result["status"])
+        self.assertFalse(result["gate_created"])
+        self.assertFalse(result["readiness_granted"])
+        self.assertNotEqual(old_hooks, (self.repo.root / ".codex/hooks.json").read_bytes())
+        self.assertNotEqual(old_phase_gate, (self.repo.root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertEqual("APPLIED", show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])["status"])
+        replay = apply_runtime_binding(
+            self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+            _runtime_authorization(proposal),
+        )
+        self.assertTrue(replay["idempotent_replay"])
+        self.assertEqual("IN_PROGRESS", load_state(self.repo.root)["status"])
+
+    def test_runtime_binding_interruption_recovers_applied_files_and_receipt(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime binding recovery")
+        self.require_atomic_runtime_binding(proposal)
+
+        def interrupt(point: str) -> None:
+            if point == "after_file:.codex/hooks.json":
+                raise RuntimeError("simulated interruption")
+
+        with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal), failure_injector=interrupt,
+            )
+        recovered = recover_protected_metadata_reconciliation(self.repo.root)
+        self.assertTrue(recovered["committed"])
+        self.assertEqual("APPLIED", show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])["status"])
+
+    def test_runtime_binding_receipt_is_commit_record_after_cleanup_interruption(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Preserve a committed binding after cleanup interruption")
+        self.require_atomic_runtime_binding(proposal)
+
+        def interrupt_after_receipt(point: str) -> None:
+            if point == "after_receipt":
+                raise RuntimeError("synthetic cleanup interruption")
+
+        with self.assertRaises(RuntimeError):
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal), failure_injector=interrupt_after_receipt,
+            )
+        state_path = self.repo.root / ".cw/state.json"
+        state_path.write_bytes(state_path.read_bytes() + b"\n")
+
+        recovered = recover_protected_metadata_reconciliation(self.repo.root)
+        self.assertTrue(recovered["committed"])
+        self.assertEqual("verified_receipt_is_commit_record", recovered["reason"])
+        self.assertEqual("APPLIED", show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])["status"])
+        self.assertFalse((self.repo.root / TRANSACTION).exists())
+
+    def test_runtime_binding_recovery_rechecks_cas_after_completing_a_partial_write(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Recheck CAS after completing interrupted binding")
+        self.require_atomic_runtime_binding(proposal)
+
+        def interrupt_after_first_file(point: str) -> None:
+            if point == "after_file:.codex/hooks.json":
+                raise RuntimeError("synthetic first-file interruption")
+
+        with self.assertRaises(RuntimeError):
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal), failure_injector=interrupt_after_first_file,
+            )
+        state_path = self.repo.root / ".cw/state.json"
+        original_write = protected_metadata._write_runtime_binding_file
+        state_changed = False
+
+        def change_state_during_recovery(*args: object, **kwargs: object) -> None:
+            nonlocal state_changed
+            original_write(*args, **kwargs)  # type: ignore[arg-type]
+            if not state_changed:
+                state_path.write_bytes(state_path.read_bytes() + b"\n")
+                state_changed = True
+
+        with patch.object(protected_metadata, "_write_runtime_binding_file", side_effect=change_state_during_recovery):
+            recovered = recover_protected_metadata_reconciliation(self.repo.root)
+
+        self.assertFalse(recovered["committed"])
+        self.assertEqual(old_hooks, (self.repo.root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (self.repo.root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
+        self.assertFalse((self.repo.root / TRANSACTION).exists())
+        self.assertFalse((self.repo.root / ".cw/gates/01-phase-1.approved.json").exists())
+
+    def test_runtime_binding_rejects_concurrent_parent_symlink_substitution(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Reject a concurrent protected-parent substitution")
+        self.require_atomic_runtime_binding(proposal)
+        outside = self.repo.root / "outside"
+        outside.mkdir()
+        external_file = outside / "phase_gate.py"
+        external_file.write_text("unmodified external file\n", encoding="utf-8")
+        hooks_dir = self.repo.root / ".codex/hooks"
+        moved_hooks_dir = self.repo.root / ".codex/hooks-held"
+
+        def substitute_parent(point: str) -> None:
+            if point == "after_file:.codex/hooks.json":
+                hooks_dir.rename(moved_hooks_dir)
+                hooks_dir.symlink_to(outside, target_is_directory=True)
+
+        try:
+            with self.assertRaises(CwError):
+                apply_runtime_binding(
+                    self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                    _runtime_authorization(proposal), failure_injector=substitute_parent,
+                )
+            self.assertEqual("unmodified external file\n", external_file.read_text(encoding="utf-8"))
+            self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
+        finally:
+            hooks_dir.unlink()
+            moved_hooks_dir.rename(hooks_dir)
+
+        recovered = recover_protected_metadata_reconciliation(self.repo.root)
+        self.assertTrue(recovered["committed"])
+        self.assertEqual("APPLIED", show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])["status"])
+
+    def test_runtime_binding_rolls_back_when_state_changes_during_transaction(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Recover runtime binding after a state CAS race")
+        self.require_atomic_runtime_binding(proposal)
+        state_path = self.repo.root / ".cw/state.json"
+
+        def mutate_state(point: str) -> None:
+            if point == "after_file:.codex/hooks.json":
+                state_path.write_bytes(state_path.read_bytes() + b"\n")
+
+        with self.assertRaises(CwError) as changed:
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal), failure_injector=mutate_state,
+            )
+        self.assertEqual("TRANSACTION_RECOVERY_REQUIRED", changed.exception.code.value)
+        recovered = recover_protected_metadata_reconciliation(self.repo.root)
+        self.assertFalse(recovered["committed"])
+        self.assertEqual(old_hooks, (self.repo.root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (self.repo.root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
+
+    def test_runtime_binding_rolls_back_if_runtime_identity_changes_during_transaction(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Reject runtime replacement during binding")
+        self.require_atomic_runtime_binding(proposal)
+        changed_runtime = {
+            **proposal["target_runtime"],
+            "package_sha256": "sha256:" + "f" * 64,
+        }
+
+        with patch(
+            "cw.core.protected_metadata_reconciliation.runtime_identity",
+            side_effect=[proposal["target_runtime"], changed_runtime, changed_runtime],
+        ):
+            with self.assertRaises(CwError) as changed:
+                apply_runtime_binding(
+                    self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                    _runtime_authorization(proposal),
+                )
+            self.assertEqual("TRANSACTION_RECOVERY_REQUIRED", changed.exception.code.value)
+            recovered = recover_protected_metadata_reconciliation(self.repo.root)
+
+        self.assertFalse(recovered["committed"])
+        self.assertEqual("target_runtime_changed", recovered["reason"])
+        self.assertEqual(old_hooks, (self.repo.root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (self.repo.root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertFalse((self.repo.root / TRANSACTION).exists())
+        self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
+
+    def test_runtime_binding_rolls_back_from_verified_backup(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime binding rollback")
+        self.require_atomic_runtime_binding(proposal)
+        applied = apply_runtime_binding(
+            self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+            _runtime_authorization(proposal),
+        )
+        rollback = create_runtime_binding_rollback_proposal(
+            self.repo.root, proposal["proposal_id"], "Restore the exact prior controller binding",
+        )
+        restored = apply_runtime_binding(
+            self.repo.root, rollback["proposal_id"], rollback["proposal_sha256"],
+            _runtime_authorization(rollback),
+        )
+
+        self.assertEqual("APPLIED", restored["status"])
+        self.assertEqual(old_hooks, (self.repo.root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (self.repo.root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertNotEqual(applied["receipt_sha256"], restored["receipt_sha256"])
+
+    def test_runtime_binding_rollback_rejects_changed_previously_verified_runtime(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-runtime-binding-previous-") as temporary:
+            previous_runtime = Path(temporary) / "previous"
+            source_root = Path(__file__).parents[1]
+            shutil.copytree(
+                source_root / "cw", previous_runtime / "cw",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            shutil.copy2(source_root / "VERSION", previous_runtime / "VERSION")
+            (previous_runtime / "BUILD.json").write_text(
+                json.dumps({"commit": "previous-runtime-fixture", "source": "fixture"}),
+                encoding="utf-8",
+            )
+            hooks = self.repo.root / ".codex/hooks.json"
+            document = json.loads(hooks.read_text(encoding="utf-8"))
+            for group in document["hooks"]["Stop"]:
+                for entry in group["hooks"]:
+                    if entry.get("type") == "command":
+                        entry["command"] = protected_metadata.controller_hook_command(
+                            previous_runtime, Path(sys.executable),
+                        )
+            hooks.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+            phase_gate = self.repo.root / ".codex/hooks/phase_gate.py"
+            source = phase_gate.read_text(encoding="utf-8")
+            current_line = next(line for line in source.splitlines() if line.startswith("CONTROLLER_COMMAND:"))
+            source = source.replace(
+                current_line,
+                f"CONTROLLER_COMMAND: list[str] = {json.dumps(protected_metadata.controller_command_prefix(previous_runtime, Path(sys.executable)))}",
+                1,
+            )
+            phase_gate.write_text(source, encoding="utf-8")
+
+            proposal = create_runtime_binding_proposal(self.repo.root, "Bind from a verified previous runtime")
+            self.require_atomic_runtime_binding(proposal)
+            self.assertEqual("verified", proposal["current_runtime"]["status"])
+            applied = apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal),
+            )
+            self.assertEqual("APPLIED", applied["status"])
+            (previous_runtime / "cw/changed-after-binding.py").write_text("replacement = True\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(CwError, "previously bound runtime changed"):
+                create_runtime_binding_rollback_proposal(
+                    self.repo.root, proposal["proposal_id"], "Reject a rollback to a changed runtime.",
+                )
+
+    def test_runtime_binding_receipt_must_match_its_proposal_and_project(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Bind and verify exact receipt linkage")
+        self.require_atomic_runtime_binding(proposal)
+        applied = apply_runtime_binding(
+            self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+            _runtime_authorization(proposal),
+        )
+        receipt_path = self.repo.root / applied["receipt"]
+        original = json.loads(receipt_path.read_text(encoding="utf-8"))
+        for field, value in (
+            ("proposal_sha256", "sha256:" + "f" * 64),
+            ("project_id", "another-project"),
+        ):
+            tampered = {**original, field: value}
+            tampered["receipt_sha256"] = protected_metadata._digest(tampered, omit=("receipt_sha256",))
+            receipt_path.write_text(json.dumps(tampered, sort_keys=True) + "\n", encoding="utf-8")
+            with self.assertRaises(CwError):
+                show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])
+            with self.assertRaises(CwError):
+                create_runtime_binding_rollback_proposal(
+                    self.repo.root, proposal["proposal_id"], "Reject a self-consistent detached receipt.",
+                )
+        receipt_path.write_text(json.dumps(original, sort_keys=True) + "\n", encoding="utf-8")
+
+    def test_runtime_binding_rejects_stale_state_and_unrecognized_hook(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise stale runtime binding CAS")
+        state_path = self.repo.root / ".cw/state.json"
+        state_path.write_bytes(state_path.read_bytes() + b"\n")
+        with self.assertRaises(CwError):
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal),
+            )
+
+        fresh = _revisioned_repo()
+        try:
+            hooks = fresh.root / ".codex/hooks.json"
+            document = json.loads(hooks.read_text(encoding="utf-8"))
+            for group in document["hooks"]["Stop"]:
+                for entry in group["hooks"]:
+                    if entry.get("type") == "command":
+                        entry["command"] = "sh ./untrusted-controller.sh"
+            hooks.write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaises(CwError):
+                prepare_runtime_binding(fresh.root, "Reject an unrecognized controller")
+        finally:
+            fresh.close()
+
+    def test_runtime_binding_rejects_changed_target_identity_and_concurrent_file_change(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime identity CAS")
+        changed_runtime = dict(proposal["target_runtime"])
+        changed_runtime["package_sha256"] = "sha256:" + "f" * 64
+        with patch(
+            "cw.core.protected_metadata_reconciliation.runtime_identity",
+            return_value=changed_runtime,
+        ), self.assertRaises(CwError):
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal),
+            )
+
+        hooks = self.repo.root / ".codex/hooks.json"
+        hooks.write_bytes(hooks.read_bytes() + b" ")
+        self.assertEqual("STALE", show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])["status"])
+        with self.assertRaises(CwError):
+            apply_runtime_binding(
+                self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal),
+            )
+
+    def test_runtime_binding_rejects_tampered_backup_receipt(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime receipt integrity")
+        self.require_atomic_runtime_binding(proposal)
+        result = apply_runtime_binding(
+            self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+            _runtime_authorization(proposal),
+        )
+        receipt = json.loads((self.repo.root / result["receipt"]).read_text(encoding="utf-8"))
+        backup = self.repo.root / receipt["backup"] / "protected-codex/hooks.json"
+        backup.write_bytes(backup.read_bytes() + b"tampered")
+
+        with self.assertRaises(CwError):
+            show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])
 
 
 if __name__ == "__main__":

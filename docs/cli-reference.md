@@ -272,6 +272,8 @@ normal start, validation, independent review, and gate creation. It never uses
   state, Completion Contract, inventory and the proposed continuation.
 - `--proposal-id` inspects an immutable proposal, or selects it for exact apply.
 - `--proposal-sha256` binds application to the complete proposal content.
+- `--rollback-receipt-id` is accepted only with `runtime-bind --reason` and
+  names the exact previously applied binding receipt to reverse.
 - `--apply` applies the exact inspected proposal. `--authorize` requires
   explicit operator authorization. Interactive
   use requires typing the full SHA-256. Non-interactive use additionally
@@ -311,6 +313,61 @@ path checks, unsafe files, stale content, or changes outside the authorized
 scope. The CW project lock coordinates CW operations but cannot exclude
 uncooperative external writers; exact state, index and file hashes are checked
 at the proposal/application and validation/review boundaries.
+
+**Runtime binding:** `cw candidate runtime-bind --reason TEXT (--dry-run | --propose) [--rollback-receipt-id ID] | cw candidate runtime-bind --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]]`
+
+Runtime binding inspects the active controller runtime and the project's Stop
+hook plus phase-gate controller command. The proposal records the exact runtime
+version, declared build provenance, executable and package hashes, project and
+plan identities, CAS, and byte diff for those two protected files. The bounded
+package fingerprint includes `__pycache__` bytecode because Python can execute
+it, and uses descriptor-relative no-follow inspection where available. Dry-run
+is read-only. Apply rechecks the runtime identity after changing the hooks and
+before recording its receipt; recovery restores the backup if runtime, state,
+or workflow CAS changed. Apply requires a fresh exact-digest human authorization
+and records a metadata backup and receipt. Rollback is a separate proposal
+bound to an applied receipt. The operation never runs `cw init`, changes the
+plan, creates readiness, or creates a gate. Runtime content hashes establish
+byte identity, not publisher authenticity. On systems without descriptor-
+relative no-follow atomic replacement and runtime scanning, apply fails closed;
+inspection and dry-run remain available. Regression coverage is in
+`tests/test_build_diagnostics.py`,
+`tests/test_protected_metadata_reconciliation.py`,
+`tests/test_artifact_adoption.py`, and
+`tests/test_contractual_governance_integrated_acceptance.py`.
+
+```bash
+cw candidate runtime-bind --reason "Bind the project to this verified CW runtime" --dry-run --json
+cw candidate runtime-bind --reason "Bind the project to this verified CW runtime" --propose --json
+cw candidate runtime-bind --proposal-id rb-<64-hex-digits> --json
+cw candidate runtime-bind --proposal-id rb-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
+cw candidate runtime-bind --rollback-receipt-id rb-<64-hex-digits> --reason "Restore the recorded controller" --propose --json
+```
+
+**Read-only scope diagnostics:** `cw candidate diagnose-scope --phase ID [--content-reference-id ID] [--protected-metadata-reconciliation-id ID] [--json]`
+
+This command reports each changed non-ignored path outside the selected phase's
+artifact and review scope, subject to the existing bounded Git status limit. It
+reports the observed file kind and hash when safely readable, known artifact
+owners and verified gate hashes when present, the applicable scope rule, and a
+supported follow-up. It marks authorship as unverified. It writes no files and
+does not convert the output into a candidate inventory, receipt, gate, or
+acceptance evidence.
+
+These additions address Q-SEC SEC-01/02/03 and Q-RES RES-02/03 through exact
+identity, CAS, no-follow writes, rollback, and interruption tests. The bounded
+scan and reuse of the protected-metadata transaction avoid an unbounded or
+parallel mechanism (Q-PERF PERF-01/02, Q-ECO ECO-01). No benchmark, provider
+token count, or cost measurement was produced by this change; those metrics
+remain unavailable. ENG-01/02/03/06/07/08 are checked through the narrow module
+changes, existing public mechanisms, focused regressions, and the final review.
+ENG-04/05 remain framework-agnostic: scope diagnostics consume the existing
+path and content model, and runtime binding introduces no project technology
+profile or framework-specific rule.
+
+```bash
+cw candidate diagnose-scope --phase 01-example --json
+```
 
 ## cw content-reference
 
