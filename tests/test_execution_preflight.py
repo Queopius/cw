@@ -87,12 +87,51 @@ class VerificationExecutablePreflightTests(unittest.TestCase):
         self.assertNotEqual(caller_executable.resolve(), resolved)
         self.assertTrue(result.passed, result.errors)
         executed_argv = popen_calls[0][0][0]
-        self.assertEqual(str(project_executable.resolve()), executed_argv[0])
+        self.assertEqual(phase.required_commands[0].command, executed_argv[0])
+        self.assertEqual(str(project_executable.resolve()), popen_calls[0][1]["executable"])
         self.assertEqual(self.repo.root, popen_calls[0][1]["cwd"])
         self.assertEqual(
             str(self.repo.root.resolve()) + os.pathsep + search_path.split(os.pathsep, 1)[1],
             popen_calls[0][1]["env"]["PATH"],
         )
+
+    def test_symlinked_command_preserves_alias_argv0_with_resolved_executable(self):
+        if os.name == "nt":
+            self.skipTest("symlink execution fixture is POSIX-specific")
+        self.repo.artifact()
+        with tempfile.TemporaryDirectory(prefix="cw-command-alias-") as temporary:
+            bin_directory = Path(temporary)
+            target = Path("/bin/true").resolve(strict=True)
+            alias = bin_directory / "cargo"
+            alias.symlink_to(target)
+            process = Mock(returncode=0)
+            process.communicate.return_value = ("", "")
+            popen_calls = []
+            real_popen = subprocess.Popen
+
+            def observe_popen(*args, **kwargs):
+                if kwargs.get("stdin") is subprocess.DEVNULL:
+                    popen_calls.append((args, kwargs))
+                    return process
+                return real_popen(*args, **kwargs)
+
+            phase = replace(
+                self.repo.workflow.phases[0],
+                required_commands=(RequiredCommand("cargo"),),
+            )
+            search_path = str(bin_directory) + os.pathsep + os.environ.get("PATH", "")
+            with patch.dict(os.environ, {"PATH": search_path}), patch(
+                "cw.checks.verification.subprocess.Popen", side_effect=observe_popen,
+            ):
+                resolved = resolve_command_executable(
+                    self.repo.root, "cargo", path=search_path,
+                )
+                result = VerificationExecutor().execute(self.repo.root, self.repo.workflow, phase)
+
+        self.assertTrue(result.passed, result.errors)
+        self.assertEqual(target, resolved)
+        self.assertEqual("cargo", popen_calls[0][0][0][0])
+        self.assertEqual(str(target), popen_calls[0][1]["executable"])
 
 
 if __name__ == "__main__":

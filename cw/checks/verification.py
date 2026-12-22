@@ -870,7 +870,8 @@ class VerificationExecutor:
                 started = time.monotonic()
                 try:
                     process = subprocess.Popen(
-                        [str(executable), *argv[1:]],
+                        [argv[0], *argv[1:]],
+                        executable=str(executable),
                         cwd=root,
                         shell=False,
                         text=True,
