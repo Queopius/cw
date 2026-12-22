@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ from cw.core.authorization import (
     issue_user_authorization,
 )
 from cw.core.errors import CwError, ErrorCode
+from cw.core.config import CORE_PROTECTED_PATHS
 from cw.core.models import WorkflowState
 from cw.core.state import load_state
 from cw.core.workflow import load_workflow
@@ -315,6 +317,10 @@ def test_adopted_revision_start_uses_exact_audited_review_findings(monkeypatch) 
     try:
         from cw.cli.commands import execution
 
+        # Production contexts protect state.json. Keeping this invariant in the
+        # fixture exposes candidate-continuation writes that the lean workflow
+        # fixture otherwise cannot observe.
+        repo.workflow = replace(repo.workflow, protected_paths=CORE_PROTECTED_PATHS)
         repo.artifact()
         proposal = repo.propose()
         repo.apply(proposal)

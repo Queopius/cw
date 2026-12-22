@@ -848,6 +848,35 @@ def command_start(
                 "focused": True,
             })
             save_state(root, state)
+            # Candidate continuation is an intentional Core-owned state event.
+            # Rebase the protected snapshot to include exactly that persisted
+            # event before the Implementer starts, while checking that no other
+            # protected metadata changed during setup.
+            continuation_snapshot = snapshot_protected_paths(
+                root,
+                workflow.protected_paths,
+                workflow=workflow,
+                phase=phase,
+            )
+            before_other_paths = {
+                path: digest for path, digest in protected_before.entries.items()
+                if path != ".cw/state.json"
+            }
+            after_other_paths = {
+                path: digest for path, digest in continuation_snapshot.entries.items()
+                if path != ".cw/state.json"
+            }
+            state_mismatch = (
+                protected_before.state is not None
+                and continuation_snapshot.state != state
+            )
+            if before_other_paths != after_other_paths or state_mismatch:
+                raise CwError(
+                    "Protected workflow metadata changed during candidate continuation setup",
+                    ErrorCode.PROTECTED_PATH_MODIFIED,
+                    details="Candidate continuation baseline did not match persisted state",
+                )
+            protected_before = continuation_snapshot
         retry_context = getattr(args, "retry_context", None)
         retry_id = (
             retry_context.get("retry_id") if isinstance(retry_context, dict) else None
