@@ -21,7 +21,7 @@ from cw.core.workflow import (
 class TempRepo:
     def __init__(self, name: str = "sample-app", phases: int = 2, preflight=None) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="cw-test-")
-        self.root = Path(self.temporary.name) / name
+        self.root = (Path(self.temporary.name) / name).resolve()
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.project, _ = initialize(self.root)

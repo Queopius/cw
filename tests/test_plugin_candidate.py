@@ -199,6 +199,7 @@ class PluginCandidateTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("codex"), "official Codex CLI is not installed")
     def test_official_codex_cli_discovers_and_installs_repo_plugin(self) -> None:
+        codex_executable = shutil.which("codex") or "codex"
         with tempfile.TemporaryDirectory(prefix="cw-plugin-codex-") as temporary:
             base = Path(temporary)
             codex_home = base / "codex-home"
@@ -211,12 +212,12 @@ class PluginCandidateTests(unittest.TestCase):
                 "HOME": str(home),
             }
             added = subprocess.run(
-                ["codex", "plugin", "marketplace", "add", str(ROOT), "--json"],
+                [codex_executable, "plugin", "marketplace", "add", str(ROOT), "--json"],
                 env=environment, capture_output=True, text=True, encoding="utf-8", check=False,
             )
             self.assertEqual(0, added.returncode, added.stderr)
             installed = subprocess.run(
-                ["codex", "plugin", "add", "cw@cw-development", "--json"],
+                [codex_executable, "plugin", "add", "cw@cw-development", "--json"],
                 env=environment, capture_output=True, text=True, encoding="utf-8", check=False,
             )
             self.assertEqual(0, installed.returncode, installed.stderr)
@@ -224,7 +225,7 @@ class PluginCandidateTests(unittest.TestCase):
             self.assertEqual("cw@cw-development", payload["pluginId"])
             self.assertEqual(self.manifest["version"], payload["version"])
             discovered = subprocess.run(
-                ["codex", "mcp", "list", "--json"],
+                [codex_executable, "mcp", "list", "--json"],
                 env=environment, capture_output=True, text=True, encoding="utf-8", check=False,
             )
             self.assertEqual(0, discovered.returncode, discovered.stderr)

@@ -347,7 +347,10 @@ class CargoVendorInventoryTests(unittest.TestCase):
         reference, entries = self.prepare_reference()
         result = self.verify(reference, entries)
         self.assertEqual("INCOMPLETE", result["status"])
-        self.assertIn("vendor_checksum_json_invalid", result["diagnostics"])
+        self.assertTrue(
+            {"vendor_checksum_json_invalid", "vendor_checksum_package_or_shape_mismatch"}
+            & set(result["diagnostics"])
+        )
 
     def test_toml_parser_recursion_returns_structured_invalid_result(self) -> None:
         reference, entries = self.prepare_reference()

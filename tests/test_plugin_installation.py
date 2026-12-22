@@ -255,8 +255,9 @@ class PluginZipExtractionTests(unittest.TestCase):
 class CodexPluginInstallationTests(unittest.TestCase):
     def run_codex(self, codex_home: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
         environment = {**os.environ, "CODEX_HOME": str(codex_home)}
+        executable = shutil.which("codex") or "codex"
         return subprocess.run(
-            ["codex", *arguments], env=environment, stdin=subprocess.DEVNULL,
+            [executable, *arguments], env=environment, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
         )
 

@@ -17,7 +17,7 @@ import yaml
 
 from cw.agents.reviewer import run_review
 from cw.application.actions import validate_current_phase
-from cw.application.projects import ProjectHandle, ResolvedProject
+from cw.application.projects import ProjectHandle, ProjectResolver, ResolvedProject
 from cw.cli.main import main
 from cw.cli.parser import build_parser
 from cw.core.authorization import (
@@ -35,6 +35,7 @@ from cw.core.models import WorkflowState
 from cw.core.plan_amendment import (
     ACTIVE_AMENDMENT_AUTHORIZATION,
     TRANSACTION,
+    _read_active_phase_evidence,
     amend_plan,
     apply_active_artifact_amendment,
     apply_active_review_scope_amendment,
@@ -61,7 +62,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "plan-amend"
 class ProposedRepo:
     def __init__(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="cw-plan-amend-")
-        self.root = Path(self.temporary.name) / "bridge-fixture"
+        self.root = (Path(self.temporary.name) / "bridge-fixture").resolve()
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         initialize(self.root)
@@ -830,6 +831,25 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.case.close()
+
+    def test_project_resolver_canonicalizes_temporary_alias_before_evidence_read(self) -> None:
+        temporary_root = Path(self.case.repo.temporary.name)
+        requested = temporary_root / self.case.root.name
+        resolved = ProjectResolver([temporary_root]).open(requested)
+        self.assertEqual(self.case.root.resolve(strict=True), resolved.root)
+        if requested != resolved.root:
+            with self.assertRaises(CwError) as raised:
+                _read_active_phase_evidence(
+                    requested,
+                    requested / ".cw/runtime/READY_FOR_REVIEW.json",
+                )
+            self.assertEqual(ErrorCode.SUPERSESSION_INVALID, raised.exception.code)
+        payload, digest = _read_active_phase_evidence(
+            resolved.root,
+            resolved.root / ".cw/runtime/READY_FOR_REVIEW.json",
+        )
+        self.assertEqual(self.case.phase_id, payload["phase"])
+        self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
 
     def tree(self) -> dict[str, bytes]:
         return {

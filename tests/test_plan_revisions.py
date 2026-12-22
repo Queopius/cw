@@ -847,7 +847,7 @@ class PlanRevisionTransactionTests(unittest.TestCase):
             old_id, _ = active_revision(case.repo.root, state, case.repo.workflow)
             backup = backup_metadata(case.repo.root)
             readme = case.repo.root / "README.md"
-            readme.write_text("must survive\n", encoding="utf-8")
+            readme.write_bytes(b"must survive\n")
             journal = {
                 "schema_version": 1, "kind": "plan_rebaseline_transaction", "status": "PREPARED",
                 "stage": "prepared", "proposal_id": "pp-" + "0" * 64,
