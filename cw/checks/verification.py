@@ -448,7 +448,11 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
         return path.resolve() if path.is_absolute() else (canonical_root / path).resolve()
 
     observed_root = query("--show-toplevel")
-    if os.path.normcase(str(observed_root)) != os.path.normcase(str(canonical_root)):
+    try:
+        same_repository_root = os.path.samefile(observed_root, canonical_root)
+    except OSError:
+        same_repository_root = False
+    if not same_repository_root:
         raise CwError("Git repository identity is incoherent", ErrorCode.INTEGRITY_ERROR)
     paths = [query("--git-dir"), query("--git-common-dir")]
     snap: dict[str, tuple[str, int, str | None]] = {}

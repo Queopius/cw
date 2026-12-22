@@ -1103,7 +1103,17 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
                 output = io.StringIO()
                 with redirect_stdout(output):
                     status = main(("doctor", "--reviewer", "--json"))
-                self.assertEqual(0, status, output.getvalue())
+                diagnostic_path = self.case.root / ".cw/logs/last-error.json"
+                diagnostic = (
+                    json.loads(diagnostic_path.read_text(encoding="utf-8"))
+                    if diagnostic_path.is_file()
+                    else {}
+                )
+                self.assertEqual(
+                    0,
+                    status,
+                    f"{output.getvalue()}\nsafe traceback: {diagnostic.get('safe_traceback')}",
+                )
             from cw.core.audit import audit_history
 
             audit_history(self.case.root, load_workflow(self.case.root), load_state(self.case.root))

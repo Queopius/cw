@@ -18,7 +18,7 @@ FAKE = Path(__file__).parent / "fixtures/fake_codex/fake_codex.py"
 
 
 class FakeCodexContractTests(unittest.TestCase):
-    def run_fake(self, arguments, *, role, scenario="success", cwd=None, timeout=10):
+    def run_fake(self, arguments, *, role, scenario="success", cwd=None, timeout=10, input_text=None):
         environment = {
             **os.environ,
             f"CW_{role.upper()}_ACTIVE": "1",
@@ -26,7 +26,7 @@ class FakeCodexContractTests(unittest.TestCase):
         }
         return subprocess.run(
             [sys.executable, str(FAKE), *arguments], cwd=cwd, env=environment,
-            text=True, capture_output=True, timeout=timeout, check=False,
+            input=input_text, text=True, capture_output=True, timeout=timeout, check=False,
         )
 
     def test_planner_writes_valid_bounded_public_result(self):
@@ -41,6 +41,17 @@ class FakeCodexContractTests(unittest.TestCase):
             payload = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(1, len(payload["phases"]))
             self.assertNotIn("reasoning", output.read_text(encoding="utf-8").lower())
+
+    def test_fake_codex_consumes_large_prompt_from_stdin(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "plan.json"
+            completed = self.run_fake(
+                ["--cd", str(root), "exec", "--output-last-message", str(output), "-"],
+                role="planner", cwd=root, input_text="prompt " * 200_000,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertTrue(output.is_file())
 
     def test_planner_failure_and_malformed_output_are_detectable(self):
         with tempfile.TemporaryDirectory() as temporary:
