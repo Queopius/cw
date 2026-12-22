@@ -7,11 +7,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import cw.core.protected_metadata_reconciliation as protected_metadata
+from cw.core import locking
 from cw.core.audit import audit_history
 from cw.core.authorization import (
     Actor,
@@ -20,6 +22,7 @@ from cw.core.authorization import (
     issue_user_authorization,
 )
 from cw.core.errors import CwError
+from cw.core.initialize import backup_metadata
 from cw.core.protected_metadata_reconciliation import (
     AUTHORIZATION_ACTION,
     PROTECTED_PATHS,
@@ -305,6 +308,72 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
         self.assertEqual(old_phase_gate, phase_gate.read_bytes())
         self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-proposals").exists())
 
+    def test_runtime_binding_proposal_is_not_written_to_replaced_project_root(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("root-pinned proposal persistence requires descriptor-relative no-follow operations")
+        _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        held_root = root.with_name(root.name + "-held")
+        replacement_root = root.with_name(root.name + "-replacement")
+        shutil.copytree(root, replacement_root)
+        original_create = protected_metadata._atomic_protected_metadata_json_new
+
+        def replace_before_persist(
+            project_root: Path,
+            expected_identity: dict[str, int],
+            relative: str,
+            payload: dict[str, object],
+        ) -> None:
+            root.rename(held_root)
+            replacement_root.rename(root)
+            original_create(project_root, expected_identity, relative, payload)
+
+        try:
+            with patch.object(protected_metadata, "_atomic_protected_metadata_json_new", replace_before_persist), self.assertRaises(CwError) as replaced:
+                create_runtime_binding_proposal(root, "Reject proposal persistence into a replacement root")
+            self.assertEqual("OPERATION_CONFLICT", replaced.exception.code.value)
+            self.assertFalse((root / protected_metadata.RUNTIME_BINDING_PROPOSALS).exists())
+            self.assertFalse((held_root / protected_metadata.RUNTIME_BINDING_PROPOSALS).exists())
+        finally:
+            root.rename(replacement_root)
+            held_root.rename(root)
+            if replacement_root.exists():
+                shutil.rmtree(replacement_root)
+
+    def test_runtime_binding_backup_stays_on_pinned_root_during_replacement(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("root-pinned backup requires descriptor-relative no-follow operations")
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = create_runtime_binding_proposal(root, "Reject backup writes through a replaced project root")
+        held_root = root.with_name(root.name + "-held")
+        replacement_root = root.with_name(root.name + "-replacement")
+        shutil.copytree(root, replacement_root)
+        replacement_backups = sorted((replacement_root / ".cw/backups").glob("*")) if (replacement_root / ".cw/backups").exists() else []
+        original_backup = backup_metadata
+
+        def replace_before_backup(project_root: Path) -> Path:
+            root.rename(held_root)
+            replacement_root.rename(root)
+            return original_backup(project_root)
+
+        try:
+            with patch("cw.core.initialize.backup_metadata", replace_before_backup), self.assertRaises(CwError) as replaced:
+                apply_runtime_binding(
+                    root, proposal["proposal_id"], proposal["proposal_sha256"], _runtime_authorization(proposal),
+                )
+            self.assertEqual("TRANSACTION_RECOVERY_REQUIRED", replaced.exception.code.value)
+            actual_backups = sorted((root / ".cw/backups").glob("*")) if (root / ".cw/backups").exists() else []
+            self.assertEqual(replacement_backups, actual_backups)
+            self.assertEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+            self.assertEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+            self.assertFalse((root / TRANSACTION).exists())
+        finally:
+            root.rename(replacement_root)
+            held_root.rename(root)
+            if replacement_root.exists():
+                shutil.rmtree(replacement_root)
+
     def test_runtime_binding_apply_fails_closed_without_atomic_nofollow_identity(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
         from cw.core.build import runtime_identity
@@ -457,6 +526,182 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
         recovered = recover_protected_metadata_reconciliation(self.repo.root)
         self.assertTrue(recovered["committed"])
         self.assertEqual("APPLIED", show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])["status"])
+
+    def test_runtime_binding_rejects_project_root_replacement_after_transaction(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = create_runtime_binding_proposal(root, "Reject project-root replacement during apply")
+        self.require_atomic_runtime_binding(proposal)
+        held_root = root.with_name(root.name + "-held")
+        replacement_root = root.with_name(root.name + "-replacement")
+        shutil.copytree(root, replacement_root)
+
+        def replace_root(point: str) -> None:
+            if point == "after_transaction":
+                root.rename(held_root)
+                replacement_root.rename(root)
+
+        try:
+            with self.assertRaises(CwError) as replaced:
+                apply_runtime_binding(
+                    root, proposal["proposal_id"], proposal["proposal_sha256"],
+                    _runtime_authorization(proposal), failure_injector=replace_root,
+                )
+            self.assertEqual("TRANSACTION_RECOVERY_REQUIRED", replaced.exception.code.value)
+            self.assertEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+            self.assertEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+            self.assertFalse((root / TRANSACTION).exists())
+            self.assertFalse((root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
+        finally:
+            if root.exists():
+                root.rename(replacement_root)
+            if held_root.exists():
+                held_root.rename(root)
+            if replacement_root.exists():
+                shutil.rmtree(replacement_root)
+
+        recovered = recover_protected_metadata_reconciliation(root)
+        self.assertFalse(recovered["committed"])
+        self.assertEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertFalse((root / TRANSACTION).exists())
+
+    def test_runtime_binding_recovery_rejects_replaced_project_root_without_writes(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = create_runtime_binding_proposal(root, "Reject project-root replacement during recovery")
+        self.require_atomic_runtime_binding(proposal)
+
+        def interrupt_after_first_file(point: str) -> None:
+            if point == "after_file:.codex/hooks.json":
+                raise RuntimeError("synthetic interruption before root replacement")
+
+        with self.assertRaises(RuntimeError):
+            apply_runtime_binding(
+                root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal), failure_injector=interrupt_after_first_file,
+            )
+        held_root = root.with_name(root.name + "-held")
+        replacement_root = root.with_name(root.name + "-replacement")
+        shutil.copytree(root, replacement_root)
+        copied_hooks = (replacement_root / ".codex/hooks.json").read_bytes()
+        copied_phase_gate = (replacement_root / ".codex/hooks/phase_gate.py").read_bytes()
+        copied_transaction = (replacement_root / TRANSACTION).read_bytes()
+        root.rename(held_root)
+        replacement_root.rename(root)
+        try:
+            with self.assertRaises(CwError) as replaced:
+                recover_protected_metadata_reconciliation(root)
+            self.assertEqual("TRANSACTION_RECOVERY_REQUIRED", replaced.exception.code.value)
+            self.assertEqual(copied_hooks, (root / ".codex/hooks.json").read_bytes())
+            self.assertEqual(copied_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+            self.assertEqual(copied_transaction, (root / TRANSACTION).read_bytes())
+            self.assertFalse((root / ".cw/locks/operation.lock").exists())
+        finally:
+            root.rename(replacement_root)
+            held_root.rename(root)
+            if replacement_root.exists():
+                shutil.rmtree(replacement_root)
+
+        recovered = recover_protected_metadata_reconciliation(root)
+        self.assertTrue(recovered["committed"])
+        self.assertEqual("APPLIED", show_runtime_binding_proposal(root, proposal["proposal_id"])["status"])
+
+    def test_protected_metadata_recovery_rechecks_root_after_lock_acquisition(self) -> None:
+        root = self.repo.root
+        proposal = create_protected_metadata_reconciliation_proposal(root, "Reject root replacement after recovery lock")
+
+        def interrupt_after_transaction(point: str) -> None:
+            if point == "after_transaction":
+                raise RuntimeError("synthetic interruption before state write")
+
+        with self.assertRaises(RuntimeError):
+            apply_protected_metadata_reconciliation(
+                root, proposal["proposal_id"], proposal["proposal_sha256"], _authorization(proposal),
+                failure_injector=interrupt_after_transaction,
+            )
+        transaction_before = (root / TRANSACTION).read_bytes()
+        held_root = root.with_name(root.name + "-held")
+        replacement_root = root.with_name(root.name + "-replacement")
+        shutil.copytree(root, replacement_root)
+        state_before = (replacement_root / ".cw/state.json").read_bytes()
+        original_lock = locking.operation_lock
+
+        @contextmanager
+        def replace_root_after_lock(
+            lock_root: Path,
+            operation: str,
+            *,
+            expected_root_identity: tuple[int, int] | None = None,
+        ):
+            with original_lock(lock_root, operation, expected_root_identity=expected_root_identity):
+                if operation == "protected-metadata-recover":
+                    root.rename(held_root)
+                    replacement_root.rename(root)
+                yield
+
+        try:
+            with patch("cw.core.locking.operation_lock", replace_root_after_lock), self.assertRaises(CwError) as replaced:
+                recover_protected_metadata_reconciliation(root)
+            self.assertEqual("TRANSACTION_RECOVERY_REQUIRED", replaced.exception.code.value)
+            self.assertEqual(transaction_before, (root / TRANSACTION).read_bytes())
+            self.assertEqual(state_before, (root / ".cw/state.json").read_bytes())
+            self.assertFalse((root / ".cw/locks/operation.lock").exists())
+        finally:
+            root.rename(replacement_root)
+            held_root.rename(root)
+            if replacement_root.exists():
+                shutil.rmtree(replacement_root)
+
+        recovered = recover_protected_metadata_reconciliation(root)
+        self.assertFalse(recovered["committed"])
+        self.assertFalse((root / TRANSACTION).exists())
+
+    def test_protected_metadata_recovery_rejects_root_replacement_before_receipt_creation(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("root-pinned recovery requires descriptor-relative no-follow operations")
+        root = self.repo.root
+        proposal = create_protected_metadata_reconciliation_proposal(root, "Reject root replacement before recovery receipt")
+
+        def interrupt_after_state(point: str) -> None:
+            if point == "after_state":
+                raise RuntimeError("synthetic interruption before receipt creation")
+
+        with self.assertRaises(RuntimeError):
+            apply_protected_metadata_reconciliation(
+                root, proposal["proposal_id"], proposal["proposal_sha256"], _authorization(proposal),
+                failure_injector=interrupt_after_state,
+            )
+        held_root = root.with_name(root.name + "-held")
+        replacement_root = root.with_name(root.name + "-replacement")
+        shutil.copytree(root, replacement_root)
+        replacement_state = (replacement_root / ".cw/state.json").read_bytes()
+        replacement_transaction = (replacement_root / TRANSACTION).read_bytes()
+        original_validate = protected_metadata._validate_proposal
+
+        def replace_root_after_transaction_load(project_root: Path, identifier: str) -> dict[str, object]:
+            result = original_validate(project_root, identifier)
+            root.rename(held_root)
+            replacement_root.rename(root)
+            return result
+
+        try:
+            with patch.object(protected_metadata, "_validate_proposal", replace_root_after_transaction_load), self.assertRaises(CwError) as replaced:
+                recover_protected_metadata_reconciliation(root)
+            self.assertEqual("OPERATION_CONFLICT", replaced.exception.code.value)
+            self.assertEqual(replacement_state, (root / ".cw/state.json").read_bytes())
+            self.assertEqual(replacement_transaction, (root / TRANSACTION).read_bytes())
+            self.assertFalse((root / protected_metadata.RECEIPTS / f"{proposal['proposal_id']}.json").exists())
+        finally:
+            root.rename(replacement_root)
+            held_root.rename(root)
+            if replacement_root.exists():
+                shutil.rmtree(replacement_root)
+
+        recovered = recover_protected_metadata_reconciliation(root)
+        self.assertTrue(recovered["committed"])
+        self.assertFalse((root / TRANSACTION).exists())
+        self.assertTrue((root / protected_metadata.RECEIPTS / f"{proposal['proposal_id']}.json").is_file())
 
     def test_runtime_binding_rolls_back_when_state_changes_during_transaction(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)

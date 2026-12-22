@@ -319,18 +319,22 @@ at the proposal/application and validation/review boundaries.
 Runtime binding inspects the active controller runtime and the project's Stop
 hook plus phase-gate controller command. The proposal records the exact runtime
 version, declared build provenance, executable and package hashes, project and
-plan identities, CAS, and byte diff for those two protected files. The bounded
-package fingerprint includes `__pycache__` bytecode because Python can execute
-it, and uses descriptor-relative no-follow inspection where available. Dry-run
-is read-only. Apply rechecks the runtime identity after changing the hooks and
-before recording its receipt; recovery restores the backup if runtime, state,
-or workflow CAS changed. Apply requires a fresh exact-digest human authorization
-and records a metadata backup and receipt. Rollback is a separate proposal
-bound to an applied receipt. The operation never runs `cw init`, changes the
-plan, creates readiness, or creates a gate. Runtime content hashes establish
-byte identity, not publisher authenticity. On systems without descriptor-
-relative no-follow atomic replacement and runtime scanning, apply fails closed;
-inspection and dry-run remain available. Regression coverage is in
+plan identities, the host-local project-root device and inode, CAS, and byte
+diff for those two protected files. The bounded package fingerprint includes
+`__pycache__` bytecode because Python can execute it, and uses descriptor-
+relative no-follow inspection where available. Dry-run is read-only. On
+supported systems proposal persistence, journal creation, controller writes,
+receipt creation, and transaction cleanup are anchored to the captured project
+root identity; a persistent root replacement fails closed. Apply rechecks the
+runtime identity after changing the hooks and before recording its receipt;
+recovery restores the backup if runtime, state, or workflow CAS changed. Apply
+requires a fresh exact-digest human authorization and records a metadata backup
+and receipt. Rollback is a separate proposal bound to an applied receipt. The
+operation never runs `cw init`, changes the plan, creates readiness, or creates
+a gate. Runtime content hashes establish byte identity, not publisher
+authenticity. On systems without descriptor-relative no-follow atomic
+replacement and runtime scanning, apply fails closed; inspection and dry-run
+remain available. Regression coverage is in
 `tests/test_build_diagnostics.py`,
 `tests/test_protected_metadata_reconciliation.py`,
 `tests/test_artifact_adoption.py`, and

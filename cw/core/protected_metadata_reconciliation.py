@@ -84,13 +84,13 @@ PROTECTED_PATHS = (
 )
 
 _RUNTIME_PROPOSAL_FIELDS = {
-    "schema_version", "kind", "project_id", "repository_root_fingerprint", "workflow_id", "phase",
+    "schema_version", "kind", "project_id", "repository_root_fingerprint", "project_root_identity", "workflow_id", "phase",
     "workflow_sha256", "state_sha256", "plan_revision_id", "plan_revision_sha256", "current_runtime",
     "target_runtime", "entries", "reason", "created_at", "proposal_id", "proposal_sha256", "rollback_of",
 }
 _RUNTIME_RECEIPT_FIELDS = {
     "schema_version", "kind", "operation", "proposal_id", "proposal_sha256", "project_id",
-    "repository_root_fingerprint", "workflow_id", "phase", "workflow_sha256", "state_sha256",
+    "repository_root_fingerprint", "project_root_identity", "workflow_id", "phase", "workflow_sha256", "state_sha256",
     "plan_revision_id", "plan_revision_sha256", "current_runtime", "target_runtime", "entries",
     "backup", "backup_sha256", "backup_state_sha256", "authorization", "applied_at",
     "readiness_granted", "gate_created", "acceptance_granted", "completion_granted", "receipt_sha256",
@@ -474,6 +474,52 @@ def _metadata_entries(root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]
     }
 
 
+def _runtime_project_root_identity(root: Path) -> dict[str, int]:
+    try:
+        canonical = root.resolve(strict=True)
+        metadata = root.stat(follow_symlinks=False)
+    except (OSError, RuntimeError) as exc:
+        raise CwError("Runtime binding project root cannot be identified safely", ErrorCode.INTEGRITY_ERROR) from exc
+    if (
+        not root.is_absolute()
+        or canonical != root
+        or root.is_symlink()
+        or not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_ino <= 0
+    ):
+        raise CwError("Runtime binding project root is not a stable directory", ErrorCode.INTEGRITY_ERROR)
+    return {"device": int(metadata.st_dev), "inode": int(metadata.st_ino)}
+
+
+def _valid_runtime_project_root_identity(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == {"device", "inode"}
+        and all(
+            not isinstance(value.get(key), bool)
+            and isinstance(value.get(key), int)
+            and value[key] >= 0
+            for key in ("device", "inode")
+        )
+        and value["inode"] > 0
+    )
+
+
+def _runtime_binding_dirfd_available() -> bool:
+    return (
+        all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY"))
+        and all(function in os.supports_dir_fd for function in (os.open, os.mkdir, os.stat, os.link, os.unlink))
+    )
+
+
+def _require_runtime_project_root_identity(root: Path, expected: dict[str, int]) -> None:
+    if not _valid_runtime_project_root_identity(expected) or _runtime_project_root_identity(root) != expected:
+        raise CwError(
+            "Runtime binding project root was replaced during the operation",
+            ErrorCode.TRANSACTION_RECOVERY_REQUIRED,
+        )
+
+
 def _make_proposal(root: Path, reason: str, *, created_at: str | None = None) -> dict[str, Any]:
     if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
         raise CwError("Protected metadata reconciliation requires a bounded reason", ErrorCode.USAGE_ERROR, exit_code=2)
@@ -512,6 +558,7 @@ def _runtime_binding_snapshot(
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
         raise CwError("Runtime binding requires a bounded reason", ErrorCode.USAGE_ERROR, exit_code=2)
+    project_root_identity = _runtime_project_root_identity(root)
     workflow = load_workflow(root)
     state = load_state(root)
     _check_quiescent(root, workflow, state)
@@ -553,11 +600,13 @@ def _runtime_binding_snapshot(
             "after_mode": old_mode,
             "diff": _unified_diff(relative, old_bytes, new_bytes),
         })
+    _require_runtime_project_root_identity(root, project_root_identity)
     body = {
         "schema_version": SCHEMA_VERSION,
         "kind": "cw_runtime_binding_proposal",
         "project_id": project["project_id"],
         "repository_root_fingerprint": project["repository_root_fingerprint"],
+        "project_root_identity": project_root_identity,
         "workflow_id": workflow.id,
         "phase": state.get("current_phase"),
         "workflow_sha256": workflow_hash(root / ".codex/workflow/phases.yaml"),
@@ -588,6 +637,7 @@ def _make_runtime_binding_rollback_proposal(
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
         raise CwError("Runtime rollback requires a bounded reason", ErrorCode.USAGE_ERROR, exit_code=2)
+    project_root_identity = _runtime_project_root_identity(root)
     receipt = _validate_runtime_binding_receipt(root, receipt_id)
     if receipt.get("operation") != "bind":
         raise CwError("Runtime rollback requires an applied binding receipt", ErrorCode.INVALID_STATE)
@@ -630,11 +680,13 @@ def _make_runtime_binding_rollback_proposal(
             "after_mode": backup_mode,
             "diff": _unified_diff(relative, old_bytes, backup_bytes),
         })
+    _require_runtime_project_root_identity(root, project_root_identity)
     body = {
         "schema_version": SCHEMA_VERSION,
         "kind": "cw_runtime_binding_rollback_proposal",
         "project_id": project["project_id"],
         "repository_root_fingerprint": project["repository_root_fingerprint"],
+        "project_root_identity": project_root_identity,
         "workflow_id": workflow.id,
         "phase": state.get("current_phase"),
         "workflow_sha256": workflow_hash(root / ".codex/workflow/phases.yaml"),
@@ -671,6 +723,7 @@ def _validate_runtime_binding_proposal(root: Path, identifier: str) -> dict[str,
         or not isinstance(payload.get("project_id"), str)
         or not isinstance(payload.get("repository_root_fingerprint"), str)
         or HEX_ID.fullmatch(str(payload.get("repository_root_fingerprint"))) is None
+        or not _valid_runtime_project_root_identity(payload.get("project_root_identity"))
         or not isinstance(payload.get("workflow_id"), str)
         or any(not isinstance(payload.get(key), str) or SHA256.fullmatch(payload[key]) is None for key in ("workflow_sha256", "state_sha256"))
         or (payload.get("plan_revision_id") is not None and not isinstance(payload.get("plan_revision_id"), str))
@@ -705,6 +758,7 @@ def _validate_runtime_binding_proposal(root: Path, identifier: str) -> dict[str,
     if (
         payload["project_id"] != project["project_id"]
         or payload["repository_root_fingerprint"] != project["repository_root_fingerprint"]
+        or payload["project_root_identity"] != _runtime_project_root_identity(root)
         or payload["workflow_id"] != workflow.id
     ):
         raise CwError("Runtime binding proposal belongs to another project or workflow", ErrorCode.INTEGRITY_ERROR)
@@ -777,7 +831,7 @@ def _validate_runtime_binding_receipt(root: Path, identifier: str) -> dict[str, 
         or any(
             receipt.get(key) != proposal.get(key)
             for key in (
-                "project_id", "repository_root_fingerprint", "workflow_id", "phase", "workflow_sha256",
+                "project_id", "repository_root_fingerprint", "project_root_identity", "workflow_id", "phase", "workflow_sha256",
                 "state_sha256", "plan_revision_id", "plan_revision_sha256", "current_runtime", "target_runtime",
             )
         )
@@ -820,17 +874,30 @@ def prepare_runtime_binding(root: Path, reason: str) -> dict[str, Any]:
 def create_runtime_binding_proposal(root: Path, reason: str) -> dict[str, Any]:
     from .locking import operation_lock
 
-    with operation_lock(root, "runtime-binding-propose"):
+    root_identity = _runtime_project_root_identity(root)
+    expected_lock_identity = (
+        (root_identity["device"], root_identity["inode"])
+        if _runtime_binding_dirfd_available() else None
+    )
+    with operation_lock(root, "runtime-binding-propose", expected_root_identity=expected_lock_identity):
+        _require_runtime_project_root_identity(root, root_identity)
         proposal, _ = _runtime_binding_snapshot(root, reason)
+        _require_runtime_project_root_identity(root, root_identity)
         if not any(item["before_sha256"] != item["after_sha256"] for item in proposal["entries"]):
             return {**proposal, "status": "ALREADY_BOUND", "changed": False, "persisted": False, "approval_required": False, "automatic_approval": False}
-        directory = safe_directory(root / RUNTIME_BINDING_PROPOSALS, RUNTIME_BINDING_PROPOSALS, create=True)
-        path = directory / f"{proposal['proposal_id']}.json"
+        proposal_relative = f"{RUNTIME_BINDING_PROPOSALS}/{proposal['proposal_id']}.json"
+        path = root / proposal_relative
         if path.exists() or path.is_symlink():
+            _require_runtime_project_root_identity(root, root_identity)
             if _validate_runtime_binding_proposal(root, proposal["proposal_id"]) != proposal:
                 raise CwError("Runtime binding proposal identity collision", ErrorCode.INTEGRITY_ERROR)
+            _require_runtime_project_root_identity(root, root_identity)
+        elif _runtime_binding_dirfd_available():
+            _atomic_protected_metadata_json_new(root, root_identity, proposal_relative, proposal)
         else:
+            safe_directory(path.parent, RUNTIME_BINDING_PROPOSALS, create=True)
             atomic_json_new(path, proposal)
+            _require_runtime_project_root_identity(root, root_identity)
         return {
             **proposal,
             "status": "PENDING",
@@ -850,15 +917,28 @@ def create_runtime_binding_rollback_proposal(
 ) -> dict[str, Any]:
     from .locking import operation_lock
 
-    with operation_lock(root, "runtime-binding-rollback-propose"):
+    root_identity = _runtime_project_root_identity(root)
+    expected_lock_identity = (
+        (root_identity["device"], root_identity["inode"])
+        if _runtime_binding_dirfd_available() else None
+    )
+    with operation_lock(root, "runtime-binding-rollback-propose", expected_root_identity=expected_lock_identity):
+        _require_runtime_project_root_identity(root, root_identity)
         proposal, _ = _make_runtime_binding_rollback_proposal(root, receipt_id, reason)
-        directory = safe_directory(root / RUNTIME_BINDING_PROPOSALS, RUNTIME_BINDING_PROPOSALS, create=True)
-        path = directory / f"{proposal['proposal_id']}.json"
+        _require_runtime_project_root_identity(root, root_identity)
+        proposal_relative = f"{RUNTIME_BINDING_PROPOSALS}/{proposal['proposal_id']}.json"
+        path = root / proposal_relative
         if path.exists() or path.is_symlink():
+            _require_runtime_project_root_identity(root, root_identity)
             if _validate_runtime_binding_proposal(root, proposal["proposal_id"]) != proposal:
                 raise CwError("Runtime rollback proposal identity collision", ErrorCode.INTEGRITY_ERROR)
+            _require_runtime_project_root_identity(root, root_identity)
+        elif _runtime_binding_dirfd_available():
+            _atomic_protected_metadata_json_new(root, root_identity, proposal_relative, proposal)
         else:
+            safe_directory(path.parent, RUNTIME_BINDING_PROPOSALS, create=True)
             atomic_json_new(path, proposal)
+            _require_runtime_project_root_identity(root, root_identity)
         return {
             **proposal,
             "status": "PENDING",
@@ -925,7 +1005,196 @@ def show_runtime_binding_proposal(root: Path, identifier: str) -> dict[str, Any]
     }
 
 
-def _write_runtime_binding_file(root: Path, relative: str, expected_sha: str, content: bytes, mode: int) -> None:
+def _runtime_binding_open_root(root: Path, expected_identity: dict[str, int]) -> int:
+    if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY")) or os.open not in os.supports_dir_fd:
+        raise CwError("Project root identity cannot be pinned with no-follow handles", ErrorCode.INTEGRITY_ERROR)
+    try:
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        opened = os.fstat(descriptor)
+        current = root.stat(follow_symlinks=False)
+        canonical = root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise CwError("Project root cannot be opened safely for runtime binding", ErrorCode.INTEGRITY_ERROR) from exc
+    if (
+        (opened.st_dev, opened.st_ino) != (expected_identity.get("device"), expected_identity.get("inode"))
+        or (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
+        or not stat.S_ISDIR(opened.st_mode)
+        or canonical != root
+    ):
+        os.close(descriptor)
+        raise CwError("Runtime binding project root was replaced during the operation", ErrorCode.OPERATION_CONFLICT)
+    return descriptor
+
+
+def _runtime_binding_backup_metadata(root: Path, expected_identity: dict[str, int]) -> Path:
+    from .initialize import backup_metadata
+
+    root_fd = _runtime_binding_open_root(root, expected_identity)
+    try:
+        descriptor_root = next(
+            (
+                candidate for prefix in ("/dev/fd", "/proc/self/fd")
+                if (candidate := Path(prefix) / str(root_fd)).is_dir()
+            ),
+            None,
+        )
+        if descriptor_root is None:
+            raise CwError(
+                "Runtime binding cannot create a root-pinned metadata backup on this platform",
+                ErrorCode.INTEGRITY_ERROR,
+            )
+        backup_path = backup_metadata(descriptor_root)
+        try:
+            relative = backup_path.relative_to(descriptor_root)
+        except ValueError as exc:
+            raise CwError("Runtime binding backup escaped its pinned project root", ErrorCode.INTEGRITY_ERROR) from exc
+        _require_runtime_project_root_identity(root, expected_identity)
+        return root / relative
+    finally:
+        os.close(root_fd)
+
+
+def _runtime_binding_parent_fd(
+    root_fd: int,
+    relative: str,
+    *,
+    create_parents: bool,
+) -> tuple[int, str]:
+    parts = relative.split("/")
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise CwError("Runtime binding transaction path is invalid", ErrorCode.INTEGRITY_ERROR)
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent_fd = os.dup(root_fd)
+    try:
+        for component in parts[:-1]:
+            try:
+                child_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+            except FileNotFoundError:
+                if not create_parents or os.mkdir not in os.supports_dir_fd:
+                    raise
+                os.mkdir(component, 0o700, dir_fd=parent_fd)
+                os.fsync(parent_fd)
+                child_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+            os.close(parent_fd)
+            parent_fd = child_fd
+        return parent_fd, parts[-1]
+    except OSError as exc:
+        os.close(parent_fd)
+        raise CwError("Runtime binding transaction directory changed or is unsafe", ErrorCode.INTEGRITY_ERROR) from exc
+
+
+def _atomic_protected_metadata_json_new(
+    root: Path,
+    expected_root_identity: dict[str, int],
+    relative: str,
+    payload: dict[str, Any],
+) -> None:
+    if not all(function in os.supports_dir_fd for function in (os.link, os.unlink, os.stat)):
+        raise CwError("Atomic runtime binding receipts require descriptor-relative file operations", ErrorCode.INTEGRITY_ERROR)
+    root_fd = _runtime_binding_open_root(root, expected_root_identity)
+    parent_fd: int | None = None
+    temporary_name: str | None = None
+    file_fd: int | None = None
+    try:
+        parent_fd, name = _runtime_binding_parent_fd(root_fd, relative, create_parents=True)
+        content = (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8")
+        temporary_name = f".{name}.cw-{secrets.token_hex(16)}.tmp"
+        file_fd = os.open(
+            temporary_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_BINARY", 0),
+            0o600,
+            dir_fd=parent_fd,
+        )
+        offset = 0
+        while offset < len(content):
+            written = os.write(file_fd, content[offset:])
+            if written <= 0:
+                raise CwError("Runtime binding transaction made no write progress", ErrorCode.INTEGRITY_ERROR)
+            offset += written
+        os.fsync(file_fd)
+        temporary_identity = os.fstat(file_fd)
+        os.link(temporary_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+        target_identity = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if (target_identity.st_dev, target_identity.st_ino) != (temporary_identity.st_dev, temporary_identity.st_ino):
+            raise CwError("Runtime binding transaction entry changed during creation", ErrorCode.OPERATION_CONFLICT)
+        os.unlink(temporary_name, dir_fd=parent_fd)
+        temporary_name = None
+        os.fsync(parent_fd)
+    except FileExistsError as exc:
+        raise CwError("Runtime binding transaction or receipt already exists", ErrorCode.OPERATION_CONFLICT) from exc
+    except OSError as exc:
+        raise CwError("Runtime binding transaction or receipt could not be written safely", ErrorCode.INTEGRITY_ERROR) from exc
+    finally:
+        if temporary_name is not None and parent_fd is not None:
+            try:
+                os.unlink(temporary_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        if file_fd is not None:
+            os.close(file_fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
+        os.close(root_fd)
+    _require_runtime_project_root_identity(root, expected_root_identity)
+
+
+def _unlink_protected_metadata_transaction(
+    root: Path,
+    expected_root_identity: dict[str, int],
+    expected_transaction: dict[str, Any],
+) -> None:
+    if os.open not in os.supports_dir_fd or os.unlink not in os.supports_dir_fd or not all(
+        hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY")
+    ):
+        raise CwError("Runtime binding transaction cannot be removed through no-follow handles", ErrorCode.INTEGRITY_ERROR)
+    root_fd = _runtime_binding_open_root(root, expected_root_identity)
+    parent_fd: int | None = None
+    file_fd: int | None = None
+    try:
+        parent_fd, name = _runtime_binding_parent_fd(root_fd, TRANSACTION, create_parents=False)
+        file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_BINARY", 0), dir_fd=parent_fd)
+        opened = os.fstat(file_fd)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size > 16 * 1024 * 1024:
+            raise CwError("Runtime binding transaction file is unsafe", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
+        content = bytearray()
+        while chunk := os.read(file_fd, 1024 * 1024):
+            content.extend(chunk)
+            if len(content) > 16 * 1024 * 1024:
+                raise CwError("Runtime binding transaction file exceeds its limit", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
+        current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        try:
+            actual_transaction = json.loads(content.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise CwError("Runtime binding transaction changed before cleanup", ErrorCode.TRANSACTION_RECOVERY_REQUIRED) from exc
+        if (
+            (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
+            or not isinstance(actual_transaction, dict)
+            or actual_transaction.get("transaction_sha256") != expected_transaction.get("transaction_sha256")
+            or actual_transaction.get("transaction_sha256") != _digest(actual_transaction, omit=("transaction_sha256",))
+        ):
+            raise CwError("Runtime binding transaction changed before cleanup", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
+        os.unlink(name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    except CwError:
+        raise
+    except OSError as exc:
+        raise CwError("Runtime binding transaction could not be removed safely", ErrorCode.TRANSACTION_RECOVERY_REQUIRED) from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
+        os.close(root_fd)
+
+
+def _write_runtime_binding_file(
+    root: Path,
+    relative: str,
+    expected_sha: str,
+    content: bytes,
+    mode: int,
+    expected_root_identity: dict[str, int],
+) -> None:
     if (
         os.open not in os.supports_dir_fd
         or os.rename not in os.supports_dir_fd
@@ -952,6 +1221,11 @@ def _write_runtime_binding_file(root: Path, relative: str, expected_sha: str, co
             raise CwError("Protected controller root changed during runtime binding", ErrorCode.OPERATION_CONFLICT)
         parent_fd = os.open(root, directory_flags)
         descriptors.append(parent_fd)
+        opened_root = os.fstat(parent_fd)
+        if (opened_root.st_dev, opened_root.st_ino) != (
+            expected_root_identity.get("device"), expected_root_identity.get("inode"),
+        ):
+            raise CwError("Runtime binding project root was replaced during the operation", ErrorCode.OPERATION_CONFLICT)
         for component in parts[:-1]:
             parent_fd = os.open(component, directory_flags, dir_fd=parent_fd)
             descriptors.append(parent_fd)
@@ -1017,6 +1291,7 @@ def _write_runtime_binding_file(root: Path, relative: str, expected_sha: str, co
             or stat.S_IMODE(verified.st_mode) != mode
         ):
             raise CwError("Protected controller file replacement did not verify", ErrorCode.INTEGRITY_ERROR, details=relative)
+        _require_runtime_project_root_identity(root, expected_root_identity)
     except CwError:
         raise
     except OSError as exc:
@@ -1038,6 +1313,7 @@ def _rollback_runtime_binding_files(
     root: Path,
     backup: str,
     entries: list[dict[str, Any]],
+    expected_root_identity: dict[str, int],
 ) -> None:
     """Restore only transaction-owned bytes, rejecting any intervening writer."""
     for item in entries:
@@ -1061,7 +1337,9 @@ def _rollback_runtime_binding_files(
                 ErrorCode.TRANSACTION_RECOVERY_REQUIRED,
                 details=relative,
             )
-        _write_runtime_binding_file(root, relative, item["after_sha256"], before_bytes, item["before_mode"])
+        _write_runtime_binding_file(
+            root, relative, item["after_sha256"], before_bytes, item["before_mode"], expected_root_identity,
+        )
 
 
 def _runtime_receipt_payload(
@@ -1083,6 +1361,7 @@ def _runtime_receipt_payload(
         "proposal_sha256": proposal["proposal_sha256"],
         "project_id": proposal["project_id"],
         "repository_root_fingerprint": proposal["repository_root_fingerprint"],
+        "project_root_identity": proposal["project_root_identity"],
         "workflow_id": proposal["workflow_id"],
         "phase": proposal["phase"],
         "workflow_sha256": proposal["workflow_sha256"],
@@ -1157,8 +1436,18 @@ def apply_runtime_binding(
     ):
         raise CwError("Runtime binding authorization does not match the exact proposal", ErrorCode.AUTHORIZATION_REQUIRED)
 
-    with operation_lock(root, "runtime-binding-apply"):
+    project_root_identity = proposal["project_root_identity"]
+    if not _runtime_binding_dirfd_available():
+        raise CwError(
+            "Runtime binding apply is unavailable without descriptor-relative no-follow operations",
+            ErrorCode.INTEGRITY_ERROR,
+        )
+    with operation_lock(
+        root, "runtime-binding-apply",
+        expected_root_identity=(project_root_identity["device"], project_root_identity["inode"]),
+    ):
         grant = validate_authorization(authorization.authorization, action=action, resource_id=proposal_sha256)
+        _require_runtime_project_root_identity(root, project_root_identity)
         transaction_path = root / TRANSACTION
         if transaction_path.exists() or transaction_path.is_symlink():
             raise CwError("A protected metadata transaction requires recovery", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
@@ -1196,7 +1485,9 @@ def apply_runtime_binding(
             )
 
         before_state_sha = sha256_file(root / ".cw/state.json")
-        backup_path = backup_metadata(root)
+        _require_runtime_project_root_identity(root, project_root_identity)
+        backup_path = _runtime_binding_backup_metadata(root, project_root_identity)
+        _require_runtime_project_root_identity(root, project_root_identity)
         backup = backup_path.relative_to(root).as_posix()
         if (
             before_state_sha != proposal["state_sha256"]
@@ -1213,6 +1504,7 @@ def apply_runtime_binding(
             "kind": "runtime_binding_transaction",
             "proposal_id": identifier,
             "proposal_sha256": proposal_sha256,
+            "project_root_identity": project_root_identity,
             "workflow_sha256": proposal["workflow_sha256"],
             "state_sha256": before_state_sha,
             "backup": backup,
@@ -1227,16 +1519,18 @@ def apply_runtime_binding(
             "receipt": receipt,
         }
         transaction["transaction_sha256"] = _digest(transaction)
-        atomic_json_new(transaction_path, transaction)
+        _atomic_protected_metadata_json_new(root, project_root_identity, TRANSACTION, transaction)
         if failure_injector:
             failure_injector("after_transaction")
+        _require_runtime_project_root_identity(root, project_root_identity)
         for item in transaction["entries"]:
             content = base64.b64decode(item["after_content_base64"], validate=True)
             _write_runtime_binding_file(
-                root, item["path"], item["before_sha256"], content, item["after_mode"],
+                root, item["path"], item["before_sha256"], content, item["after_mode"], project_root_identity,
             )
             if failure_injector:
                 failure_injector(f"after_file:{item['path']}")
+            _require_runtime_project_root_identity(root, project_root_identity)
         if (
             not _runtime_binding_identities_match(proposal)
             or
@@ -1247,12 +1541,12 @@ def apply_runtime_binding(
                 "Runtime, workflow, or state changed during runtime binding; the protected transaction requires recovery",
                 ErrorCode.TRANSACTION_RECOVERY_REQUIRED,
             )
-        receipt_path = _runtime_binding_receipt_path(root, identifier, create=True)
-        atomic_json_new(receipt_path, receipt)
+        receipt_relative = f"{RUNTIME_BINDING_RECEIPTS}/{identifier}.json"
+        receipt_path = root / receipt_relative
+        _atomic_protected_metadata_json_new(root, project_root_identity, receipt_relative, receipt)
         if failure_injector:
             failure_injector("after_receipt")
-        transaction_path.unlink()
-        fsync_directory(transaction_path.parent)
+        _unlink_protected_metadata_transaction(root, project_root_identity, transaction)
         return {
             "status": "APPLIED", "proposal_id": identifier, "proposal_sha256": proposal_sha256,
             "receipt": receipt_path.relative_to(root).as_posix(), "receipt_sha256": receipt["receipt_sha256"],
@@ -1659,7 +1953,28 @@ def apply_protected_metadata_reconciliation(
 def recover_protected_metadata_reconciliation(root: Path) -> dict[str, Any] | None:
     from .locking import operation_lock
 
-    with operation_lock(root, "protected-metadata-recover"):
+    expected_root_identity = _runtime_project_root_identity(root)
+    initial_path = root / TRANSACTION
+    if initial_path.exists() or initial_path.is_symlink():
+        safe_file(initial_path, TRANSACTION, required=True)
+        initial_transaction = load_json(initial_path)
+        if isinstance(initial_transaction, dict) and initial_transaction.get("kind") == "runtime_binding_transaction":
+            if not _runtime_binding_dirfd_available():
+                raise CwError(
+                    "Runtime binding recovery is unavailable without descriptor-relative no-follow operations",
+                    ErrorCode.TRANSACTION_RECOVERY_REQUIRED,
+                )
+            recorded_identity = initial_transaction.get("project_root_identity")
+            if not _valid_runtime_project_root_identity(recorded_identity):
+                raise CwError("Runtime binding transaction project root identity is invalid", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
+            _require_runtime_project_root_identity(root, recorded_identity)
+            expected_root_identity = recorded_identity
+    expected_lock_identity = (
+        (expected_root_identity["device"], expected_root_identity["inode"])
+        if _runtime_binding_dirfd_available() else None
+    )
+    with operation_lock(root, "protected-metadata-recover", expected_root_identity=expected_lock_identity):
+        _require_runtime_project_root_identity(root, expected_root_identity)
         path = root / TRANSACTION
         if not path.exists() and not path.is_symlink():
             return None
@@ -1667,8 +1982,10 @@ def recover_protected_metadata_reconciliation(root: Path) -> dict[str, Any] | No
         transaction = load_json(path)
         if not isinstance(transaction, dict):
             raise CwError("Protected metadata transaction is invalid", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
+        _require_runtime_project_root_identity(root, expected_root_identity)
         if transaction.get("kind") == "runtime_binding_transaction":
             return _recover_runtime_binding_transaction(root, path, transaction)
+        root_pinned_recovery = _runtime_binding_dirfd_available()
         identifier = transaction.get("proposal_id")
         if (
             transaction.get("kind") != "protected_metadata_reconciliation_transaction"
@@ -1695,8 +2012,11 @@ def recover_protected_metadata_reconciliation(root: Path) -> dict[str, Any] | No
             raise CwError("Protected metadata transaction does not match its proposal or backup", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
         current_state_sha = sha256_file(root / ".cw/state.json")
         if current_state_sha == transaction.get("previous_state_sha256"):
-            path.unlink()
-            fsync_directory(path.parent)
+            if root_pinned_recovery:
+                _unlink_protected_metadata_transaction(root, expected_root_identity, transaction)
+            else:
+                path.unlink()
+                fsync_directory(path.parent)
             return {"recovered": True, "committed": False, "proposal_id": identifier}
         if current_state_sha != transaction.get("resulting_state_sha256"):
             raise CwError("Protected metadata transaction state matches neither CAS value", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
@@ -1713,10 +2033,16 @@ def recover_protected_metadata_reconciliation(root: Path) -> dict[str, Any] | No
             if _validate_receipt(root, str(identifier)) != receipt:
                 raise CwError("Protected metadata receipt conflicts with transaction", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
         else:
-            safe_directory(receipt_path.parent, RECEIPTS, create=True)
-            atomic_json_new(receipt_path, receipt)
-        path.unlink()
-        fsync_directory(path.parent)
+            if root_pinned_recovery:
+                _atomic_protected_metadata_json_new(root, expected_root_identity, receipt_path.relative_to(root).as_posix(), receipt)
+            else:
+                safe_directory(receipt_path.parent, RECEIPTS, create=True)
+                atomic_json_new(receipt_path, receipt)
+        if root_pinned_recovery:
+            _unlink_protected_metadata_transaction(root, expected_root_identity, transaction)
+        else:
+            path.unlink()
+            fsync_directory(path.parent)
         return {"recovered": True, "committed": True, "proposal_id": identifier, "receipt": receipt_path.relative_to(root).as_posix()}
 
 
@@ -1726,7 +2052,7 @@ def _recover_runtime_binding_transaction(
     transaction: dict[str, Any],
 ) -> dict[str, Any]:
     expected_fields = {
-        "schema_version", "kind", "proposal_id", "proposal_sha256", "workflow_sha256", "state_sha256",
+        "schema_version", "kind", "proposal_id", "proposal_sha256", "project_root_identity", "workflow_sha256", "state_sha256",
         "backup", "backup_sha256", "entries", "receipt", "transaction_sha256",
     }
     identifier = transaction.get("proposal_id")
@@ -1734,6 +2060,7 @@ def _recover_runtime_binding_transaction(
         set(transaction) != expected_fields
         or transaction.get("schema_version") != SCHEMA_VERSION
         or transaction.get("kind") != "runtime_binding_transaction"
+        or not _valid_runtime_project_root_identity(transaction.get("project_root_identity"))
         or not isinstance(identifier, str)
         or RUNTIME_BINDING_ID.fullmatch(identifier) is None
         or transaction.get("transaction_sha256") != _digest(transaction, omit=("transaction_sha256",))
@@ -1742,10 +2069,12 @@ def _recover_runtime_binding_transaction(
         or [item.get("path") for item in transaction["entries"] if isinstance(item, dict)] != list(RUNTIME_BINDING_PATHS)
     ):
         raise CwError("Runtime binding transaction integrity failed", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
+    _require_runtime_project_root_identity(root, transaction["project_root_identity"])
     proposal = _validate_runtime_binding_proposal(root, identifier)
     receipt = transaction["receipt"]
     if (
         transaction.get("proposal_sha256") != proposal.get("proposal_sha256")
+        or transaction.get("project_root_identity") != proposal.get("project_root_identity")
         or transaction.get("workflow_sha256") != proposal.get("workflow_sha256")
         or transaction.get("state_sha256") != proposal.get("state_sha256")
         or receipt.get("proposal_id") != identifier
@@ -1814,8 +2143,7 @@ def _recover_runtime_binding_transaction(
                 "Committed runtime binding was modified before transaction cleanup",
                 ErrorCode.TRANSACTION_RECOVERY_REQUIRED,
             )
-        transaction_path.unlink()
-        fsync_directory(transaction_path.parent)
+        _unlink_protected_metadata_transaction(root, transaction["project_root_identity"], transaction)
         return {
             "recovered": True,
             "committed": True,
@@ -1830,9 +2158,10 @@ def _recover_runtime_binding_transaction(
         or current_workflow_sha != transaction["workflow_sha256"]
         or not runtime_matches
     ):
-        _rollback_runtime_binding_files(root, str(transaction["backup"]), actual_entries)
-        transaction_path.unlink()
-        fsync_directory(transaction_path.parent)
+        _rollback_runtime_binding_files(
+            root, str(transaction["backup"]), actual_entries, transaction["project_root_identity"],
+        )
+        _unlink_protected_metadata_transaction(root, transaction["project_root_identity"], transaction)
         reason = (
             "target_runtime_changed" if not runtime_matches
             else "workflow_or_state_cas_changed"
@@ -1840,14 +2169,14 @@ def _recover_runtime_binding_transaction(
         return {"recovered": True, "committed": False, "proposal_id": identifier, "reason": reason}
 
     if all(current[item["path"]][1] == item["before_sha256"] for item in actual_entries):
-        transaction_path.unlink()
-        fsync_directory(transaction_path.parent)
+        _unlink_protected_metadata_transaction(root, transaction["project_root_identity"], transaction)
         return {"recovered": True, "committed": False, "proposal_id": identifier}
     for item in actual_entries:
         relative = item["path"]
         if current[relative][1] == item["before_sha256"]:
             _write_runtime_binding_file(
                 root, relative, item["before_sha256"], target_bytes[relative], item["after_mode"],
+                transaction["project_root_identity"],
             )
 
     try:
@@ -1861,9 +2190,10 @@ def _recover_runtime_binding_transaction(
         or final_workflow_sha != transaction["workflow_sha256"]
         or not runtime_matches
     ):
-        _rollback_runtime_binding_files(root, str(transaction["backup"]), actual_entries)
-        transaction_path.unlink()
-        fsync_directory(transaction_path.parent)
+        _rollback_runtime_binding_files(
+            root, str(transaction["backup"]), actual_entries, transaction["project_root_identity"],
+        )
+        _unlink_protected_metadata_transaction(root, transaction["project_root_identity"], transaction)
         return {
             "recovered": True,
             "committed": False,
@@ -1874,17 +2204,17 @@ def _recover_runtime_binding_transaction(
             ),
         }
 
-    receipt_path = _runtime_binding_receipt_path(root, identifier, create=True)
+    receipt_relative = f"{RUNTIME_BINDING_RECEIPTS}/{identifier}.json"
+    receipt_path = root / receipt_relative
     if receipt_path.exists() or receipt_path.is_symlink():
         if _validate_runtime_binding_receipt(root, identifier) != receipt:
             raise CwError("Runtime binding receipt conflicts with its transaction", ErrorCode.TRANSACTION_RECOVERY_REQUIRED)
     else:
-        atomic_json_new(receipt_path, receipt)
+        _atomic_protected_metadata_json_new(root, transaction["project_root_identity"], receipt_relative, receipt)
     for item in actual_entries:
         if _read_runtime_binding_file(root, item["path"])[1] != item["after_sha256"]:
             raise CwError("Runtime binding recovery did not verify the committed files", ErrorCode.TRANSACTION_RECOVERY_REQUIRED, details=item["path"])
-    transaction_path.unlink()
-    fsync_directory(transaction_path.parent)
+    _unlink_protected_metadata_transaction(root, transaction["project_root_identity"], transaction)
     return {"recovered": True, "committed": True, "proposal_id": identifier, "receipt": receipt_path.relative_to(root).as_posix()}
 
 
