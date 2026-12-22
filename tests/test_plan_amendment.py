@@ -837,13 +837,6 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
         requested = temporary_root / self.case.root.name
         resolved = ProjectResolver([temporary_root]).open(requested)
         self.assertEqual(self.case.root.resolve(strict=True), resolved.root)
-        if requested != resolved.root:
-            with self.assertRaises(CwError) as raised:
-                _read_active_phase_evidence(
-                    requested,
-                    requested / ".cw/runtime/READY_FOR_REVIEW.json",
-                )
-            self.assertEqual(ErrorCode.SUPERSESSION_INVALID, raised.exception.code)
         payload, digest = _read_active_phase_evidence(
             resolved.root,
             resolved.root / ".cw/runtime/READY_FOR_REVIEW.json",

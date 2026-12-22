@@ -95,6 +95,13 @@ def _file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
     )
 
 
+def _windows_file_object_identity(metadata: os.stat_result) -> tuple[int, int]:
+    """Return the stable Windows volume and file index used across path and handle stats."""
+    if metadata.st_ino == 0:
+        raise CwError("Phase evidence file identity is unavailable", ErrorCode.SUPERSESSION_INVALID)
+    return metadata.st_dev, metadata.st_ino
+
+
 def _ensure_safe_input(
     root: Path, value: str
 ) -> tuple[Path, tuple[int, int, int, int, int]]:
@@ -915,7 +922,7 @@ def _read_windows_active_phase_evidence(root: Path, path: Path, parts: tuple[str
         before = os.fstat(descriptor)
         identity = _file_identity(before)
         if (
-            identity != _file_identity(before_path)
+            _windows_file_object_identity(before) != _windows_file_object_identity(before_path)
             or not stat.S_ISREG(before.st_mode)
             or before.st_nlink != 1
             or before.st_size > MAX_ACTIVE_EVIDENCE_BYTES
@@ -935,7 +942,7 @@ def _read_windows_active_phase_evidence(root: Path, path: Path, parts: tuple[str
         if _file_identity(after) != identity or total != after.st_size:
             raise CwError("Phase evidence changed while it was read", ErrorCode.OPERATION_CONFLICT)
         after_path = metadata_for(candidate, directory=False)
-        if _file_identity(after_path) != identity:
+        if _windows_file_object_identity(after_path) != _windows_file_object_identity(before):
             raise CwError("Phase evidence path changed while it was read", ErrorCode.OPERATION_CONFLICT)
         for directory, expected in directories:
             current = metadata_for(directory, directory=True)
