@@ -107,7 +107,7 @@ not silently launch a mutating agent.
   different review.
 - `--phase ID` selects the current phase; `--add-artifact PATH` adds one explicit existing file and is repeatable.
 - `--add-review-path PATH` adds one exact existing file to the active phase review scope; it is repeatable.
-- `--cover-future-artifact PHASE PATH JUSTIFICATION` adds one exact artifact already declared by a later ungated phase to that phase's review scope; it is repeatable and is covered by the same persisted proposal digest and authorization as current-phase changes.
+- `--cover-future-artifact PHASE PATH JUSTIFICATION` adds one exact declared artifact to the active or a later phase's review scope. An active-phase target accepts only a uniquely owned artifact from an earlier dependency; later targets may reference their own or a predecessor's artifact. It is repeatable and covered by the same persisted proposal digest and authorization as other changes.
 - `--justification PATH=REASON` gives an individual reason for each governed review-scope addition; it is repeatable.
 - `--propose` persists an immutable active review-scope proposal without changing the plan or evidence.
 - `--proposal-id ID` inspects a proposal read-only, or selects it for apply when combined with `--proposal-sha256 SHA256 --apply --authorize`.

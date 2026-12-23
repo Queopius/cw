@@ -731,6 +731,18 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
             new_review_paths = current_phase.get("review_paths", []) if isinstance(current_phase, dict) else []
             added_review_paths = event.get("added_review_paths", [])
             future_additions = event.get("future_artifact_review_paths", [])
+            safe_added_review_paths = (
+                added_review_paths
+                if isinstance(added_review_paths, list)
+                and all(isinstance(value, str) for value in added_review_paths)
+                else []
+            )
+            safe_future_additions = [
+                item for item in future_additions
+                if isinstance(item, dict)
+                and isinstance(item.get("phase_id"), str)
+                and isinstance(item.get("path"), str)
+            ] if isinstance(future_additions, list) else []
             normalized_current = copy.deepcopy(current["workflow"])
             normalized_current["workflow"]["status"] = previous["workflow"]["workflow"]["status"]
             normalized_phase = next(
@@ -796,15 +808,21 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                         (candidate for candidate in current_phases if candidate.get("id") == item["phase_id"]),
                         None,
                     )
-                    expected_target_additions = [
-                        entry["path"] for entry in future_additions
+                    expected_target_additions = (
+                        list(safe_added_review_paths) if item["phase_id"] == phase else []
+                    ) + [
+                        entry["path"] for entry in safe_future_additions
                         if isinstance(entry, dict) and entry.get("phase_id") == item["phase_id"]
                     ]
+                    if len(expected_target_additions) != len(set(expected_target_additions)):
+                        future_valid = False
+                        break
                     observed_target_additions = (
                         [value for value in new_target.get("review_paths", []) if value not in old_target.get("review_paths", [])]
                         if isinstance(new_target, dict) and isinstance(old_target, dict) else []
                     )
                     producer_valid = item["path"] in old_target.get("artifacts", []) if isinstance(old_target, dict) else False
+                    producer_phase_id = None
                     if "producer_phase_id" in item:
                         try:
                             if previous_workflow_model is None:
@@ -812,16 +830,26 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                                     "Historical workflow cannot verify the artifact producer",
                                     ErrorCode.INVALID_STATE,
                                 )
-                            producer_valid = _declared_review_producer(
+                            producer_phase_id = _declared_review_producer(
                                 previous_workflow_model, item["phase_id"], item["path"],
-                            ) == item["producer_phase_id"]
+                            )
+                            producer_valid = producer_phase_id == item["producer_phase_id"]
                         except CwError:
                             producer_valid = False
+                    active_predecessor_reference = (
+                        target_position == amendment_position
+                        and amendment_position is not None
+                        and producer_valid
+                        and isinstance(producer_phase_id, str)
+                        and producer_phase_id in previous_positions
+                        and previous_positions[producer_phase_id] < amendment_position
+                    )
                     if (
                         pair in future_seen
                         or amendment_position is None
                         or target_position is None
-                        or target_position <= amendment_position
+                        or target_position < amendment_position
+                        or (target_position == amendment_position and not active_predecessor_reference)
                         or not isinstance(old_target, dict)
                         or not isinstance(new_target, dict)
                         or not producer_valid
@@ -839,6 +867,10 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                     )
                     normalized_target["review_paths"] = copy.deepcopy(old_target.get("review_paths", []))
             expected_contract = contract_hash(workflow.completion_target) if workflow.completion_target else "none"
+            expected_active_review_additions = list(safe_added_review_paths) + [
+                item["path"] for item in safe_future_additions
+                if isinstance(item, dict) and item.get("phase_id") == phase and isinstance(item.get("path"), str)
+            ]
             if (
                 backup.is_symlink()
                 or not backup.is_dir()
@@ -853,7 +885,8 @@ def audit_history(root: Path, workflow: Workflow, state: dict[str, Any]) -> dict
                 or not isinstance(added_review_paths, list)
                 or any(not isinstance(value, str) for value in added_review_paths)
                 or not future_valid
-                or [value for value in new_review_paths if value not in old_review_paths] != added_review_paths
+                or [value for value in new_review_paths if value not in old_review_paths]
+                != expected_active_review_additions
                 or any(value not in new_review_paths for value in old_review_paths)
                 or normalized_current != previous["workflow"]
             ):

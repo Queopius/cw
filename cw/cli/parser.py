@@ -116,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("PHASE", "PATH", "JUSTIFICATION"),
         help=(
             "Add an exact artifact owned by the target phase or its transitive prerequisite "
-            "to a later ungated phase's review scope; ownership and write scope do not change"
+            "to the active or a later phase's review scope; ownership and write scope do not change"
         ),
     )
     plan.add_argument("--justification", action="append", metavar="PATH=REASON", help="Per-path reason for an active review-scope addition; repeatable")

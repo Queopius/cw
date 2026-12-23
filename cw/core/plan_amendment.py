@@ -1368,7 +1368,7 @@ def _declared_review_producer(workflow: Workflow, target_phase_id: str, path: st
     ]
     if not matching:
         raise CwError(
-            "Later-phase review additions may cover only an already-declared artifact",
+            "Review additions may cover only an already-declared artifact",
             ErrorCode.FORBIDDEN_PLAN_CHANGE,
             details=f"{target_phase_id}:{path}",
             exit_code=3,
@@ -1764,9 +1764,9 @@ def _active_preflight(
 
     for target_phase_id, raw_path, justification in future_artifact_review_paths:
         target_position = phase_positions.get(target_phase_id)
-        if target_position is None or target_position <= current_position:
+        if target_position is None or target_position < current_position:
             raise CwError(
-                "Declared-artifact review additions may target only a later workflow phase",
+                "Declared-artifact review additions may target only the active or a later workflow phase",
                 ErrorCode.INVALID_STATE,
                 details=target_phase_id,
                 exit_code=3,
@@ -1780,16 +1780,33 @@ def _active_preflight(
             )
         target_phase = workflow.phases[target_position]
         producer_phase_id = _declared_review_producer(workflow, target_phase_id, raw_path)
+        producer_position = phase_positions[producer_phase_id]
+        if target_position == current_position and producer_position >= current_position:
+            raise CwError(
+                "An active-phase review reference must be produced by an earlier dependency",
+                ErrorCode.FORBIDDEN_PLAN_CHANGE,
+                details=f"{producer_phase_id}->{target_phase_id}:{raw_path}",
+                exit_code=3,
+            )
         pair = (target_phase_id, raw_path)
-        if pair in seen_future_review_paths or _covered_by_review_paths(raw_path, target_phase.review_paths):
+        if (
+            pair in seen_future_review_paths
+            or (
+                target_phase_id == phase_id
+                and raw_path.casefold() in {value.casefold() for value in normalized_review_paths}
+            )
+            or _covered_by_review_paths(raw_path, target_phase.review_paths)
+        ):
             raise CwError(
                 "Declared artifact is already covered or repeated in its target phase",
                 ErrorCode.INVALID_ARTIFACT,
                 details=f"{target_phase_id}:{raw_path}",
                 exit_code=2,
             )
-        if gate_path(root, target_phase_id).exists() or _evidence_for_phase(
-            root, workflow, state, target_phase_id, allow_unrelated_runtime_evidence=True,
+        if target_position > current_position and (
+            gate_path(root, target_phase_id).exists() or _evidence_for_phase(
+                root, workflow, state, target_phase_id, allow_unrelated_runtime_evidence=True,
+            )
         ):
             raise CwError(
                 "A later phase with existing review, validation, readiness, or gate evidence cannot be amended",
@@ -2278,10 +2295,22 @@ def show_active_review_scope_proposal(root: Path, proposal_id: str) -> dict[str,
                 producer_matches = producer_phase_id == item["producer_phase_id"]
             else:
                 producer_matches = target_declares_artifact
+            producer_position = (
+                phase_positions.get(str(item.get("producer_phase_id")))
+                if payload["schema_version"] == 3 else None
+            )
+            active_predecessor_reference = (
+                payload["schema_version"] == 3
+                and current_position is not None
+                and target_position == current_position
+                and producer_position is not None
+                and producer_position < current_position
+            )
             if (
                 current_position is None
                 or target_position is None
-                or target_position <= current_position
+                or target_position < current_position
+                or (target_position == current_position and not active_predecessor_reference)
                 or not producer_matches
             ):
                 stale_reasons.append(f"declared artifact changed: {item['phase_id']}:{item['path']}")
