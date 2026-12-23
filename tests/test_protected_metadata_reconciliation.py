@@ -357,7 +357,12 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
         alias = Path("/usr/bin/python3")
         canonical = Path("/usr/bin/python3.10")
-        if not alias.is_symlink() or alias.resolve(strict=True) != canonical.resolve(strict=True):
+        try:
+            alias_target = alias.resolve(strict=True)
+            canonical_target = canonical.resolve(strict=True)
+        except FileNotFoundError:
+            self.skipTest("the exact Ubuntu /usr/bin/python3 -> python3.10 alias is unavailable")
+        if not alias.is_symlink() or alias_target != canonical_target:
             self.skipTest("the exact Ubuntu /usr/bin/python3 -> python3.10 alias is unavailable")
         prefix = controller_command_prefix(runtime_root(), canonical)
         alias_prefix = [str(alias), *prefix[1:]]
