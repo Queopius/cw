@@ -415,6 +415,7 @@
         "--protected-metadata-reconciliation-id",
         "--quiet",
         "--reason",
+        "--rollback-receipt-id",
         "--verbose",
         "--yes"
       ],
@@ -423,7 +424,9 @@
           "name": "action",
           "choices": [
             "adopt",
-            "recover"
+            "recover",
+            "runtime-bind",
+            "diagnose-scope"
           ],
           "required": true
         }

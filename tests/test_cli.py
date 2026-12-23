@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -51,6 +53,60 @@ class CliTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertIn("IN PROGRESS", output)
         self.assertIn("01  Phase 1", output)
+
+    def test_candidate_scope_diagnostic_is_public_and_read_only(self):
+        subprocess.run(["git", "-C", str(self.repo.root), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(self.repo.root), "-c", "user.name=CW Fixture", "-c", "user.email=cw-fixture@example.invalid", "commit", "-qm", "fixture baseline"],
+            check=True,
+        )
+        outside = self.repo.root / "src" / "unreviewed.py"
+        outside.parent.mkdir()
+        outside.write_text("unreviewed\n", encoding="utf-8")
+        state_path = self.repo.root / ".cw/state.json"
+        state_before = state_path.read_bytes()
+        workflow_path = self.repo.root / ".codex/workflow/phases.yaml"
+        workflow_before = workflow_path.read_bytes()
+
+        code, output = self.invoke("candidate", "diagnose-scope", "--phase", self.repo.workflow.phases[0].id, "--json")
+
+        self.assertEqual(0, code, output)
+        payload = json.loads(output)
+        self.assertEqual("diagnostic_only", payload["authority_effect"])
+        self.assertEqual("src/unreviewed.py", payload["discrepancies"][0]["path"])
+        self.assertFalse(payload["persisted"])
+        self.assertEqual(state_before, state_path.read_bytes())
+        self.assertEqual(workflow_before, workflow_path.read_bytes())
+        self.assertFalse((self.repo.root / ".cw/scope-diagnostics").exists())
+
+    def test_candidate_runtime_bind_dry_run_does_not_persist_proposal(self):
+        hooks_path = self.repo.root / ".codex/hooks.json"
+        document = json.loads(hooks_path.read_text(encoding="utf-8"))
+        for group in document["hooks"]["Stop"]:
+            for entry in group["hooks"]:
+                if entry.get("type") == "command":
+                    entry["command"] = "cw review --hook"
+        hooks_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        phase_gate = self.repo.root / ".codex/hooks/phase_gate.py"
+        source = phase_gate.read_text(encoding="utf-8")
+        source = re.sub(
+            r"(?m)^CONTROLLER_COMMAND: list\[str\] = .+$",
+            "CONTROLLER_COMMAND: list[str] = []",
+            source,
+            count=1,
+        )
+        phase_gate.write_text(source, encoding="utf-8")
+        before = (hooks_path.read_bytes(), phase_gate.read_bytes())
+
+        code, output = self.invoke("candidate", "runtime-bind", "--reason", "Pin the fixture runtime", "--dry-run", "--json")
+
+        self.assertEqual(0, code, output)
+        payload = json.loads(output)
+        self.assertEqual("DRY_RUN", payload["status"])
+        self.assertEqual("controller_binding_only", payload["authority_effect"])
+        self.assertFalse(payload["persisted"])
+        self.assertEqual(before, (hooks_path.read_bytes(), phase_gate.read_bytes()))
+        self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-proposals").exists())
 
     def test_bounded_review_plan_requires_sha_bound_explicit_approval(self):
         from cw.core.state import load_state

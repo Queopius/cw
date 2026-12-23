@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from dataclasses import replace
@@ -21,6 +22,7 @@ from cw.core.artifact_adoption import (
     apply_candidate_adoption,
     build_candidate_inventory,
     create_candidate_adoption_proposal,
+    diagnose_project_scope,
     recover_candidate_adoption_transaction,
     show_candidate_adoption_proposal,
 )
@@ -31,8 +33,8 @@ from cw.core.authorization import (
     OperationContext,
     issue_user_authorization,
 )
-from cw.core.errors import CwError, ErrorCode
 from cw.core.config import CORE_PROTECTED_PATHS
+from cw.core.errors import CwError, ErrorCode
 from cw.core.models import WorkflowState
 from cw.core.state import load_state
 from cw.core.workflow import load_workflow
@@ -536,6 +538,55 @@ def test_out_of_scope_change_and_in_scope_symlink_fail_closed() -> None:
         with pytest.raises(CwError) as out_of_scope:
             build_candidate_inventory(repo.root, repo.workflow, repo.state(), repo.workflow.phases[0])
         assert out_of_scope.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+    finally:
+        repo.close()
+
+
+def test_scope_diagnostic_reports_exact_out_of_scope_path_without_writes() -> None:
+    repo = AdoptedRepo()
+    try:
+        outside = repo.root / "src" / "unreviewed.py"
+        outside.parent.mkdir()
+        outside.write_text("change\n", encoding="utf-8")
+        state_before = (repo.root / ".cw/state.json").read_bytes()
+        workflow_before = (repo.root / ".codex/workflow/phases.yaml").read_bytes()
+        diagnostic = diagnose_project_scope(
+            repo.root, repo.workflow, repo.state(), repo.workflow.phases[0],
+        )
+
+        assert diagnostic["authority_effect"] == "diagnostic_only"
+        assert diagnostic["evidence_status"] == "not_a_governance_receipt_or_acceptance_evidence"
+        assert diagnostic["persisted"] is False
+        assert diagnostic["discrepancy_count"] == 1
+        row = diagnostic["discrepancies"][0]
+        assert row["path"] == "src/unreviewed.py"
+        assert row["resource_type"] == "ordinary_project_path"
+        assert row["provenance"]["authorship_verified"] is False
+        assert row["expected_sha256"] is None
+        expected_hash = "sha256:" + hashlib.sha256(b"change\n").hexdigest()
+        assert row["observed_sha256"] == expected_hash
+        assert row["rejection_reason"] == "path_has_no_artifact_ownership_or_review_rule_in_this_phase"
+        assert (repo.root / ".cw/state.json").read_bytes() == state_before
+        assert (repo.root / ".codex/workflow/phases.yaml").read_bytes() == workflow_before
+        assert not (repo.root / ".cw/scope-diagnostics").exists()
+    finally:
+        repo.close()
+
+
+def test_scope_diagnostic_reports_symlink_without_following_it() -> None:
+    repo = AdoptedRepo()
+    try:
+        outside = repo.root / "src" / "linked.py"
+        outside.parent.mkdir()
+        outside.symlink_to(repo.root / "AGENTS.md")
+        diagnostic = diagnose_project_scope(
+            repo.root, repo.workflow, repo.state(), repo.workflow.phases[0],
+        )
+        row = diagnostic["discrepancies"][0]
+        assert row["path"] == "src/linked.py"
+        assert row["observed_state"]["kind"] == "symlink"
+        assert row["observed_sha256"] is None
+        assert row["rejection_reason"] == "symbolic_link_not_followed"
     finally:
         repo.close()
 

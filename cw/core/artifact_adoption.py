@@ -398,6 +398,193 @@ def _scope_matches(reference: str, phase: Phase) -> bool:
     return _is_reviewed_path(reference, phase.review_paths)
 
 
+def diagnose_project_scope(
+    root: Path,
+    workflow: Workflow,
+    state: dict[str, Any],
+    phase: Phase,
+    *,
+    content_reference_id: str | None = None,
+    protected_metadata_reconciliation_id: str | None = None,
+) -> dict[str, Any]:
+    """Explain current candidate paths outside one phase's exact approved scope.
+
+    This read-only diagnostic reports byte identity and the available governed
+    follow-up. It does not create an inventory receipt, proposal, gate, or
+    evidence record.
+    """
+    if root.is_symlink() or root.resolve(strict=True) != root:
+        raise CwError("Scope diagnostics require the canonical project root", ErrorCode.PROJECT_SCOPE_VIOLATION)
+    if workflow.id != workflow.repository or phase.id not in {item.id for item in workflow.phases}:
+        raise CwError("Scope diagnostic identity does not match the active workflow", ErrorCode.WORKFLOW_PROJECT_MISMATCH)
+    validate_state(root, state, workflow)
+    if phase.id != state.get("current_phase"):
+        raise CwError("Scope diagnostics require the exact active phase", ErrorCode.INVALID_STATE)
+    if not isinstance(content_reference_id, (str, type(None))):
+        raise CwError("Scope diagnostic content reference identity is invalid", ErrorCode.USAGE_ERROR, exit_code=2)
+
+    status, status_raw = _status_entries(root)
+    if len(status) > MAX_INVENTORY_ENTRIES:
+        raise CwError(
+            "Scope diagnostic exceeds the candidate path inventory limit",
+            ErrorCode.PROJECT_SCOPE_VIOLATION,
+            details=f"observed={len(status)} limit={MAX_INVENTORY_ENTRIES}",
+        )
+    project_identity = _project_identity(root, workflow)
+    git_identity = _git_identity(root)
+    status_sha = sha256_bytes(status_raw)
+    hierarchical_roots: tuple[str, ...] = ()
+    content_reference: dict[str, Any] | None = None
+    if content_reference_id is not None:
+        _, content_reference = _verified_content_reference(root, workflow, phase, content_reference_id)
+        hierarchical_roots = (str(content_reference["vendor_path"]),)
+
+    protected_paths: set[str] = set()
+    from .initialize import managed_codex_assets
+    from .protected_metadata_reconciliation import PROTECTED_PATHS
+
+    protected_project_paths = set(PROTECTED_PATHS)
+    generated_protected = managed_codex_assets()
+    if protected_metadata_reconciliation_id is not None:
+        from .protected_metadata_reconciliation import candidate_metadata_evidence
+
+        protected = candidate_metadata_evidence(
+            root, protected_metadata_reconciliation_id, workflow, state, phase,
+        )
+        protected_paths = {str(item["path"]) for item in protected["entries"]}
+
+    artifact_owners: dict[str, list[str]] = {}
+    for candidate_phase in workflow.phases:
+        for artifact in candidate_phase.artifacts:
+            artifact_owners.setdefault(artifact, []).append(candidate_phase.id)
+    rows: list[dict[str, Any]] = []
+    expected_hashes: dict[str, tuple[str | None, str | None]] = {}
+    for path in sorted(status):
+        status_value = status[path]
+        if status_value == "!!" or path in phase.artifacts or _scope_matches(path, phase):
+            continue
+        if any(path == value or path.startswith(value + "/") for value in hierarchical_roots):
+            continue
+        if path in protected_paths:
+            continue
+
+        candidate = root.joinpath(*PurePosixPath(path).parts)
+        kind = "unknown"
+        observed_sha: str | None = None
+        rejection_reason: str | None = None
+        try:
+            metadata = candidate.lstat()
+            if stat.S_ISLNK(metadata.st_mode):
+                kind = "symlink"
+                rejection_reason = "symbolic_link_not_followed"
+            elif stat.S_ISDIR(metadata.st_mode):
+                kind = "directory"
+                rejection_reason = "directory_status_is_not_a_file_artifact"
+            elif stat.S_ISREG(metadata.st_mode):
+                kind = "regular_file"
+                try:
+                    observed_sha, _, _ = _secure_hash(root, path)
+                except CwError as exc:
+                    rejection_reason = f"observed_content_unavailable:{exc.code.value}"
+            else:
+                kind = "special_file"
+                rejection_reason = "special_file_not_reviewable"
+        except FileNotFoundError:
+            kind = "missing"
+            rejection_reason = "path_is_deleted_or_missing"
+        except OSError:
+            kind = "unavailable"
+            rejection_reason = "path_could_not_be_inspected_safely"
+
+        owners = artifact_owners.get(path, [])
+        expected_sha: str | None = None
+        expected_source: str | None = None
+        for owner in owners:
+            cached = expected_hashes.get(path)
+            if cached is None or cached[0] is None:
+                gate_file = gate_path(root, owner)
+                if gate_file.exists() and not gate_file.is_symlink():
+                    try:
+                        from .gates import validate_gate
+
+                        gate = validate_gate(root, workflow, owner)
+                        recorded = gate.get("artifact_hashes", {}).get(path)
+                        if isinstance(recorded, str) and SHA256.fullmatch(recorded):
+                            expected_hashes[path] = (recorded, f"verified_gate:{owner}")
+                    except CwError:
+                        expected_hashes[path] = (None, f"gate_unavailable:{owner}")
+                else:
+                    expected_hashes[path] = (None, None)
+            found = expected_hashes.get(path)
+            if found and found[0]:
+                expected_sha, expected_source = found
+                break
+
+        if path in protected_project_paths:
+            resource_type = "protected_cw_metadata"
+            if path in generated_protected:
+                expected_sha = sha256_bytes(generated_protected[path])
+                expected_source = "current_core_generator"
+            elif path == ".codex/workflow/phases.yaml":
+                expected_sha = state.get("workflow_sha256")
+                expected_source = "state_workflow_binding"
+            treatment = "Inspect protected-metadata reconciliation eligibility; ordinary plan amendment cannot authorize this path."
+        elif owners:
+            resource_type = "artifact_owned_by_other_phase"
+            treatment = "Use the governed cross-phase review-reference amendment if this phase needs read-only review access."
+        else:
+            resource_type = "ordinary_project_path"
+            treatment = "Preserve the file; include it only through a justified, explicitly authorized plan amendment."
+        if rejection_reason is None:
+            rejection_reason = "path_has_no_artifact_ownership_or_review_rule_in_this_phase"
+        rows.append({
+            "path": path,
+            "resource_type": resource_type,
+            "scope_rule": {
+                "phase": phase.id,
+                "declared_artifact": False,
+            "declared_review_paths": list(phase.review_paths),
+                "matching_review_paths": [],
+            "scope_result": "no_matching_artifact_or_review_rule",
+                "hierarchical_reference_id": content_reference_id,
+            },
+            "observed_state": {"git_status": status_value, "kind": kind},
+            "provenance": {
+                "source": "local_git_worktree_status",
+                "authorship_verified": False,
+                "known_artifact_owners": owners,
+                "expected_hash_source": expected_source,
+            },
+            "expected_sha256": expected_sha,
+            "observed_sha256": observed_sha,
+            "rejection_reason": rejection_reason,
+            "possible_treatment": treatment,
+        })
+
+    final_status, final_raw = _status_entries(root)
+    if final_status != status or sha256_bytes(final_raw) != status_sha or _git_identity(root) != git_identity:
+        raise CwError("Project scope changed during diagnostic inspection", ErrorCode.OPERATION_CONFLICT)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "cw_project_scope_diagnostic",
+        "project_id": workflow.id,
+        "repository_root_fingerprint": project_identity["repository_root_fingerprint"],
+        "workflow_sha256": workflow_hash(root / ".codex/workflow/phases.yaml"),
+        "phase": phase.id,
+        "git": {**git_identity, "status_sha256": status_sha},
+        "discrepancy_count": len(rows),
+        "discrepancies": rows,
+        "content_reference": content_reference,
+        "authority_effect": "diagnostic_only",
+        "evidence_status": "not_a_governance_receipt_or_acceptance_evidence",
+        "persisted": False,
+        "readiness_granted": False,
+        "gate_created": False,
+        "acceptance_granted": False,
+        "completion_granted": False,
+    }
+
+
 def _scope_may_include_directory(reference: str, phase: Phase) -> bool:
     if not reference:
         return bool(phase.review_paths)

@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import py_compile
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from cw.core.build import (
+    _runtime_package_identity,
     controller_command_prefix,
     controller_hook_command,
+    parse_controller_hook_command,
+    runtime_identity,
     version_diagnostics,
 )
 
@@ -23,6 +30,137 @@ class BuildDiagnosticTests(unittest.TestCase):
         self.assertEqual(str(Path(__file__).parents[1]), command[3])
         self.assertIn("from cw.cli.main import main", command[2])
         self.assertIn("review", controller_hook_command())
+
+    def test_runtime_identity_records_exact_bounded_package_and_version_hashes(self):
+        identity = runtime_identity()
+
+        self.assertRegex(identity["version"], r"^0\.19\.1$")
+        self.assertRegex(identity["version_file_sha256"], r"^sha256:[0-9a-f]{64}$")
+        self.assertRegex(identity["package_sha256"], r"^sha256:[0-9a-f]{64}$")
+        self.assertIn(identity["filesystem_identity"], {"descriptor_relative_nofollow", "path_checked_only"})
+        self.assertGreater(identity["package_file_count"], 0)
+        self.assertGreater(identity["package_size_bytes"], 0)
+        self.assertEqual(identity["controller_prefix"][0], str(Path(sys.executable).resolve()))
+        self.assertEqual(
+            (Path(identity["runtime_root"]), Path(identity["executable"])),
+            parse_controller_hook_command(identity["controller_command"]),
+        )
+
+    def test_runtime_identity_rejects_symlinked_package_content(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "cw"
+            (package / "cli").mkdir(parents=True)
+            (package / "cli" / "main.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+            (root / "VERSION").write_text("0.19.1\n", encoding="utf-8")
+            external = root / "external.py"
+            external.write_text("untrusted = True\n", encoding="utf-8")
+            (package / "external.py").symlink_to(external)
+
+            with self.assertRaises(RuntimeError):
+                runtime_identity(root, Path(sys.executable))
+
+    def test_controller_command_canonicalizes_a_launcher_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            alias = Path(temporary) / "python"
+            alias.symlink_to(Path(sys.executable).resolve())
+
+            command = controller_command_prefix(interpreter=alias)
+
+        self.assertEqual(str(Path(sys.executable).resolve()), command[0])
+
+    def test_runtime_identity_distinguishes_isolated_stable_and_pilot_roots(self):
+        source_root = Path(__file__).parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            stable = base / "stable"
+            pilot = base / "pilot"
+            for root, build, marker in ((stable, "stable-build", "stable"), (pilot, "pilot-build", "pilot")):
+                shutil.copytree(
+                    source_root / "cw", root / "cw",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
+                (root / "VERSION").write_text("0.19.1\n", encoding="utf-8")
+                (root / "BUILD.json").write_text(json.dumps({"commit": build, "source": "fixture"}), encoding="utf-8")
+                (root / "cw/runtime-identity-fixture.txt").write_text(marker, encoding="utf-8")
+
+            stable_identity = runtime_identity(stable, Path(sys.executable))
+            pilot_identity = runtime_identity(pilot, Path(sys.executable))
+
+        self.assertEqual("stable-build", stable_identity["build"])
+        self.assertEqual("pilot-build", pilot_identity["build"])
+        self.assertNotEqual(stable_identity["package_sha256"], pilot_identity["package_sha256"])
+        self.assertNotEqual(stable_identity["controller_command"], pilot_identity["controller_command"])
+
+    def test_runtime_package_identity_rejects_same_size_in_place_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "cw"
+            package.mkdir()
+            target = package / "module.py"
+            target.write_bytes(b"a" * 2_000_000)
+            original_read = os.read
+            changed = False
+
+            def mutate_during_read(descriptor: int, maximum: int) -> bytes:
+                nonlocal changed
+                block = original_read(descriptor, maximum)
+                if not changed:
+                    target.write_bytes(b"b" * 2_000_000)
+                    changed = True
+                return block
+
+            with (
+                patch("cw.core.build.os.read", side_effect=mutate_during_read),
+                self.assertRaisesRegex(RuntimeError, "changed during inspection"),
+            ):
+                _runtime_package_identity(root)
+
+    def test_runtime_package_identity_covers_executable_timestamp_valid_bytecode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "cw"
+            package.mkdir()
+            source = package / "runtime_probe.py"
+            safe_source = b"VALUE = 'safe'\n"
+            altered_source = b"VALUE = 'evil'\n"
+            self.assertEqual(len(safe_source), len(altered_source))
+            timestamp = 1_700_000_000
+            cache = Path(importlib.util.cache_from_source(str(source)))
+            source.write_bytes(safe_source)
+            os.utime(source, (timestamp, timestamp))
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            py_compile.compile(
+                str(source), cfile=str(cache), doraise=True,
+                invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
+            )
+            before_identity, _, _, _ = _runtime_package_identity(root)
+
+            source.write_bytes(altered_source)
+            os.utime(source, (timestamp, timestamp))
+            py_compile.compile(
+                str(source), cfile=str(cache), doraise=True,
+                invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
+            )
+            source.write_bytes(safe_source)
+            os.utime(source, (timestamp, timestamp))
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); import runtime_probe; print(runtime_probe.VALUE)",
+                    str(package),
+                ],
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            after_identity, _, _, _ = _runtime_package_identity(root)
+
+        self.assertEqual("evil", completed.stdout.strip())
+        self.assertNotEqual(before_identity, after_identity)
 
     def test_controller_command_runs_without_resolving_cw_from_path(self):
         with tempfile.TemporaryDirectory() as temporary:

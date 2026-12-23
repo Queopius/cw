@@ -147,20 +147,34 @@ path has an individual non-empty justification. Proposed additions cannot
 remove or weaken criteria, commands, dependencies, security restrictions,
 required evidence, or the Completion Contract.
 
-When global proposed-plan validation finds an already-declared artifact in a
-later, ungated phase that is outside that phase's `review_paths`, the active
-proposal may also use repeatable `--cover-future-artifact PHASE PATH
-JUSTIFICATION` entries. Each entry must name one exact artifact already
-declared by a later phase; it cannot add an artifact, use a glob, target a
-phase with review or gate evidence, or change phase criteria. CW records the
-later artifact's exact observed hash, or its absence for a not-yet-built
-declared output, and rechecks that state under CAS before apply. The proposal
-digest covers these additions and their reasons. Their apply is authorized by
-the same exact proposal SHA-256 as the current-phase changes. Audit restores
-the listed review paths against the prior revision and rejects any other
-future-phase change. This supports recovery of a previously approved plan
-whose historical coverage is incomplete; it does not approve the resulting
-plan or completion requirements.
+An approved legacy plan can load even when a phase artifact is not covered by
+that phase's `review_paths`; the global coverage check applies when a plan is
+`PROPOSED`. This asymmetry also exists in v0.19.0, so it is not a regression
+introduced by v0.19.1. It means a historically approved plan may be unable to
+return to `PROPOSED` until every phase's declared artifacts have review
+coverage. The active amendment path previously had a second limitation: a
+later-phase review addition could name only an artifact owned by that same
+target phase.
+
+The repeatable `--cover-future-artifact PHASE PATH JUSTIFICATION` entries now
+support both target-owned outputs and review-only references to outputs owned
+by an earlier phase. A cross-phase reference is accepted only when the exact
+path has one case-unambiguous artifact producer and the target phase declares
+a direct or transitive dependency on that producer. Missing, ambiguous,
+unrelated, later, or case-mismatched producers fail closed. The exact
+`review_paths` entry is added to the target phase; no artifact ownership or
+write permission moves.
+
+Each entry must identify an exact declared artifact, cannot use a glob, and
+cannot target a phase that already has review, validation, readiness, or gate
+evidence. CW records the producer phase, exact observed file hash, or absence
+for a not-yet-built declared output. It rechecks producer relation and file
+state under workflow/state CAS before apply. The producer binding is covered
+by proposal schema v3 and its digest; schema v1 and v2 proposals remain
+auditable under their original contract. Audit verifies the exact proposed
+review references and rejects unrelated edits. This can repair previously
+approved plans with incomplete historical coverage; it does not approve the
+resulting plan, transfer write scope, or satisfy completion requirements.
 
 For example, add the current phase paths as usual, then include exact later
 phase entries in the persisted proposal:
@@ -176,6 +190,18 @@ cw plan amend \
   --reason 'Restore declared artifact coverage before proposing the full plan' \
   --propose --json
 ```
+
+Quality traceability for this contract change:
+
+| Requirement | Evidence |
+|---|---|
+| Q-SEC / SEC-01, SEC-02, SEC-03 | Exact proposal digest, workflow/state CAS, unique producer and dependency checks, protected-path rejection, stale-content rejection, and no gate creation in `tests/test_plan_amendment.py`. |
+| Q-PERF / PERF-01, PERF-02 | Producer/dependency validation occurs before proposal persistence; the existing amendment transaction and evidence supersession path are reused. Focused test durations are recorded with the phase result; no performance gain is claimed without a comparable benchmark. |
+| Q-ECO / ECO-01, ECO-02 | No new agent, adapter, or inventory pass is introduced. Provider tokens and cost are unavailable for this local code/test work and are not reported as zero. |
+| Q-RES / RES-02, RES-03, RES-04 | Existing backup, rollback, idempotency, CAS, and append-only evidence lifecycle remain in use; interruption, stale CAS, concurrent file changes, history preservation, and untouched evidence are covered by amendment regressions. |
+| ENG-01–03 | Names distinguish producer, target, ownership, and review reference; the change is limited to the active amendment path and its existing regression fixture. |
+| ENG-04–06 | The contract is technology-independent and validates exact paths, unique ownership, dependency order, and protected metadata without changing authorization or validation policy. |
+| ENG-07–08 | Review references do not grant writes or gates; positive, negative, lifecycle, concurrency, and audit cases are linked to `tests/test_plan_amendment.py` and `tests/test_contractual_governance_recovery.py`. |
 
 Apply uses the project lock and CAS over workflow, state, active revision and
 proposal digest. It rechecks each file, backs up the old workflow/state and
