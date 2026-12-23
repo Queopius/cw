@@ -6,7 +6,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -61,45 +60,6 @@ from cw.core.workflow import (
 from tests.helpers import FakeAdapter, TempRepo, result
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan-amend"
-
-
-def _stop_hook_diagnostics(root: Path) -> dict[str, object]:
-    """Expose the exact binding inputs when a cross-platform doctor test fails."""
-    from cw.core.build import (
-        _file_identity,
-        _resolve_controller_interpreter,
-        parse_controller_hook_command,
-        runtime_root,
-    )
-
-    hooks = json.loads((root / ".codex/hooks.json").read_text(encoding="utf-8"))
-    commands = [
-        hook.get("command")
-        for group in hooks.get("hooks", {}).get("Stop", [])
-        if isinstance(group, dict)
-        for hook in group.get("hooks", [])
-        if isinstance(hook, dict) and hook.get("type") == "command"
-    ]
-    command = commands[0] if commands else None
-    interpreter = Path(sys.executable)
-    with patch("cw.core.build._file_identity", wraps=_file_identity) as identity_check:
-        resolved_interpreter = _resolve_controller_interpreter(interpreter)
-    identity_samples = [
-        tuple(
-            getattr(call.args[0], field)
-            for field in ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
-        )
-        for call in identity_check.call_args_list
-    ]
-    return {
-        "stop_command_count": len(commands),
-        "stop_command": command,
-        "parsed_binding": repr(parse_controller_hook_command(command)) if isinstance(command, str) else None,
-        "expected_runtime": str(runtime_root().resolve(strict=True)),
-        "expected_interpreter": str(interpreter.resolve(strict=True)),
-        "interpreter_resolution": repr(resolved_interpreter),
-        "interpreter_identity_samples": identity_samples,
-    }
 
 
 class ProposedRepo:
@@ -1153,8 +1113,7 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
                 self.assertEqual(
                     0,
                     status,
-                    f"{output.getvalue()}\nsafe traceback: {diagnostic.get('safe_traceback')}\n"
-                    f"Stop hook diagnostics: {_stop_hook_diagnostics(self.case.root)!r}",
+                    f"{output.getvalue()}\nsafe traceback: {diagnostic.get('safe_traceback')}",
                 )
             from cw.core.audit import audit_history
 
@@ -1510,11 +1469,7 @@ class ActiveArtifactAmendmentTests(unittest.TestCase):
                 patch("cw.cli.commands.read.shutil.which", return_value="/fixture/bin/tool"),
                 redirect_stdout(output),
             ):
-                self.assertEqual(
-                    0,
-                    main(("doctor", "--json")),
-                    f"Stop hook diagnostics: {_stop_hook_diagnostics(self.case.root)!r}",
-                )
+                self.assertEqual(0, main(("doctor", "--json")))
         finally:
             os.chdir(previous)
         self.assertEqual(0, json.loads(output.getvalue())["result"]["errors"])

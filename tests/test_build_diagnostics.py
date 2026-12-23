@@ -6,15 +6,19 @@ import os
 import py_compile
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cw.core.build import (
+    _file_identity,
     _runtime_package_identity,
+    _same_path_and_handle_identity,
     configured_controller_hook,
     controller_command_prefix,
     controller_hook_command,
@@ -26,6 +30,41 @@ from tests.helpers import TempRepo
 
 
 class BuildDiagnosticTests(unittest.TestCase):
+    def test_windows_path_and_handle_stat_projection_preserves_file_identity(self):
+        path_metadata = SimpleNamespace(
+            st_dev=41,
+            st_ino=93,
+            st_mode=stat.S_IFREG | 0o666,
+            st_size=105696,
+            st_mtime_ns=1234,
+            st_ctime_ns=5678,
+        )
+        handle_metadata = SimpleNamespace(
+            st_dev=41,
+            st_ino=93,
+            st_mode=stat.S_IFREG | 0o777,
+            st_size=105696,
+            st_mtime_ns=1234,
+            st_ctime_ns=1234,
+        )
+
+        self.assertNotEqual(_file_identity(path_metadata), _file_identity(handle_metadata))
+        with patch("cw.core.build.os.name", "nt"):
+            self.assertTrue(_same_path_and_handle_identity(path_metadata, handle_metadata))
+            for field, value in (
+                ("st_dev", 42),
+                ("st_ino", 94),
+                ("st_mode", stat.S_IFDIR | 0o777),
+                ("st_size", 105697),
+                ("st_mtime_ns", 1235),
+            ):
+                with self.subTest(field=field):
+                    changed = SimpleNamespace(**{**vars(handle_metadata), field: value})
+                    self.assertFalse(_same_path_and_handle_identity(path_metadata, changed))
+
+        with patch("cw.core.build.os.name", "posix"):
+            self.assertFalse(_same_path_and_handle_identity(path_metadata, handle_metadata))
+
     def test_controller_command_is_pinned_to_absolute_interpreter_and_package(self):
         command = controller_command_prefix()
         self.assertTrue(Path(command[0]).is_absolute())

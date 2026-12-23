@@ -406,6 +406,28 @@ def _file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, i
     )
 
 
+def _same_path_and_handle_identity(path_metadata: os.stat_result, handle_metadata: os.stat_result) -> bool:
+    """Compare a path stat with its open handle without Windows CRT field drift."""
+
+    stable_fields = (
+        path_metadata.st_dev,
+        path_metadata.st_ino,
+        stat.S_IFMT(path_metadata.st_mode),
+        path_metadata.st_size,
+        path_metadata.st_mtime_ns,
+    )
+    handle_fields = (
+        handle_metadata.st_dev,
+        handle_metadata.st_ino,
+        stat.S_IFMT(handle_metadata.st_mode),
+        handle_metadata.st_size,
+        handle_metadata.st_mtime_ns,
+    )
+    if stable_fields != handle_fields:
+        return False
+    return os.name == "nt" or _file_identity(path_metadata) == _file_identity(handle_metadata)
+
+
 def _same_path(left: Path, right: Path) -> bool:
     return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(os.path.normpath(str(right)))
 
@@ -464,7 +486,7 @@ def _resolve_controller_interpreter(path: Path) -> Path | None:
             canonical_opened = os.fstat(canonical_fd)
             alias_opened = os.fstat(alias_fd)
             if (
-                _file_identity(canonical_opened) != _file_identity(canonical_before)
+                not _same_path_and_handle_identity(canonical_before, canonical_opened)
                 or _file_identity(alias_opened) != _file_identity(canonical_opened)
                 or not stat.S_ISREG(canonical_opened.st_mode)
                 or (os.name != "nt" and canonical_opened.st_mode & 0o111 == 0)
@@ -477,8 +499,8 @@ def _resolve_controller_interpreter(path: Path) -> Path | None:
                 _file_identity(alias_before) != _file_identity(alias_after)
                 or _file_identity(parent_before) != _file_identity(parent_after)
                 or _file_identity(canonical_before) != _file_identity(canonical_after)
-                or _file_identity(os.fstat(canonical_fd)) != _file_identity(canonical_after)
-                or _file_identity(os.fstat(alias_fd)) != _file_identity(canonical_after)
+                or not _same_path_and_handle_identity(canonical_after, os.fstat(canonical_fd))
+                or not _same_path_and_handle_identity(canonical_after, os.fstat(alias_fd))
                 or not _same_path(path.resolve(strict=True), canonical)
             ):
                 return None
