@@ -849,6 +849,26 @@ def _state(root: Path) -> dict[str, Any]:
         return json.loads((root / ".cw/state.json").read_text(encoding="utf-8"))
 
 
+def _interrupt_harness_failure(
+    message: str,
+    *,
+    stage: str,
+    cw: Path,
+    root: Path,
+    environment: dict[str, str],
+) -> AcceptanceFailure:
+    """Bind harness-observed process failures to their initialized fixture."""
+    return AcceptanceFailure(
+        message,
+        stage=stage,
+        executable="cw",
+        command_name="interrupt",
+        executable_path=str(cw),
+        cwd=root,
+        environment=environment,
+    )
+
+
 def _json_object(value: str, *, stage: str) -> dict[str, Any]:
     """Fail closed on any non-object or non-single JSON command response."""
 
@@ -1450,9 +1470,9 @@ def _interrupt(cw: Path, base: Path, environment: dict[str, str]) -> None:
                 **popen_process_group_kwargs(),
             )
     except OSError as exc:
-        raise AcceptanceFailure(
+        raise _interrupt_harness_failure(
             "interrupt fixture could not start its managed child",
-            stage="interrupt.child_start",
+            stage="interrupt.child_start", cw=cw, root=root, environment=environment,
         ) from exc
     active_path = root / ".cw/runtime/active-run.json"
     child_pid = 0
@@ -1470,9 +1490,9 @@ def _interrupt(cw: Path, base: Path, environment: dict[str, str]) -> None:
             if process.poll() is None:
                 process.kill()
             process.communicate(timeout=5)
-            raise AcceptanceFailure(
+            raise _interrupt_harness_failure(
                 "interrupt fixture did not start its managed child",
-                stage="interrupt.child_start",
+                stage="interrupt.child_start", cw=cw, root=root, environment=environment,
             )
         if os.name == "nt":
             process.send_signal(signal.CTRL_BREAK_EVENT)
@@ -1480,17 +1500,17 @@ def _interrupt(cw: Path, base: Path, environment: dict[str, str]) -> None:
             os.killpg(process.pid, signal.SIGINT)
         process.communicate(timeout=20)
         if process.returncode != 130:
-            raise AcceptanceFailure(
+            raise _interrupt_harness_failure(
                 "interrupted CW did not exit with the expected signal status",
-                stage="interrupt.parent_exit",
+                stage="interrupt.parent_exit", cw=cw, root=root, environment=environment,
             )
         child_deadline = time.monotonic() + 5
         while _managed_child_is_running(child_pid) and time.monotonic() < child_deadline:
             time.sleep(0.05)
         if _managed_child_is_running(child_pid):
-            raise AcceptanceFailure(
+            raise _interrupt_harness_failure(
                 "interrupted CW left its managed child active",
-                stage="interrupt.child_cleanup",
+                stage="interrupt.child_cleanup", cw=cw, root=root, environment=environment,
             )
     finally:
         if process.poll() is None:
@@ -1508,9 +1528,9 @@ def _interrupt(cw: Path, base: Path, environment: dict[str, str]) -> None:
                 except ProcessLookupError:
                     pass
     if list((root / ".cw/gates").glob("*.approved.json")):
-        raise AcceptanceFailure(
+        raise _interrupt_harness_failure(
             "interrupted CW created a partial approval gate",
-            stage="interrupt.partial_gate",
+            stage="interrupt.partial_gate", cw=cw, root=root, environment=environment,
         )
     recovered_environment = {**environment, "CW_FAKE_CODEX_SCENARIO": "success"}
     _run(
@@ -1519,9 +1539,9 @@ def _interrupt(cw: Path, base: Path, environment: dict[str, str]) -> None:
         diagnostic_command="retry",
     )
     if _state(root).get("status") != "COMPLETED":
-        raise AcceptanceFailure(
+        raise _interrupt_harness_failure(
             "interrupted workflow was not recoverable through cw retry",
-            stage="interrupt.recovery",
+            stage="interrupt.recovery", cw=cw, root=root, environment=recovered_environment,
         )
 
 

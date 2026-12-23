@@ -506,9 +506,18 @@ def _valid_runtime_project_root_identity(value: Any) -> bool:
 
 
 def _runtime_binding_dirfd_available() -> bool:
+    # `os.replace` exposes the same descriptor-relative primitive as
+    # `os.rename` on supported POSIX runtimes, although CPython records only
+    # `rename` in `supports_dir_fd`. The writer requires both no-follow opens
+    # and no-follow hard-link creation before any proposal or transaction is
+    # allowed to persist.
     return (
         all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY"))
-        and all(function in os.supports_dir_fd for function in (os.open, os.mkdir, os.stat, os.link, os.unlink))
+        and all(
+            function in os.supports_dir_fd
+            for function in (os.open, os.mkdir, os.stat, os.link, os.unlink, os.rename)
+        )
+        and os.link in getattr(os, "supports_follow_symlinks", set())
     )
 
 
@@ -874,6 +883,11 @@ def prepare_runtime_binding(root: Path, reason: str) -> dict[str, Any]:
 def create_runtime_binding_proposal(root: Path, reason: str) -> dict[str, Any]:
     from .locking import operation_lock
 
+    if not _runtime_binding_dirfd_available():
+        raise CwError(
+            "Persisted runtime-binding proposals require descriptor-relative no-follow operations; use --dry-run or a supported platform",
+            ErrorCode.INTEGRITY_ERROR,
+        )
     root_identity = _runtime_project_root_identity(root)
     expected_lock_identity = (
         (root_identity["device"], root_identity["inode"])
@@ -892,12 +906,8 @@ def create_runtime_binding_proposal(root: Path, reason: str) -> dict[str, Any]:
             if _validate_runtime_binding_proposal(root, proposal["proposal_id"]) != proposal:
                 raise CwError("Runtime binding proposal identity collision", ErrorCode.INTEGRITY_ERROR)
             _require_runtime_project_root_identity(root, root_identity)
-        elif _runtime_binding_dirfd_available():
-            _atomic_protected_metadata_json_new(root, root_identity, proposal_relative, proposal)
         else:
-            safe_directory(path.parent, RUNTIME_BINDING_PROPOSALS, create=True)
-            atomic_json_new(path, proposal)
-            _require_runtime_project_root_identity(root, root_identity)
+            _atomic_protected_metadata_json_new(root, root_identity, proposal_relative, proposal)
         return {
             **proposal,
             "status": "PENDING",
@@ -917,6 +927,11 @@ def create_runtime_binding_rollback_proposal(
 ) -> dict[str, Any]:
     from .locking import operation_lock
 
+    if not _runtime_binding_dirfd_available():
+        raise CwError(
+            "Persisted runtime-binding rollback proposals require descriptor-relative no-follow operations; use --dry-run or a supported platform",
+            ErrorCode.INTEGRITY_ERROR,
+        )
     root_identity = _runtime_project_root_identity(root)
     expected_lock_identity = (
         (root_identity["device"], root_identity["inode"])
@@ -933,12 +948,8 @@ def create_runtime_binding_rollback_proposal(
             if _validate_runtime_binding_proposal(root, proposal["proposal_id"]) != proposal:
                 raise CwError("Runtime rollback proposal identity collision", ErrorCode.INTEGRITY_ERROR)
             _require_runtime_project_root_identity(root, root_identity)
-        elif _runtime_binding_dirfd_available():
-            _atomic_protected_metadata_json_new(root, root_identity, proposal_relative, proposal)
         else:
-            safe_directory(path.parent, RUNTIME_BINDING_PROPOSALS, create=True)
-            atomic_json_new(path, proposal)
-            _require_runtime_project_root_identity(root, root_identity)
+            _atomic_protected_metadata_json_new(root, root_identity, proposal_relative, proposal)
         return {
             **proposal,
             "status": "PENDING",
@@ -1030,28 +1041,84 @@ def _runtime_binding_backup_metadata(root: Path, expected_identity: dict[str, in
     from .initialize import backup_metadata
 
     root_fd = _runtime_binding_open_root(root, expected_identity)
+    backup_parent_fd: int | None = None
+    backup_fd: int | None = None
     try:
-        descriptor_root = next(
-            (
-                candidate for prefix in ("/dev/fd", "/proc/self/fd")
-                if (candidate := Path(prefix) / str(root_fd)).is_dir()
-            ),
-            None,
+        descriptor_root = _runtime_binding_descriptor_path(root_fd)
+        backup_parent_fd, backup_name = _runtime_binding_parent_fd(
+            root_fd, ".cw/backups", create_parents=True,
         )
-        if descriptor_root is None:
-            raise CwError(
-                "Runtime binding cannot create a root-pinned metadata backup on this platform",
-                ErrorCode.INTEGRITY_ERROR,
-            )
-        backup_path = backup_metadata(descriptor_root)
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         try:
-            relative = backup_path.relative_to(descriptor_root)
+            backup_fd = os.open(backup_name, directory_flags, dir_fd=backup_parent_fd)
+        except FileNotFoundError:
+            try:
+                os.mkdir(backup_name, 0o700, dir_fd=backup_parent_fd)
+            except FileExistsError:
+                pass
+            os.fsync(backup_parent_fd)
+            backup_fd = os.open(backup_name, directory_flags, dir_fd=backup_parent_fd)
+        backup_opened = os.fstat(backup_fd)
+        backup_entry = os.stat(backup_name, dir_fd=backup_parent_fd, follow_symlinks=False)
+        if (
+            not stat.S_ISDIR(backup_opened.st_mode)
+            or not stat.S_ISDIR(backup_entry.st_mode)
+            or (backup_entry.st_dev, backup_entry.st_ino) != (backup_opened.st_dev, backup_opened.st_ino)
+        ):
+            raise CwError("Runtime binding backup directory is not safely pinned", ErrorCode.INTEGRITY_ERROR)
+        descriptor_backup = _runtime_binding_descriptor_path(backup_fd)
+        backup_path = backup_metadata(descriptor_root, _destination_parent_fd=backup_fd)
+        try:
+            relative = backup_path.relative_to(descriptor_backup)
         except ValueError as exc:
-            raise CwError("Runtime binding backup escaped its pinned project root", ErrorCode.INTEGRITY_ERROR) from exc
+            raise CwError("Runtime binding backup escaped its pinned destination directory", ErrorCode.INTEGRITY_ERROR) from exc
+        current_backup_entry = os.stat(backup_name, dir_fd=backup_parent_fd, follow_symlinks=False)
+        current_backup_fd = os.fstat(backup_fd)
+        current_cw_entry = os.stat(".cw", dir_fd=root_fd, follow_symlinks=False)
+        pinned_cw = os.fstat(backup_parent_fd)
+        if (
+            not stat.S_ISDIR(current_backup_entry.st_mode)
+            or (current_backup_entry.st_dev, current_backup_entry.st_ino) != (current_backup_fd.st_dev, current_backup_fd.st_ino)
+            or not stat.S_ISDIR(current_cw_entry.st_mode)
+            or (current_cw_entry.st_dev, current_cw_entry.st_ino) != (pinned_cw.st_dev, pinned_cw.st_ino)
+        ):
+            raise CwError("Runtime binding backup directory changed during the operation", ErrorCode.OPERATION_CONFLICT)
         _require_runtime_project_root_identity(root, expected_identity)
-        return root / relative
+        return root / ".cw" / "backups" / relative
+    except CwError:
+        raise
+    except OSError as exc:
+        raise CwError("Runtime binding backup directory could not be pinned safely", ErrorCode.INTEGRITY_ERROR) from exc
     finally:
+        if backup_fd is not None:
+            os.close(backup_fd)
+        if backup_parent_fd is not None:
+            os.close(backup_parent_fd)
         os.close(root_fd)
+
+
+def _runtime_binding_descriptor_path(descriptor: int) -> Path:
+    try:
+        pinned = os.fstat(descriptor)
+    except OSError as exc:
+        raise CwError("Runtime binding directory descriptor is unavailable", ErrorCode.INTEGRITY_ERROR) from exc
+    if not stat.S_ISDIR(pinned.st_mode):
+        raise CwError("Runtime binding directory descriptor is not a directory", ErrorCode.INTEGRITY_ERROR)
+    descriptor_path = next(
+        (
+            candidate for prefix in ("/dev/fd", "/proc/self/fd")
+            if (candidate := Path(prefix) / str(descriptor)).is_dir()
+            and (metadata := candidate.stat()).st_dev == pinned.st_dev
+            and metadata.st_ino == pinned.st_ino
+        ),
+        None,
+    )
+    if descriptor_path is None:
+        raise CwError(
+            "Runtime binding cannot address its pinned project directory on this platform",
+            ErrorCode.INTEGRITY_ERROR,
+        )
+    return descriptor_path
 
 
 def _runtime_binding_parent_fd(

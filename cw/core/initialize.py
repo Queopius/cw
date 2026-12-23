@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 from pathlib import Path
-from stat import S_IMODE
+from stat import S_IMODE, S_ISDIR
 
 from cw import __version__
 from cw.core.build import controller_command_prefix, controller_hook_command
@@ -423,7 +423,7 @@ def initialize(root: Path) -> tuple[Project, bool]:
     return project, created
 
 
-def backup_metadata(root: Path) -> Path:
+def backup_metadata(root: Path, *, _destination_parent_fd: int | None = None) -> Path:
     validate_project_layout(root)
     relatives = (
         "project.json", "state.json", "config.toml", "runtime", "reviews", "gates",
@@ -456,38 +456,114 @@ def backup_metadata(root: Path) -> Path:
         path = root / relative
         if path.exists() or path.is_symlink():
             safe_file(path, relative)
+    destination_parent = root / ".cw" / "backups"
+    if _destination_parent_fd is not None:
+        try:
+            pinned = os.fstat(_destination_parent_fd)
+        except OSError as exc:
+            raise CwError("Metadata backup destination descriptor is unavailable", ErrorCode.INTEGRITY_ERROR) from exc
+        if not S_ISDIR(pinned.st_mode):
+            raise CwError("Metadata backup destination descriptor is not a directory", ErrorCode.INTEGRITY_ERROR)
+        destination_parent = _directory_descriptor_path(_destination_parent_fd, pinned)
     stamp = utc_now().replace("-", "").replace(":", "")
-    destination = root / ".cw" / "backups" / stamp
-    counter = 0
-    while destination.exists() or destination.is_symlink():
-        counter += 1
-        destination = destination.with_name(f"{stamp}-{counter:02d}")
-    destination.mkdir(parents=True)
-    for relative in relatives:
-        source = root / ".cw" / relative
-        target = destination / relative
-        if source.is_dir():
-            shutil.copytree(source, target)
-        elif source.is_file():
-            shutil.copy2(source, target)
-    plan = root / ".codex" / "workflow" / "phases.yaml"
-    if plan.is_file():
-        shutil.copy2(plan, destination / "phases.yaml")
-    legacy_destination = destination / "legacy-codex"
-    for source in legacy_paths:
-        if source.is_dir():
-            legacy_destination.mkdir(exist_ok=True)
-            shutil.copytree(source, legacy_destination / source.name)
-        elif source.is_file():
-            legacy_destination.mkdir(exist_ok=True)
-            shutil.copy2(source, legacy_destination / "state.json")
-    for relative in protected_codex_files:
-        source = root / relative
-        if source.is_file():
-            destination_path = destination / "protected-codex" / relative.removeprefix(".codex/")
-            destination_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination_path)
-    return destination
+    destination_descriptor: int | None = None
+    destination_name: str | None = None
+    if _destination_parent_fd is None:
+        destination = destination_parent / stamp
+        counter = 0
+        while destination.exists() or destination.is_symlink():
+            counter += 1
+            destination = destination.with_name(f"{stamp}-{counter:02d}")
+        destination.mkdir(parents=True)
+    else:
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        counter = 0
+        while True:
+            destination_name = stamp if counter == 0 else f"{stamp}-{counter:02d}"
+            try:
+                os.mkdir(destination_name, 0o700, dir_fd=_destination_parent_fd)
+                os.fsync(_destination_parent_fd)
+                break
+            except FileExistsError:
+                counter += 1
+                if counter > 9999:
+                    raise CwError("Metadata backup destination could not be allocated safely", ErrorCode.OPERATION_CONFLICT)
+        destination_descriptor = os.open(
+            destination_name, directory_flags, dir_fd=_destination_parent_fd,
+        )
+        opened_destination = os.fstat(destination_descriptor)
+        destination_entry = os.stat(destination_name, dir_fd=_destination_parent_fd, follow_symlinks=False)
+        if (
+            not S_ISDIR(opened_destination.st_mode)
+            or not S_ISDIR(destination_entry.st_mode)
+            or (destination_entry.st_dev, destination_entry.st_ino)
+            != (opened_destination.st_dev, opened_destination.st_ino)
+        ):
+            os.close(destination_descriptor)
+            raise CwError("Metadata backup destination changed during creation", ErrorCode.INTEGRITY_ERROR)
+        destination = _directory_descriptor_path(destination_descriptor, opened_destination)
+    try:
+        for relative in relatives:
+            source = root / ".cw" / relative
+            target = destination / relative
+            if source.is_dir():
+                shutil.copytree(source, target)
+            elif source.is_file():
+                shutil.copy2(source, target)
+        plan = root / ".codex" / "workflow" / "phases.yaml"
+        if plan.is_file():
+            shutil.copy2(plan, destination / "phases.yaml")
+        legacy_destination = destination / "legacy-codex"
+        for source in legacy_paths:
+            if source.is_dir():
+                legacy_destination.mkdir(exist_ok=True)
+                shutil.copytree(source, legacy_destination / source.name)
+            elif source.is_file():
+                legacy_destination.mkdir(exist_ok=True)
+                shutil.copy2(source, legacy_destination / "state.json")
+        for relative in protected_codex_files:
+            source = root / relative
+            if source.is_file():
+                destination_path = destination / "protected-codex" / relative.removeprefix(".codex/")
+                destination_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination_path)
+        if _destination_parent_fd is not None and destination_descriptor is not None and destination_name is not None:
+            current_entry = os.stat(destination_name, dir_fd=_destination_parent_fd, follow_symlinks=False)
+            opened_destination = os.fstat(destination_descriptor)
+            if (
+                not S_ISDIR(current_entry.st_mode)
+                or (current_entry.st_dev, current_entry.st_ino)
+                != (opened_destination.st_dev, opened_destination.st_ino)
+            ):
+                raise CwError("Metadata backup destination changed during copy", ErrorCode.OPERATION_CONFLICT)
+            return destination_parent / destination_name
+        return destination
+    finally:
+        if destination_descriptor is not None:
+            os.close(destination_descriptor)
+
+
+def _directory_descriptor_path(descriptor: int, expected: os.stat_result | None = None) -> Path:
+    try:
+        pinned = os.fstat(descriptor)
+    except OSError as exc:
+        raise CwError("Metadata backup directory descriptor is unavailable", ErrorCode.INTEGRITY_ERROR) from exc
+    if not S_ISDIR(pinned.st_mode) or (
+        expected is not None and (pinned.st_dev, pinned.st_ino) != (expected.st_dev, expected.st_ino)
+    ):
+        raise CwError("Metadata backup directory descriptor is not stable", ErrorCode.INTEGRITY_ERROR)
+    path = next(
+        (
+            candidate for prefix in ("/dev/fd", "/proc/self/fd")
+            if (candidate := Path(prefix) / str(descriptor)).is_dir()
+            and (metadata := candidate.stat()).st_dev == pinned.st_dev
+            and metadata.st_ino == pinned.st_ino
+        ),
+        None,
+    )
+    if path is None:
+        raise CwError("Metadata backup directory cannot be addressed through its pinned descriptor", ErrorCode.INTEGRITY_ERROR)
+    return path
 
 
 LEGACY_COMPLETION_MIGRATION = "legacy-completion-evidence-v1"

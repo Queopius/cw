@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -123,6 +124,16 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
     def require_atomic_runtime_binding(self, proposal: dict) -> None:
         if proposal["target_runtime"].get("filesystem_identity") != "descriptor_relative_nofollow":
             self.skipTest("this platform is covered by the explicit fail-closed runtime-binding test")
+
+    def runtime_proposal(self, root: Path, reason: str) -> dict:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("persisted runtime binding requires descriptor-relative no-follow operations")
+        return create_runtime_binding_proposal(root, reason)
+
+    def runtime_rollback_proposal(self, root: Path, receipt_id: str, reason: str) -> dict:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("persisted runtime rollback requires descriptor-relative no-follow operations")
+        return create_runtime_binding_rollback_proposal(root, receipt_id, reason)
 
     def tearDown(self) -> None:
         self.repo.close()
@@ -330,7 +341,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
         try:
             with patch.object(protected_metadata, "_atomic_protected_metadata_json_new", replace_before_persist), self.assertRaises(CwError) as replaced:
-                create_runtime_binding_proposal(root, "Reject proposal persistence into a replacement root")
+                self.runtime_proposal(root, "Reject proposal persistence into a replacement root")
             self.assertEqual("OPERATION_CONFLICT", replaced.exception.code.value)
             self.assertFalse((root / protected_metadata.RUNTIME_BINDING_PROPOSALS).exists())
             self.assertFalse((held_root / protected_metadata.RUNTIME_BINDING_PROPOSALS).exists())
@@ -340,22 +351,67 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
             if replacement_root.exists():
                 shutil.rmtree(replacement_root)
 
+    def test_runtime_binding_proposal_rejects_temporary_root_substitution_and_restoration(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("root-pinned proposal persistence requires descriptor-relative no-follow operations")
+        _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        held_root = root.with_name(root.name + "-held")
+        replacement_root = root.with_name(root.name + "-replacement")
+        shutil.copytree(root, replacement_root)
+        original_create = protected_metadata._atomic_protected_metadata_json_new
+
+        def substitute_and_restore(
+            project_root: Path,
+            expected_identity: dict[str, int],
+            relative: str,
+            payload: dict[str, object],
+        ) -> None:
+            root.rename(held_root)
+            replacement_root.rename(root)
+            try:
+                original_create(project_root, expected_identity, relative, payload)
+            finally:
+                root.rename(replacement_root)
+                held_root.rename(root)
+
+        try:
+            with patch.object(
+                protected_metadata, "_atomic_protected_metadata_json_new", substitute_and_restore,
+            ), self.assertRaises(CwError) as replaced:
+                self.runtime_proposal(root, "Reject a temporary root substitution even after restoration")
+            self.assertEqual("OPERATION_CONFLICT", replaced.exception.code.value)
+            self.assertEqual(root, root.resolve(strict=True))
+            self.assertFalse((root / protected_metadata.RUNTIME_BINDING_PROPOSALS).exists())
+            self.assertFalse((replacement_root / protected_metadata.RUNTIME_BINDING_PROPOSALS).exists())
+        finally:
+            if root.exists():
+                root.rename(held_root)
+            if held_root.exists():
+                held_root.rename(root)
+            if replacement_root.exists():
+                shutil.rmtree(replacement_root)
+
     def test_runtime_binding_backup_stays_on_pinned_root_during_replacement(self) -> None:
         if not protected_metadata._runtime_binding_dirfd_available():
             self.skipTest("root-pinned backup requires descriptor-relative no-follow operations")
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
         root = self.repo.root
-        proposal = create_runtime_binding_proposal(root, "Reject backup writes through a replaced project root")
+        proposal = self.runtime_proposal(root, "Reject backup writes through a replaced project root")
         held_root = root.with_name(root.name + "-held")
         replacement_root = root.with_name(root.name + "-replacement")
         shutil.copytree(root, replacement_root)
         replacement_backups = sorted((replacement_root / ".cw/backups").glob("*")) if (replacement_root / ".cw/backups").exists() else []
         original_backup = backup_metadata
 
-        def replace_before_backup(project_root: Path) -> Path:
+        def replace_before_backup(
+            project_root: Path,
+            *,
+            _destination_parent_fd: int | None = None,
+        ) -> Path:
             root.rename(held_root)
             replacement_root.rename(root)
-            return original_backup(project_root)
+            return original_backup(project_root, _destination_parent_fd=_destination_parent_fd)
 
         try:
             with patch("cw.core.initialize.backup_metadata", replace_before_backup), self.assertRaises(CwError) as replaced:
@@ -374,13 +430,70 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
             if replacement_root.exists():
                 shutil.rmtree(replacement_root)
 
+    def test_runtime_binding_backup_stays_pinned_during_temporary_backups_symlink_substitution(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("root-pinned metadata backup requires descriptor-relative no-follow operations")
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = self.runtime_proposal(root, "Pin the complete metadata backup destination")
+        backups = root / ".cw/backups"
+        held_backups = root / ".cw/backups-held"
+        outside = root.parent / f"{root.name}-outside"
+        outside.mkdir()
+        from cw.core import initialize as initialize_core
+
+        original_backup = backup_metadata
+        original_validate = initialize_core.validate_project_layout
+        substitutions = 0
+
+        def swap_after_layout_validation(project_root: Path, *, create: bool = False) -> None:
+            nonlocal substitutions
+            original_validate(project_root, create=create)
+            if substitutions == 0:
+                backups.rename(held_backups)
+                backups.symlink_to(outside, target_is_directory=True)
+                substitutions += 1
+
+        def backup_during_substitution(
+            project_root: Path,
+            *,
+            _destination_parent_fd: int | None = None,
+        ) -> Path:
+            try:
+                with patch.object(
+                    initialize_core, "validate_project_layout", swap_after_layout_validation,
+                ):
+                    return original_backup(
+                        project_root, _destination_parent_fd=_destination_parent_fd,
+                    )
+            finally:
+                if backups.is_symlink():
+                    backups.unlink()
+                if held_backups.exists():
+                    held_backups.rename(backups)
+
+        with patch.object(initialize_core, "backup_metadata", backup_during_substitution):
+            result = apply_runtime_binding(
+                root, proposal["proposal_id"], proposal["proposal_sha256"],
+                _runtime_authorization(proposal),
+            )
+
+        self.assertEqual(1, substitutions)
+        self.assertEqual("APPLIED", result["status"])
+        self.assertEqual([], list(outside.iterdir()))
+        receipt = json.loads((root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").read_text(encoding="utf-8"))
+        self.assertTrue((root / receipt["backup"] / "state.json").is_file())
+        self.assertTrue((root / receipt["backup"] / "protected-codex/hooks.json").is_file())
+        self.assertNotEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+        self.assertNotEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+
     def test_runtime_binding_apply_fails_closed_without_atomic_nofollow_identity(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
         from cw.core.build import runtime_identity
 
         weak_identity = {**runtime_identity(), "filesystem_identity": "path_checked_only"}
         with patch("cw.core.protected_metadata_reconciliation.runtime_identity", return_value=weak_identity):
-            proposal = create_runtime_binding_proposal(self.repo.root, "Verify unsupported atomic runtime binding is rejected")
+            proposal = self.runtime_proposal(self.repo.root, "Verify unsupported atomic runtime binding is rejected")
             with self.assertRaisesRegex(CwError, "descriptor-relative no-follow"):
                 apply_runtime_binding(
                     self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
@@ -392,9 +505,77 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
         self.assertFalse((self.repo.root / TRANSACTION).exists())
         self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
 
+    def test_runtime_binding_persistence_fails_closed_without_dirfd_primitives(self) -> None:
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        proposal = self.runtime_proposal(self.repo.root, "Create a portable fail-closed fixture")
+        original_proposal = (self.repo.root / proposal["proposal_reference"]).read_bytes()
+        with patch.object(protected_metadata, "_runtime_binding_dirfd_available", return_value=False):
+            preview = prepare_runtime_binding(self.repo.root, "Inspect without unsafe proposal persistence")
+            self.assertEqual("DRY_RUN", preview["status"])
+            self.assertFalse(preview["persisted"])
+            self.assertTrue(preview["approval_required"])
+            proposal_dir = self.repo.root / protected_metadata.RUNTIME_BINDING_PROPOSALS
+            proposals_before = sorted(item.name for item in proposal_dir.iterdir())
+            with self.assertRaisesRegex(CwError, "descriptor-relative no-follow"):
+                create_runtime_binding_proposal(self.repo.root, "Reject unsafe proposal persistence")
+            with self.assertRaisesRegex(CwError, "descriptor-relative no-follow"):
+                create_runtime_binding_rollback_proposal(
+                    self.repo.root, proposal["proposal_id"], "Reject unsafe rollback proposal persistence",
+                )
+            with self.assertRaisesRegex(CwError, "descriptor-relative no-follow"):
+                apply_runtime_binding(
+                    self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
+                    _runtime_authorization(proposal),
+                )
+            self.assertEqual(proposals_before, sorted(item.name for item in proposal_dir.iterdir()))
+            self.assertEqual(original_proposal, (self.repo.root / proposal["proposal_reference"]).read_bytes())
+            self.assertFalse((self.repo.root / TRANSACTION).exists())
+            self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-receipts" / f"{proposal['proposal_id']}.json").exists())
+        self.assertEqual(old_hooks, (self.repo.root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (self.repo.root / ".codex/hooks/phase_gate.py").read_bytes())
+
+    def test_runtime_binding_capability_probe_requires_atomic_replace_and_nofollow_link(self) -> None:
+        _make_runtime_binding_needed(self.repo)
+        dirfd_functions = set(os.supports_dir_fd)
+        follow_symlink_functions = set(getattr(os, "supports_follow_symlinks", set()))
+        backup_dir = self.repo.root / ".cw/backups"
+        proposal_dir = self.repo.root / protected_metadata.RUNTIME_BINDING_PROPOSALS
+
+        def snapshot(directory: Path) -> tuple[tuple[str, bytes], ...] | None:
+            if not directory.exists():
+                return None
+            return tuple(sorted(
+                (path.relative_to(directory).as_posix(), path.read_bytes())
+                for path in directory.rglob("*") if path.is_file()
+            ))
+
+        backups_before = snapshot(backup_dir)
+        proposals_before = snapshot(proposal_dir)
+        for missing_capability in ("rename_dir_fd", "link_nofollow"):
+            with self.subTest(capability=missing_capability):
+                unsupported_dirfd = set(dirfd_functions)
+                unsupported_follow = set(follow_symlink_functions)
+                if missing_capability == "rename_dir_fd":
+                    unsupported_dirfd.discard(os.rename)
+                else:
+                    unsupported_follow.discard(os.link)
+                follow_patch = (
+                    patch.object(os, "supports_follow_symlinks", unsupported_follow)
+                    if hasattr(os, "supports_follow_symlinks") else nullcontext()
+                )
+                with patch.object(os, "supports_dir_fd", unsupported_dirfd), follow_patch:
+                    self.assertFalse(protected_metadata._runtime_binding_dirfd_available())
+                    with self.assertRaisesRegex(CwError, "descriptor-relative no-follow"):
+                        create_runtime_binding_proposal(
+                            self.repo.root, f"Reject missing {missing_capability} capability",
+                        )
+                self.assertFalse((self.repo.root / TRANSACTION).exists())
+                self.assertEqual(backups_before, snapshot(backup_dir))
+                self.assertEqual(proposals_before, snapshot(proposal_dir))
+
     def test_runtime_binding_requires_exact_authorization_and_replays_idempotently(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Bind the isolated fixture to this verified runtime")
+        proposal = self.runtime_proposal(self.repo.root, "Bind the isolated fixture to this verified runtime")
         self.require_atomic_runtime_binding(proposal)
         with self.assertRaises(CwError):
             apply_runtime_binding(
@@ -421,7 +602,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_interruption_recovers_applied_files_and_receipt(self) -> None:
         _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime binding recovery")
+        proposal = self.runtime_proposal(self.repo.root, "Exercise runtime binding recovery")
         self.require_atomic_runtime_binding(proposal)
 
         def interrupt(point: str) -> None:
@@ -439,7 +620,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_receipt_is_commit_record_after_cleanup_interruption(self) -> None:
         _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Preserve a committed binding after cleanup interruption")
+        proposal = self.runtime_proposal(self.repo.root, "Preserve a committed binding after cleanup interruption")
         self.require_atomic_runtime_binding(proposal)
 
         def interrupt_after_receipt(point: str) -> None:
@@ -462,7 +643,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_recovery_rechecks_cas_after_completing_a_partial_write(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Recheck CAS after completing interrupted binding")
+        proposal = self.runtime_proposal(self.repo.root, "Recheck CAS after completing interrupted binding")
         self.require_atomic_runtime_binding(proposal)
 
         def interrupt_after_first_file(point: str) -> None:
@@ -497,7 +678,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_rejects_concurrent_parent_symlink_substitution(self) -> None:
         _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Reject a concurrent protected-parent substitution")
+        proposal = self.runtime_proposal(self.repo.root, "Reject a concurrent protected-parent substitution")
         self.require_atomic_runtime_binding(proposal)
         outside = self.repo.root / "outside"
         outside.mkdir()
@@ -530,7 +711,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
     def test_runtime_binding_rejects_project_root_replacement_after_transaction(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
         root = self.repo.root
-        proposal = create_runtime_binding_proposal(root, "Reject project-root replacement during apply")
+        proposal = self.runtime_proposal(root, "Reject project-root replacement during apply")
         self.require_atomic_runtime_binding(proposal)
         held_root = root.with_name(root.name + "-held")
         replacement_root = root.with_name(root.name + "-replacement")
@@ -569,7 +750,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
     def test_runtime_binding_recovery_rejects_replaced_project_root_without_writes(self) -> None:
         _make_runtime_binding_needed(self.repo)
         root = self.repo.root
-        proposal = create_runtime_binding_proposal(root, "Reject project-root replacement during recovery")
+        proposal = self.runtime_proposal(root, "Reject project-root replacement during recovery")
         self.require_atomic_runtime_binding(proposal)
 
         def interrupt_after_first_file(point: str) -> None:
@@ -705,7 +886,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_rolls_back_when_state_changes_during_transaction(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Recover runtime binding after a state CAS race")
+        proposal = self.runtime_proposal(self.repo.root, "Recover runtime binding after a state CAS race")
         self.require_atomic_runtime_binding(proposal)
         state_path = self.repo.root / ".cw/state.json"
 
@@ -727,7 +908,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_rolls_back_if_runtime_identity_changes_during_transaction(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Reject runtime replacement during binding")
+        proposal = self.runtime_proposal(self.repo.root, "Reject runtime replacement during binding")
         self.require_atomic_runtime_binding(proposal)
         changed_runtime = {
             **proposal["target_runtime"],
@@ -755,13 +936,13 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_rolls_back_from_verified_backup(self) -> None:
         old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime binding rollback")
+        proposal = self.runtime_proposal(self.repo.root, "Exercise runtime binding rollback")
         self.require_atomic_runtime_binding(proposal)
         applied = apply_runtime_binding(
             self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
             _runtime_authorization(proposal),
         )
-        rollback = create_runtime_binding_rollback_proposal(
+        rollback = self.runtime_rollback_proposal(
             self.repo.root, proposal["proposal_id"], "Restore the exact prior controller binding",
         )
         restored = apply_runtime_binding(
@@ -806,7 +987,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
             )
             phase_gate.write_text(source, encoding="utf-8")
 
-            proposal = create_runtime_binding_proposal(self.repo.root, "Bind from a verified previous runtime")
+            proposal = self.runtime_proposal(self.repo.root, "Bind from a verified previous runtime")
             self.require_atomic_runtime_binding(proposal)
             self.assertEqual("verified", proposal["current_runtime"]["status"])
             applied = apply_runtime_binding(
@@ -817,13 +998,13 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
             (previous_runtime / "cw/changed-after-binding.py").write_text("replacement = True\n", encoding="utf-8")
 
             with self.assertRaisesRegex(CwError, "previously bound runtime changed"):
-                create_runtime_binding_rollback_proposal(
+                self.runtime_rollback_proposal(
                     self.repo.root, proposal["proposal_id"], "Reject a rollback to a changed runtime.",
                 )
 
     def test_runtime_binding_receipt_must_match_its_proposal_and_project(self) -> None:
         _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Bind and verify exact receipt linkage")
+        proposal = self.runtime_proposal(self.repo.root, "Bind and verify exact receipt linkage")
         self.require_atomic_runtime_binding(proposal)
         applied = apply_runtime_binding(
             self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],
@@ -841,14 +1022,14 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
             with self.assertRaises(CwError):
                 show_runtime_binding_proposal(self.repo.root, proposal["proposal_id"])
             with self.assertRaises(CwError):
-                create_runtime_binding_rollback_proposal(
+                self.runtime_rollback_proposal(
                     self.repo.root, proposal["proposal_id"], "Reject a self-consistent detached receipt.",
                 )
         receipt_path.write_text(json.dumps(original, sort_keys=True) + "\n", encoding="utf-8")
 
     def test_runtime_binding_rejects_stale_state_and_unrecognized_hook(self) -> None:
         _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise stale runtime binding CAS")
+        proposal = self.runtime_proposal(self.repo.root, "Exercise stale runtime binding CAS")
         state_path = self.repo.root / ".cw/state.json"
         state_path.write_bytes(state_path.read_bytes() + b"\n")
         with self.assertRaises(CwError):
@@ -873,7 +1054,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_rejects_changed_target_identity_and_concurrent_file_change(self) -> None:
         _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime identity CAS")
+        proposal = self.runtime_proposal(self.repo.root, "Exercise runtime identity CAS")
         changed_runtime = dict(proposal["target_runtime"])
         changed_runtime["package_sha256"] = "sha256:" + "f" * 64
         with patch(
@@ -896,7 +1077,7 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
 
     def test_runtime_binding_rejects_tampered_backup_receipt(self) -> None:
         _make_runtime_binding_needed(self.repo)
-        proposal = create_runtime_binding_proposal(self.repo.root, "Exercise runtime receipt integrity")
+        proposal = self.runtime_proposal(self.repo.root, "Exercise runtime receipt integrity")
         self.require_atomic_runtime_binding(proposal)
         result = apply_runtime_binding(
             self.repo.root, proposal["proposal_id"], proposal["proposal_sha256"],

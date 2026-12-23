@@ -323,18 +323,33 @@ plan identities, the host-local project-root device and inode, CAS, and byte
 diff for those two protected files. The bounded package fingerprint includes
 `__pycache__` bytecode because Python can execute it, and uses descriptor-
 relative no-follow inspection where available. Dry-run is read-only. On
-supported systems proposal persistence, journal creation, controller writes,
-receipt creation, and transaction cleanup are anchored to the captured project
-root identity; a persistent root replacement fails closed. Apply rechecks the
-runtime identity after changing the hooks and before recording its receipt;
-recovery restores the backup if runtime, state, or workflow CAS changed. Apply
-requires a fresh exact-digest human authorization and records a metadata backup
-and receipt. Rollback is a separate proposal bound to an applied receipt. The
+supported systems proposal persistence, the metadata backup destination,
+journal creation, controller writes, receipt creation, and transaction cleanup
+are anchored to opened directory descriptors and checked against the captured
+project identity. The complete backup copy stays bound to its opened target
+directory; a temporary symlink at `.cw/backups` cannot redirect the copy, and
+an entry that remains replaced at the final identity check fails closed.
+Apply rechecks the runtime identity after changing the hooks and before
+recording its receipt; recovery restores the backup if runtime, state, or
+workflow CAS changed. Apply requires a fresh exact-digest human authorization
+and records a metadata backup and receipt. Rollback is a separate proposal
+bound to an applied receipt. The
 operation never runs `cw init`, changes the plan, creates readiness, or creates
 a gate. Runtime content hashes establish byte identity, not publisher
-authenticity. On systems without descriptor-relative no-follow atomic
-replacement and runtime scanning, apply fails closed; inspection and dry-run
-remain available. Regression coverage is in
+authenticity. Persisting a binding or rollback proposal, applying it, and
+rolling it back all require descriptor-relative no-follow operations. If the
+runtime capability probe reports those primitives unavailable, these
+state-changing operations fail before writing proposal metadata; inspection
+and dry-run remain available when bounded metadata reads succeed. The command
+does not fall back to path-based proposal writes.
+
+| Host capability | Inspect and dry-run | Persist proposal | Apply or rollback |
+| --- | --- | --- | --- |
+| Linux x86_64 with required `dir_fd`, `O_NOFOLLOW`, and atomic link operations | Available after bounded identity checks | Available | Available with exact authorization, CAS, backup, and transaction recovery |
+| macOS Intel or ARM64 with the same capability probe passing | Available after bounded identity checks | Available | Available with exact authorization, CAS, backup, and transaction recovery; platform acceptance is still required for certification |
+| Windows x86_64 or another host where the probe fails | Available when bounded inspection succeeds | Rejected before persistence | Rejected |
+
+The probe, rather than the OS name, selects the path. Regression coverage is in
 `tests/test_build_diagnostics.py`,
 `tests/test_protected_metadata_reconciliation.py`,
 `tests/test_artifact_adoption.py`, and
