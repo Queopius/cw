@@ -4,6 +4,19 @@ All notable changes to CW are documented here.
 
 ## Unreleased
 
+## 0.20.0 — 2026-12-23
+
+- Add exact, CAS-bound governed amendments for active plans while preserving
+  prior revisions and historical evidence, and support explicit cross-phase
+  review references without transferring artifact ownership or write access.
+- Add transactional runtime binding with pinned persistence, backups, receipts,
+  recovery, and fail-closed rejection where the required host primitives are
+  unavailable.
+- Add read-only project-scope diagnostics that report observed integrity and
+  provenance without granting authorization or adoption.
+- Keep CW Plugin `0.1.0`, `cw.remote.v1`, `cw.output.v1`, and the existing
+  project and governance schema versions unchanged.
+
 ## 0.19.1 — 2026-12-19
 
 - Derive readiness metadata from the approved phase contract, validate it before

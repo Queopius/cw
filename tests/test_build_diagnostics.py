@@ -34,7 +34,7 @@ class BuildDiagnosticTests(unittest.TestCase):
     def test_runtime_identity_records_exact_bounded_package_and_version_hashes(self):
         identity = runtime_identity()
 
-        self.assertRegex(identity["version"], r"^0\.19\.1$")
+        self.assertRegex(identity["version"], r"^0\.20\.0$")
         self.assertRegex(identity["version_file_sha256"], r"^sha256:[0-9a-f]{64}$")
         self.assertRegex(identity["package_sha256"], r"^sha256:[0-9a-f]{64}$")
         self.assertIn(identity["filesystem_identity"], {"descriptor_relative_nofollow", "path_checked_only"})
@@ -183,7 +183,7 @@ class BuildDiagnosticTests(unittest.TestCase):
             )
         self.assertEqual(0, completed.returncode, completed.stderr)
         payload = json.loads(completed.stdout)
-        self.assertEqual("0.19.1", payload["version"])
+        self.assertEqual("0.20.0", payload["version"])
         self.assertFalse(marker.exists())
 
     def test_stale_source_installation_is_detectable(self):

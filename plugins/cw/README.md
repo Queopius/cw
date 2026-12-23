@@ -10,7 +10,7 @@ it is not a second workflow engine.
 - **Legal publisher:** Fantomid LLC
 - **Technology brand:** Queopius
 - **Contact identity:** Queopius | Fantomid LLC
-- **Core current and locally tested:** `0.19.1` (unpublished candidate)
+- **Core current and locally tested:** `0.20.0` (unpublished candidate)
 - **Plugin:** `0.1.0`
 - **Supported Core:** `>=0.14.0,<1.0.0`
 - **Remote protocol:** `cw.remote.v1` (strict)
@@ -24,10 +24,10 @@ independent: the Plugin archive is `cw-plugin-0.1.0.zip`, not a Core-versioned
 filename.
 
 The minimum remains Core `0.14.0`: that release exposes the same accepted
-12-tool CWApplication/MCP registry required by Plugin `0.1.0`. Core `0.19.1`
+12-tool CWApplication/MCP registry required by Plugin `0.1.0`. Core `0.20.0`
 has passed local Plugin and MCP compatibility tests. The staging real-project
 E2E recorded below remains on Core `0.18.3`; remote staging and production
-acceptance have not been repeated for `0.19.1`. No compatibility beyond
+acceptance have not been repeated for `0.20.0`. No compatibility beyond
 `<1.0.0` is claimed.
 
 ## Install for Codex evaluation
