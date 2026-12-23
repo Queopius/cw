@@ -4,6 +4,24 @@ All notable changes to CW are documented here.
 
 ## Unreleased
 
+## 0.19.1 — 2026-12-19
+
+- Derive readiness metadata from the approved phase contract, validate it before
+  reporting review readiness, and preserve completed implementation work when
+  safely recovering a missing marker.
+- Preserve an exact proposal snapshot and link proposed and approved plan
+  revisions in the append-only audit history, requiring a human CLI actor.
+- Reject unavailable verification executables before expensive repository
+  snapshots, resolve relative `PATH` entries against the project execution
+  directory, and execute the exact resolved binary.
+- Provide bounded, in-scope change evidence to the independent reviewer without
+  granting filesystem exploration or command execution; oversized inventories
+  fail closed.
+- Record activity durations and provider-reported token observations without
+  double-counting cumulative events or inferring monetary cost.
+- Add guarded recovery for stale implementation sessions and incorporate the
+  permanent Q-SEC, Q-PERF, Q-ECO, and Q-RES engineering policy.
+
 ## 0.19.0 — 2026-12-14
 
 - Reject unsupported dry-run combinations before any gate, approval, or workflow mutation.

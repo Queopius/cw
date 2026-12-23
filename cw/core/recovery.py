@@ -12,7 +12,16 @@ from .errors import CwError, ErrorCode
 from .models import Phase, ValidationResult, Workflow
 from .schema import SCHEMA_VERSION
 from .session import create_session, load_session, readiness_path, session_path
-from .utils import atomic_json, atomic_json_new, atomic_write_bytes, load_json, sha256_bytes, sha256_file, utc_now
+from .utils import (
+    atomic_json,
+    atomic_write_bytes,
+    atomic_write_bytes_new,
+    load_json,
+    safe_project_path,
+    sha256_bytes,
+    sha256_file,
+    utc_now,
+)
 
 RETRYABLE_OPERATIONS: dict[ErrorCode, str] = {
     ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR: "verification",
@@ -30,6 +39,13 @@ RETRYABLE_OPERATIONS: dict[ErrorCode, str] = {
     ErrorCode.PLAN_TIMEOUT: "planning",
     ErrorCode.CODEX_NOT_FOUND: "codex",
 }
+
+
+def retry_failure_is_retryable(error_code: ErrorCode, operation: str) -> bool:
+    """Classify a retry failure that may become safe after its blocker clears."""
+    return error_code in RETRYABLE_OPERATIONS or (
+        error_code is ErrorCode.LOCKED and operation == "verification"
+    )
 
 
 def infrastructure_error_metadata(
@@ -144,25 +160,59 @@ def retryable_infrastructure_error(state: dict[str, Any]) -> dict[str, Any] | No
 
 
 def readiness_is_valid(root: Path, workflow: Workflow, phase: Phase) -> bool:
-    if not readiness_path(root).is_file():
-        return False
     try:
-        from cw.checks.deterministic import load_readiness
-
-        manifest = load_readiness(root, phase)
-        session = load_session(root, workflow, phase)
-        if session is None or manifest["session_id"] != session["session_id"]:
-            return False
-        receipt = manifest.get("verification_receipt")
-        if receipt is None:
-            return True
-        if not isinstance(receipt, dict) or set(receipt) != {"reference", "sha256", "digest", "receipt_id"}:
-            return False
-        from cw.checks.verification import validate_verification_receipt
-        validate_verification_receipt(root, workflow, phase, receipt["reference"], receipt["sha256"])
+        validate_readiness(root, workflow, phase)
         return True
     except CwError:
         return False
+
+
+def validate_readiness(root: Path, workflow: Workflow, phase: Phase) -> dict[str, Any]:
+    """Validate the authoritative readiness boundary before exposing it."""
+    from cw.checks.deterministic import load_readiness
+
+    manifest = load_readiness(root, phase)
+    artifacts = manifest.get("artifacts")
+    if (
+        not isinstance(artifacts, list)
+        or len(artifacts) != len(set(artifacts))
+        or set(artifacts) != set(phase.artifacts)
+    ):
+        raise CwError(
+            "Readiness artifact inventory does not match the approved phase",
+            ErrorCode.SCHEMA_VALIDATION_ERROR,
+            details=f"expected={phase.artifacts}; received={artifacts}",
+        )
+    if manifest.get("schema_version") == 2:
+        receipt = manifest.get("verification_receipt")
+        if receipt is not None:
+            if not isinstance(receipt, dict) or set(receipt) != {
+                "reference", "sha256", "digest", "receipt_id",
+            }:
+                raise CwError("Readiness verification receipt reference is invalid", ErrorCode.SCHEMA_VALIDATION_ERROR)
+            from cw.checks.verification import validate_verification_receipt
+
+            validate_verification_receipt(root, workflow, phase, receipt["reference"], receipt["sha256"])
+        return manifest
+    session = load_session(root, workflow, phase)
+    if session is None or manifest["session_id"] != session["session_id"]:
+        raise CwError(
+            "Readiness manifest does not belong to the active implementer session",
+            ErrorCode.SCHEMA_VALIDATION_ERROR,
+        )
+    receipt = manifest.get("verification_receipt")
+    if receipt is not None:
+        if not isinstance(receipt, dict) or set(receipt) != {
+            "reference", "sha256", "digest", "receipt_id",
+        }:
+            raise CwError(
+                "Readiness verification receipt reference is invalid",
+                ErrorCode.SCHEMA_VALIDATION_ERROR,
+            )
+        from cw.checks.verification import validate_verification_receipt
+
+        validate_verification_receipt(root, workflow, phase, receipt["reference"], receipt["sha256"])
+    return manifest
 
 
 def regenerate_readiness(
@@ -189,6 +239,63 @@ def regenerate_readiness(
     }
     if validation.receipt is not None:
         manifest["verification_receipt"] = validation.receipt
+    atomic_json(readiness_path(root), manifest)
+    return manifest
+
+
+def derive_readiness_from_plan(
+    root: Path,
+    workflow: Workflow,
+    phase: Phase,
+    adopted_candidate: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create session-bound readiness from Core-verified plan artifacts.
+
+    This does not run validation commands or approve the phase. The independent
+    validation and review stages remain mandatory before a gate can exist.
+    """
+    session = load_session(root, workflow, phase)
+    if session is None:
+        raise CwError(
+            "Readiness cannot be derived without an active implementation session",
+            ErrorCode.INVALID_STATE,
+        )
+    for artifact in phase.artifacts:
+        path = safe_project_path(root, artifact, must_exist=True)
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+            raise CwError(
+                f"Required artifact is not a regular project file: {artifact}",
+                ErrorCode.INVALID_STATE,
+            )
+    manifest = {
+        "schema_version": 1,
+        "session_id": session["session_id"],
+        "phase": phase.id,
+        "status": "READY_FOR_REVIEW",
+        "artifacts": list(phase.artifacts),
+        "checks_executed": [],
+    }
+    if adopted_candidate is not None:
+        from cw.core.artifact_adoption import (
+            _adoption_content_reference_ids,
+            active_candidate,
+            build_candidate_inventory,
+            candidate_context,
+        )
+
+        from .state import load_state
+
+        state = load_state(root)
+        receipt = active_candidate(root, workflow, state, phase)
+        if receipt is None or receipt.get("receipt_sha256") != adopted_candidate.get("receipt_sha256"):
+            raise CwError("Adopted candidate changed before readiness was recorded", ErrorCode.OPERATION_CONFLICT)
+        inventory = build_candidate_inventory(
+            root, workflow, state, phase,
+            content_reference_ids=_adoption_content_reference_ids(root, receipt),
+        )
+        manifest["schema_version"] = 2
+        manifest["candidate_context"] = candidate_context(receipt, inventory["inventory_sha256"])
     atomic_json(readiness_path(root), manifest)
     return manifest
 
@@ -241,8 +348,39 @@ def archive_readiness_inputs_for_recovery(
             archive_path.unlink(missing_ok=True)
             raise
         archived[path.name] = {"reference": reference, "sha256": sha256_bytes(content)}
-    for path in inputs:
-        path.unlink()
+    try:
+        for path in inputs:
+            path.unlink()
+    except BaseException as exc:
+        # All original bytes were durably archived before deletion. If an
+        # interruption or filesystem error lands partway through this loop,
+        # restore only missing inputs and never overwrite a replacement.
+        try:
+            for path, content in inputs.items():
+                if path.exists() or path.is_symlink():
+                    metadata = path.lstat()
+                    if (
+                        not stat.S_ISREG(metadata.st_mode)
+                        or path.is_symlink()
+                        or path.read_bytes() != content
+                    ):
+                        raise CwError(
+                            "Readiness recovery input changed during archival",
+                            ErrorCode.INTEGRITY_ERROR,
+                        )
+                else:
+                    atomic_write_bytes_new(path, content)
+        except BaseException as restore_error:
+            raise CwError(
+                "Readiness recovery could not restore its archived inputs",
+                ErrorCode.INTEGRITY_ERROR,
+                "Stop and inspect the preserved readiness-history archive.",
+                details=(
+                    f"archive_error={redact(str(exc)) or 'unknown'}; "
+                    f"restore_error={redact(str(restore_error)) or 'unknown'}"
+                ),
+            ) from restore_error
+        raise
     return {
         "recovery_id": identity,
         "workflow": workflow.id,
@@ -294,6 +432,10 @@ def recover_orphan_revision_readiness(
     try:
         orphan = load_readiness(root, phase)
     except CwError:
+        return False
+    if orphan.get("schema_version") == 2:
+        # Candidate readiness is bound to an immutable adoption receipt, not a
+        # session. The legacy orphan-session repair path must not replace it.
         return False
     if set(orphan.get("artifacts", [])) != set(phase.artifacts):
         return False

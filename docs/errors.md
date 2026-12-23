@@ -23,6 +23,7 @@ stored diagnostic proves that retry is safe.
 | `SCHEMA_VALIDATION_ERROR` | A CW document does not match its schema/structural contract | No | Repair supported legacy data or restore valid metadata |
 | `SCHEMA_VERSION_ERROR` | Data uses an unsupported older/newer schema | No | Upgrade CW or run supported migration; never downgrade future data |
 | `LOCKED` | Another mutating operation/session owns the project | Context | Wait; inspect an interrupted run before repair |
+| `PREFLIGHT_BLOCKED` | A required declared prerequisite is blocked or could not be verified | No | Inspect `cw preflight --operation ...`; correct the trusted host environment or plan declaration before retrying |
 | `INTERNAL_ERROR` | An unexpected CW defect escaped normal classification | No | Preserve diagnostics and report the reproducible failure |
 
 ## Planning errors

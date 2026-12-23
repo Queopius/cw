@@ -301,7 +301,21 @@ def render_status(console: Console, data: dict[str, Any], *, verbose: bool = Fal
         console.line()
         _metric(console, "Position", f"{data['position']} / {data['phase_count']}", 14)
         _metric(console, "Attempt", f"{data['attempt']} / {data['max_attempts']}", 14)
-        _metric(console, "Readiness", "READY" if data["ready"] else "NOT READY", 14)
+        readiness = data.get("readiness")
+        if isinstance(readiness, dict):
+            validity = readiness.get("validity", "UNKNOWN")
+            readiness_label = {
+                "VALID": "VALIDATED",
+                "UNKNOWN": "PRESENT · VALIDATION PENDING" if readiness.get("marker_present") else "ABSENT",
+                "STALE": "STALE",
+                "INCOMPATIBLE": "INCOMPATIBLE",
+                "ABSENT": "ABSENT",
+            }.get(validity, "UNKNOWN")
+        else:
+            # Keep compatibility with older status payloads that expose only
+            # the legacy boolean marker-presence field.
+            readiness_label = "MARKER PRESENT" if data["ready"] else "NOT READY"
+        _metric(console, "Readiness", readiness_label, 14)
         _metric(console, "Gate", "APPROVED" if data["gate"] else "PENDING", 14)
 
         console.line()

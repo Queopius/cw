@@ -15,6 +15,8 @@ project/
 │   ├── validation/
 │   ├── plan-revisions/
 │   ├── plan-proposals/
+│   ├── adoption-proposals/
+│   ├── adoptions/
 │   ├── supersessions/
 │   ├── completion/
 │   │   ├── reviews/
@@ -51,6 +53,11 @@ review hash, exact corrected workflow hash, reason, and actor. `supersessions/`
 contains the separate append-only record that changes active contractual
 authority without modifying the historical review. All three trees are
 protected, backup-covered, symlink-rejected, and audited.
+
+`adoption-proposals/` stores immutable, non-authoritative candidate-adoption
+proposals. `adoptions/` stores receipts for exact human-authorized candidate
+inventories. Neither directory creates readiness, review evidence or gates;
+the current candidate must still pass normal validation and review.
 
 Contract-aware completion evidence is also mutable only through the CW
 supervisor. Reviews, extension proposals, and human authorizations are

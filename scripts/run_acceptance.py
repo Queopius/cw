@@ -1412,7 +1412,10 @@ def _review_failures(cw: Path, base: Path, environment: dict[str, str]) -> None:
         revision = _repository(base, "semantic revision", environment)
         _prepare_plan(cw, revision, environment, 1)
         environment["CW_FAKE_CODEX_SCENARIO"] = "semantic_revision"
-        _run([str(cw)], cwd=revision, environment=environment)
+        _run(
+            [str(cw)], cwd=revision, environment=environment,
+            diagnostic_executable="cw", diagnostic_command="run",
+        )
         revised = _state(revision)
         if revised.get("status") != "REVISION_REQUIRED" or revised.get("attempt") != 1:
             raise AcceptanceFailure("semantic REVISE did not consume exactly one attempt")
@@ -1426,7 +1429,10 @@ def _review_failures(cw: Path, base: Path, environment: dict[str, str]) -> None:
         if not (infrastructure / ".cw/runtime/READY_FOR_REVIEW.json").is_file():
             raise AcceptanceFailure("reviewer infrastructure failure did not preserve readiness")
         environment["CW_FAKE_CODEX_SCENARIO"] = "success"
-        _run([str(cw), "retry", "--json"], cwd=infrastructure, environment=environment)
+        _run(
+            [str(cw), "retry", "--json"], cwd=infrastructure, environment=environment,
+            diagnostic_executable="cw", diagnostic_command="retry",
+        )
         recovered = _state(infrastructure)
         if recovered.get("status") != "COMPLETED" or recovered.get("attempt") != 0:
             raise AcceptanceFailure("cw retry did not resume the preserved reviewer boundary")

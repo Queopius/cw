@@ -45,7 +45,7 @@ class BuildDiagnosticTests(unittest.TestCase):
             )
         self.assertEqual(0, completed.returncode, completed.stderr)
         payload = json.loads(completed.stdout)
-        self.assertEqual("0.19.0", payload["version"])
+        self.assertEqual("0.19.1", payload["version"])
         self.assertFalse(marker.exists())
 
     def test_stale_source_installation_is_detectable(self):

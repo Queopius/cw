@@ -71,6 +71,23 @@ def atomic_write_new(path: Path, content: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def atomic_write_bytes_new(path: Path, content: bytes) -> None:
+    """Atomically create *path* from bytes without replacing an entry."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+        temporary.unlink()
+        fsync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def atomic_json(path: Path, payload: Any) -> None:
     atomic_write(path, json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False) + "\n")
 

@@ -20,6 +20,12 @@ The implementer and reviewer are sibling Codex processes supervised by CW. The
 reviewer is not a continuation of the implementation session and cannot modify
 the workspace to make its own findings pass.
 
+For relevant changes, the reviewer also considers responsibilities, cohesion,
+coupling, semantic maintainability, and architectural regressions under the
+[engineering quality policy](architecture/quality-attributes.md). Passing lint
+or static analysis is evidence for its own checks, not proof of SOLID or
+semantic acceptance.
+
 ## What a gate means
 
 A gate is durable evidence that one configured phase passed its complete trust

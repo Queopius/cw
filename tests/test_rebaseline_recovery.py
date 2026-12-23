@@ -1000,6 +1000,31 @@ class RebaselineRecoveryTests(unittest.TestCase):
             self.assertEqual(original_path, os.environ.get("PATH", ""))
         self.assertFalse(codex.exists())
 
+    def test_history_accepts_recovery_backup_after_recovered_phase_gate_is_created(self) -> None:
+        self.case.apply()
+        phase = self.case.repo.workflow.phases[1]
+        self.case.repo.ready(2)
+        run_review(
+            self.case.repo.root,
+            self.case.repo.workflow,
+            phase,
+            self.case.repo.state(),
+            FakeAdapter(result(2)),
+        )
+
+        output = io.StringIO()
+        previous = Path.cwd()
+        try:
+            os.chdir(self.case.repo.root)
+            with redirect_stdout(output):
+                exit_code = main(["history", "--all", "--json"])
+        finally:
+            os.chdir(previous)
+
+        self.assertEqual(0, exit_code, output.getvalue())
+        self.assertIn("rebaseline_recovery_applied", output.getvalue())
+        self.assertIn("02-phase-2.approved.json", output.getvalue())
+
     def test_doctor_reports_missing_codex_without_test_fixture(self) -> None:
         self.case.apply()
 

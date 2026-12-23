@@ -18,6 +18,7 @@ from cw.adapters.result import CodexResult
 from cw.agents.reviewer import reviewer_prompt, run_review
 from cw.checks.review_evidence import SemanticReviewEvidenceBundle
 from cw.checks.verification import (
+    _CURRENT_RUNTIME_ENV,
     _LEGACY_PRIVATE_ENV,
     VerificationExecutor,
     _cleanup_runtime,
@@ -197,6 +198,57 @@ class VerificationExecutorTests(unittest.TestCase):
         self.assertTrue(all(not Path(value).exists() for value in captured.values()))
         serialized = json.dumps(validation.receipt)
         self.assertTrue(all(value not in serialized for value in captured.values()))
+
+    def test_runtime_environment_reuses_existing_rustup_home_without_exposing_host_home(self) -> None:
+        with tempfile.TemporaryDirectory() as host_home, tempfile.TemporaryDirectory() as runtime_root:
+            rustup_home = Path(host_home) / ".rustup"
+            rustup_home.mkdir()
+            runtime = Path(runtime_root)
+            with patch.dict(os.environ, {"HOME": host_home}, clear=True):
+                environment = _runtime_environment(runtime)
+
+        self.assertEqual(str(rustup_home), environment["RUSTUP_HOME"])
+        self.assertEqual(str(runtime / "home"), environment["HOME"])
+        self.assertNotEqual(host_home, environment["HOME"])
+
+    def test_runtime_environment_rejects_symlinked_rustup_home(self) -> None:
+        with tempfile.TemporaryDirectory() as host_home, tempfile.TemporaryDirectory() as runtime_root:
+            rustup_target = Path(host_home) / "rustup-target"
+            rustup_target.mkdir()
+            rustup_link = Path(host_home) / ".rustup"
+            rustup_link.symlink_to(rustup_target, target_is_directory=True)
+            runtime = Path(runtime_root)
+            with patch.dict(
+                os.environ,
+                {"HOME": host_home, "RUSTUP_HOME": str(rustup_link)},
+                clear=True,
+            ):
+                environment = _runtime_environment(runtime)
+
+        self.assertNotIn("RUSTUP_HOME", environment)
+        self.assertEqual(str(runtime / "home"), environment["HOME"])
+
+    def test_receipt_accepts_isolated_runtime_with_reused_rustup_home(self) -> None:
+        validation = VerificationExecutor().execute(
+            self.repo.root, self.workflow, self.phase
+        )
+        self.assertTrue(validation.passed, (validation.errors, validation.checks))
+        reference = validation.receipt["reference"]
+        path = self.repo.root / reference
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["runtime"]["environment"] = list(_CURRENT_RUNTIME_ENV)
+        payload["receipt_sha256"] = _receipt_digest(payload)
+        atomic_json(path, payload)
+
+        validated = validate_verification_receipt(
+            self.repo.root,
+            self.workflow,
+            self.phase,
+            reference,
+            sha256_file(path),
+        )
+
+        self.assertEqual(list(_CURRENT_RUNTIME_ENV), validated["runtime"]["environment"])
 
     def test_timeout_and_process_infrastructure_are_structured(self) -> None:
         import subprocess
@@ -516,12 +568,60 @@ class VerificationExecutorTests(unittest.TestCase):
 
     def test_git_metadata_snapshot_rejects_incoherent_git_identity(self) -> None:
         with patch("cw.checks.verification.subprocess.run") as run:
-            run.return_value = subprocess.CompletedProcess(
-                ["git"], 0, stdout="not-the-root\n", stderr=""
+            run.side_effect = (
+                subprocess.CompletedProcess(["git"], 0, stdout=b"true\n", stderr=b""),
+                subprocess.CompletedProcess(
+                    ["git"], 0, stdout=b"not-the-root\n", stderr=b""
+                ),
             )
             with self.assertRaises(CwError) as raised:
                 _git_metadata_snapshot(self.repo.root)
         self.assertEqual(ErrorCode.INTEGRITY_ERROR, raised.exception.code)
+
+    def test_git_metadata_snapshot_rejects_bare_repositories(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-bare-git-") as temporary:
+            bare = Path(temporary) / "repository.git"
+            subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+            with self.assertRaises(CwError) as raised:
+                _git_metadata_snapshot(bare)
+        self.assertEqual(ErrorCode.INTEGRITY_ERROR, raised.exception.code)
+
+    def test_git_metadata_snapshot_rejects_a_repository_subdirectory(self) -> None:
+        nested = self.repo.root / "nested"
+        nested.mkdir()
+        with self.assertRaises(CwError) as raised:
+            _git_metadata_snapshot(nested)
+        self.assertEqual(ErrorCode.INTEGRITY_ERROR, raised.exception.code)
+
+    @unittest.skipIf(
+        os.name == "nt", "Windows filesystems cannot create undecodable byte paths"
+    )
+    def test_git_metadata_snapshot_accepts_undecodable_worktree_metadata_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-git-undecodable-") as temporary:
+            main = Path(temporary) / "main"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True)
+            subprocess.run(
+                ["git", "-C", str(main), "config", "user.email", "cw@example.test"],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(main), "config", "user.name", "CW"], check=True
+            )
+            (main / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(main), "add", "tracked.txt"], check=True)
+            subprocess.run(
+                ["git", "-C", str(main), "commit", "-qm", "fixture"], check=True
+            )
+
+            linked = Path(os.fsdecode(os.fsencode(temporary) + b"/linked-\xff"))
+            subprocess.run(
+                [
+                    "git", "-C", str(main), "worktree", "add", "-q", "-b",
+                    "linked-bytes", str(linked),
+                ],
+                check=True,
+            )
+            self.assertTrue(_git_metadata_snapshot(linked))
 
     def test_git_preflight_failure_is_structured_and_never_escapes_as_internal(self) -> None:
         with patch(
@@ -600,6 +700,9 @@ class VerificationExecutorTests(unittest.TestCase):
         self.assertFalse(any((self.repo.root / ".cw/runtime").rglob("cw-reviewer-*")))
 
     def test_private_runtime_restores_timestamps_when_windows_lacks_no_follow_utime(self) -> None:
+        namespace = self.repo.root / ".cw/runtime/reviewer"
+        namespace.mkdir(parents=True, exist_ok=True)
+        original = namespace.lstat()
         actual = os.utime
 
         def windows_utime(path, *args, **kwargs):
@@ -612,6 +715,10 @@ class VerificationExecutorTests(unittest.TestCase):
         ) as runtime:
             (runtime / "result.json").write_text("{}", encoding="utf-8")
 
+        self.assertTrue(namespace.is_dir())
+        restored = namespace.lstat()
+        self.assertEqual((original.st_dev, original.st_ino), (restored.st_dev, restored.st_ino))
+        self.assertEqual((original.st_atime_ns, original.st_mtime_ns), (restored.st_atime_ns, restored.st_mtime_ns))
         self.assertFalse(any((self.repo.root / ".cw/runtime").rglob("cw-reviewer-*")))
 
     def test_runtime_preflight_completes_a_partial_windows_write(self) -> None:
@@ -674,23 +781,37 @@ class VerificationExecutorTests(unittest.TestCase):
         self.assertIn("_cleanup_runtime(runtime)", source)
         self.assertNotIn("shutil.rmtree", source)
 
-    def test_git_snapshot_requests_absolute_paths_from_the_bound_root(self) -> None:
+    def test_git_snapshot_uses_root_relative_metadata_queries(self) -> None:
         observed: list[list[str]] = []
+        observed_options: list[dict[str, Any]] = []
         actual = subprocess.run
 
         def capture(command, *args, **kwargs):
             observed.append(command)
+            observed_options.append(kwargs)
             return actual(command, *args, **kwargs)
 
         with patch("cw.checks.verification.subprocess.run", side_effect=capture):
             _git_metadata_snapshot(self.repo.root)
-        self.assertEqual(3, len(observed))
-        for command in observed:
+        self.assertEqual(4, len(observed))
+        self.assertEqual(
+            [
+                "git", "-C", str(self.repo.root.resolve()), "rev-parse",
+                "--is-inside-work-tree",
+            ],
+            observed[0],
+        )
+        self.assertEqual(
+            ["git", "-C", str(self.repo.root.resolve()), "rev-parse", "--show-prefix"],
+            observed[1],
+        )
+        for command in observed[2:]:
             self.assertEqual("git", command[0])
             self.assertEqual("-C", command[1])
             self.assertEqual(str(self.repo.root.resolve()), command[2])
             self.assertEqual("rev-parse", command[3])
-            self.assertEqual("--path-format=absolute", command[4])
+            self.assertEqual("--path-format=relative", command[4])
+        self.assertTrue(all("text" not in options for options in observed_options))
 
     def test_duplicate_and_hardlinked_receipts_are_rejected(self) -> None:
         validation = VerificationExecutor().execute(
@@ -721,8 +842,28 @@ class VerificationExecutorTests(unittest.TestCase):
             )
             for path in self.repo.root.rglob("*")
         }
-        checks = doctor_verification_runtime(self.repo.root)
-        self.assertTrue(all(item["status"] == "pass" for item in checks), checks)
+        with patch(
+            "cw.checks.verification._runtime_parent",
+            side_effect=AssertionError("doctor must not mutate project namespaces"),
+        ):
+            checks = doctor_verification_runtime(self.repo.root)
+        self.assertTrue(
+            any(
+                item["name"] == "Verification temp/cache preflight"
+                and item["status"] == "pass"
+                for item in checks
+            ),
+            checks,
+        )
+        self.assertTrue(
+            any(
+                item["name"] == "Verification runtime namespace"
+                and item["status"] in {"pass", "unknown"}
+                for item in checks
+            ),
+            checks,
+        )
+        self.assertFalse(any(item["status"] == "error" for item in checks), checks)
         self.assertEqual(
             before,
             {
@@ -734,6 +875,121 @@ class VerificationExecutorTests(unittest.TestCase):
                 for path in self.repo.root.rglob("*")
             },
         )
+
+    def test_doctor_detects_parent_replaced_with_symlink_without_touching_target(self) -> None:
+        namespace = self.repo.root / ".cw"
+        moved_namespace = self.repo.root / ".cw-before-symlink-race"
+        actual_runtime_environment = _runtime_environment
+
+        with tempfile.TemporaryDirectory(prefix="cw-doctor-link-target-") as temporary:
+            external = Path(temporary) / "replacement"
+            (external / "runtime/verification").mkdir(parents=True)
+
+            def tree_snapshot() -> dict[str, tuple[int, int]]:
+                return {
+                    path.relative_to(external).as_posix(): (
+                        path.lstat().st_mode,
+                        path.lstat().st_mtime_ns,
+                    )
+                    for path in (external, *external.rglob("*"))
+                }
+
+            before = tree_snapshot()
+
+            def replace_namespace_parent(
+                runtime: Path, *, project_root: Path | None = None
+            ) -> dict[str, str]:
+                os.replace(namespace, moved_namespace)
+                namespace.symlink_to(external, target_is_directory=True)
+                return actual_runtime_environment(runtime, project_root=project_root)
+
+            with patch(
+                "cw.checks.verification._runtime_environment",
+                side_effect=replace_namespace_parent,
+            ):
+                checks = doctor_verification_runtime(self.repo.root)
+
+            stability = next(
+                item
+                for item in checks
+                if item["name"] == "Verification runtime namespace stability"
+            )
+            self.assertEqual("error", stability["status"], checks)
+            self.assertTrue(namespace.is_symlink())
+            self.assertTrue((external / "runtime/verification").is_dir())
+            self.assertEqual(before, tree_snapshot())
+            self.assertTrue(
+                any(
+                    item["name"] == "Verification runtime cleanup"
+                    and item["status"] == "pass"
+                    for item in checks
+                ),
+                checks,
+            )
+
+    def test_doctor_rejects_host_temp_parent_inside_project(self) -> None:
+        before = {
+            path.relative_to(self.repo.root).as_posix(): (
+                path.lstat().st_mode,
+                path.lstat().st_mtime_ns,
+            )
+            for path in self.repo.root.rglob("*")
+        }
+        with patch(
+            "cw.checks.verification.tempfile.gettempdir",
+            return_value=str(self.repo.root / ".cw"),
+        ):
+            checks = doctor_verification_runtime(self.repo.root)
+
+        runtime = next(item for item in checks if item["name"] == "Verification runtime")
+        self.assertEqual("error", runtime["status"], checks)
+        self.assertIn("inside the project", runtime["detail"])
+        self.assertEqual(
+            before,
+            {
+                path.relative_to(self.repo.root).as_posix(): (
+                    path.lstat().st_mode,
+                    path.lstat().st_mtime_ns,
+                )
+                for path in self.repo.root.rglob("*")
+            },
+        )
+
+    def test_doctor_reports_namespace_recheck_oserror_as_stability_error(self) -> None:
+        namespace = self.repo.root / ".cw"
+        actual_runtime_environment = _runtime_environment
+        actual_lstat = Path.lstat
+        fail_namespace_lstat = False
+
+        def guarded_lstat(path: Path):
+            if fail_namespace_lstat and path == namespace:
+                raise PermissionError("fixture namespace race")
+            return actual_lstat(path)
+
+        def enable_failure_after_runtime(
+            runtime: Path, *, project_root: Path | None = None
+        ) -> dict[str, str]:
+            nonlocal fail_namespace_lstat
+            environment = actual_runtime_environment(runtime, project_root=project_root)
+            fail_namespace_lstat = True
+            return environment
+
+        with (
+            patch("cw.checks.verification.Path.lstat", new=guarded_lstat),
+            patch(
+                "cw.checks.verification._runtime_environment",
+                side_effect=enable_failure_after_runtime,
+            ),
+        ):
+            checks = doctor_verification_runtime(self.repo.root)
+
+        stability = next(
+            item
+            for item in checks
+            if item["name"] == "Verification runtime namespace stability"
+        )
+        self.assertEqual("error", stability["status"], checks)
+        self.assertIn(".cw", stability["detail"])
 
 
 class SemanticReviewerIsolationTests(unittest.TestCase):
@@ -1311,7 +1567,7 @@ class PublicReviewerInfrastructureContractTests(unittest.TestCase):
 
     def test_public_reviewer_infrastructure_contracts(self) -> None:
         requirements = [
-        ("core-version", "VERSION", "0.19.0"),
+        ("core-version", "VERSION", "0.19.1"),
         ("plugin-version", "plugins/cw/VERSION", "0.1.0"),
         ("remote-protocol", "cw/remote/protocol.py", "cw.remote.v1"),
         ("output-schema", "cw/output_protocol.py", "cw.output.v1"),

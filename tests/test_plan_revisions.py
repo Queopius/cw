@@ -847,7 +847,7 @@ class PlanRevisionTransactionTests(unittest.TestCase):
             old_id, _ = active_revision(case.repo.root, state, case.repo.workflow)
             backup = backup_metadata(case.repo.root)
             readme = case.repo.root / "README.md"
-            readme.write_text("must survive\n", encoding="utf-8")
+            readme.write_bytes(b"must survive\n")
             journal = {
                 "schema_version": 1, "kind": "plan_rebaseline_transaction", "status": "PREPARED",
                 "stage": "prepared", "proposal_id": "pp-" + "0" * 64,
@@ -869,7 +869,13 @@ class PlanRevisionTransactionTests(unittest.TestCase):
 
 class PlanRevisionPortabilityTests(unittest.TestCase):
     def test_spaces_unicode_and_legacy_schema_one(self) -> None:
-        case = RebaselineCase(unicode_name=True)
+        try:
+            case = RebaselineCase(unicode_name=True)
+        except CwError as exc:
+            self.fail(
+                "Unicode-path review failed: "
+                f"{exc.code.value}: {exc.message}; {exc.details or 'no details'}"
+            )
         try:
             proposal = case.preview()
             case.apply(proposal)

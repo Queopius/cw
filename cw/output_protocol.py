@@ -54,22 +54,41 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "phase_count", "approved_count", "remaining_count", "active_count", "effective_state", "is_complete",
         "planned_scope_complete", "completion_mode", "completion_satisfied", "attempt", "revision_attempt",
         "validation_attempt", "active_plan_revision", "active_plan_revision_sha256", "superseded_plan_revisions",
-        "superseded_reviews", "active_review", "rebaseline", "ready", "gate", "gate_states", "invalid_gates",
-        "last_error", "infrastructure_error", "batch", "run", "consistent", "consistency_issues",
+        "superseded_reviews", "active_review", "rebaseline", "ready", "readiness", "gate", "gate_states", "invalid_gates",
+        "last_error", "infrastructure_error", "candidate_adoption", "batch", "run", "consistent", "consistency_issues",
         "expected_phase", "approved_through", "phases",
     }),
     "doctor": frozenset({"checks", "result", "performance", "run", "process_alive"}),
     "doctor.reviewer": frozenset({"checks", "result", "performance", "run", "process_alive"}),
+    "preflight": frozenset({
+        "schema", "workflow_id", "workflow_sha256", "policy_sha256", "phase_id", "operation",
+        "evaluated_at", "environment", "status", "operation_allowed", "authority_effect",
+        "deduplicated_probe_count", "checks",
+    }),
     "history": frozenset({"workflow", "phases", "events", "completion_cycles"}),
     "explain": frozenset({
         "consistent", "current_phase", "expected_phase", "approved_through", "issues", "recovery",
         "planned_scope_complete", "completion_mode", "completion_target", "completion_satisfied",
         "completion_review", "extension_proposal", "active_plan_revision", "superseded_plan_revisions",
         "superseded_reviews", "rebaseline", "rebaseline_explanation", "classification",
-        "failed_operation", "retryable", "readiness_available", "semantic_attempt",
+        "failed_operation", "retryable", "diagnostic_error_code", "diagnostic_operation",
+        "diagnostic_reason", "retry_id", "retry_attempt", "retry_outcome",
+        "retry_operation", "retry_session_id", "readiness_available", "semantic_attempt",
         "revision_attempt", "reason",
     }),
-    "plan.show": frozenset({"workflow", "state", "revision", "proposal", "completion_contract", "phases"}),
+    "plan.show": frozenset({"workflow", "state", "revision", "proposal", "completion_contract", "phases", "preflight"}),
+    "plan.amend": frozenset({
+        "project", "workflow_id", "phase", "status", "proposal_id", "proposal_sha256",
+        "expected_workflow_sha256", "expected_state_sha256", "active_plan_revision_id",
+        "active_plan_revision_sha256", "added_artifacts", "added_review_paths",
+        "justifications", "added_file_sha256", "semantic_diff", "affected_evidence", "impact",
+        "completion_contract_sha256", "completion_contract_preserved", "error_context",
+        "stale_reasons", "current_workflow_sha256", "current_state_sha256", "next_action",
+        "approval_required", "automatic_approval", "persisted", "proposal_reference", "dry_run",
+        "amended", "operation", "backup", "superseded_evidence", "previous_plan_revision",
+        "new_plan_revision", "idempotent_replay",
+        "authorization_sha256",
+    }),
     "plan.import": frozenset({"status", "workflow", "phase_count", "source_sha256", "workflow_sha256", "provenance_receipt", "approval_required"}),
     "completion.show": frozenset({
         "schema_version", "workflow", "mode", "contract", "planned_scope_complete", "completion_satisfied",
@@ -97,11 +116,27 @@ _FIELD_ALLOWLISTS: dict[str, frozenset[str]] = {
         "authorization_id", "authorization_status", "verification_required",
         "next_action",
     }),
+    "candidate.adopt": frozenset({
+        "schema_version", "kind", "proposal_id", "proposal_sha256", "project_id", "phase",
+        "expected_status", "expected_workflow_sha256", "expected_state_sha256", "plan_revision_id",
+        "plan_revision_sha256", "completion_contract_sha256", "inventory", "inventory_sha256",
+        "compatibility", "missing_artifacts", "continuation", "evidence_policy", "authorization_required",
+        "adoption_is_quality_approval", "gate_created", "reason", "operator", "created_at", "status",
+        "approval_required", "automatic_approval", "next_action", "proposal_reference", "persisted",
+        "current_workflow_sha256", "current_state_sha256", "stale_reasons", "adopted", "idempotent_replay",
+        "receipt", "receipt_sha256", "changed",
+    }),
+    "candidate.recover": frozenset({"status", "recovery", "changed", "next_action"}),
     "retry": frozenset({
         "result", "decision", "changed", "mutation", "retryable", "classification",
         "retry_operation", "recovered_error_code", "phase", "attempt", "revision_attempt", "review_reference",
         "validation_evidence", "readiness_available", "gate", "next_phase",
         "idempotent_replay", "next_action",
+        "retry_id", "retry_attempt", "operation", "reason_code", "current_state_sha256",
+        "current_workflow_sha256", "proposal", "proposal_sha256", "process_observation",
+        "candidates", "receipt_reference", "receipt_sha256", "backup", "authorization_sha256",
+        "workflow_id", "state_status", "legacy_retry_count", "unresolved_retry_ids",
+        "retry_start_index", "retry_start_sha256",
     }),
 }
 
@@ -122,15 +157,32 @@ _PAGINATED_KEYS = {
 _LLM_FIELDS = {
     "status": (
         "project", "branch", "plan", "state", "phase", "approved_count", "remaining_count",
-        "planned_scope_complete", "completion_satisfied", "ready", "gate", "consistent",
+        "planned_scope_complete", "completion_satisfied", "ready", "readiness", "gate", "consistent",
     ),
     "doctor": ("result", "checks"),
+    "preflight": (
+        "schema", "workflow_id", "phase_id", "operation", "status", "operation_allowed", "checks",
+    ),
     "history": ("workflow", "phases", "completion_cycles"),
     "explain": (
         "consistent", "current_phase", "expected_phase", "approved_through", "issues", "recovery",
         "planned_scope_complete", "completion_satisfied", "active_plan_revision", "rebaseline",
-        "classification", "failed_operation", "retryable", "readiness_available",
+        "classification", "failed_operation", "retryable", "diagnostic_error_code",
+        "diagnostic_operation", "diagnostic_reason", "retry_id", "retry_attempt",
+        "retry_outcome", "retry_operation", "retry_session_id", "readiness_available",
         "semantic_attempt", "revision_attempt", "reason",
+    ),
+    "plan.amend": (
+        "project", "workflow_id", "phase", "status", "proposal_id", "proposal_sha256",
+        "expected_workflow_sha256", "expected_state_sha256", "active_plan_revision_id",
+        "active_plan_revision_sha256", "added_artifacts", "added_review_paths",
+        "justifications", "added_file_sha256", "semantic_diff", "affected_evidence", "impact",
+        "completion_contract_sha256", "completion_contract_preserved", "error_context",
+        "stale_reasons", "current_workflow_sha256", "current_state_sha256", "next_action",
+        "approval_required", "automatic_approval", "persisted", "proposal_reference", "dry_run",
+        "amended", "operation", "backup", "superseded_evidence", "previous_plan_revision",
+        "new_plan_revision", "idempotent_replay",
+        "authorization_sha256",
     ),
     "review.recover-infrastructure": (
         "result", "changed", "mutation", "retryable", "classification", "phase",
@@ -146,13 +198,15 @@ _LLM_FIELDS = {
     "retry": (
         "result", "decision", "changed", "mutation", "retryable", "classification",
         "retry_operation", "recovered_error_code", "phase", "attempt", "revision_attempt", "readiness_available",
-        "gate", "idempotent_replay", "next_action",
+        "gate", "idempotent_replay", "next_action", "retry_id", "retry_attempt", "reason_code",
+        "proposal_sha256", "receipt_reference", "receipt_sha256", "authorization_sha256",
+        "workflow_id", "state_status", "legacy_retry_count",
     ),
 }
 
 _READ_COMMANDS = frozenset({
     "status", "doctor", "history", "explain", "plan.show", "completion.show", "inspect", "logs",
-    "capabilities", "schema.show", "version", "changelog", "config", "integrations", "error",
+    "preflight", "capabilities", "schema.show", "version", "changelog", "config", "integrations", "error",
 })
 
 
@@ -222,6 +276,8 @@ def resolve_output_mode(args: argparse.Namespace) -> OutputMode:
 def command_name(args: argparse.Namespace) -> str:
     command = str(getattr(args, "command", None) or "help")
     action = getattr(args, "action", None)
+    if command == "candidate" and action in {"adopt", "recover"}:
+        return f"candidate.{action}"
     if command == "plan" and action == "rebaseline" and getattr(args, "rebaseline_action", None):
         return f"plan.rebaseline.{args.rebaseline_action}"
     if command in {"plan", "completion", "governance", "schema", "review"} and action:
@@ -403,6 +459,7 @@ def compact_llm_data(command: str, data: Any) -> Any:
             key: data[key] for key in (
                 "project", "workflow", "status", "current_phase", "goal", "state",
                 "active_plan_revision", "active_plan_revision_sha256", "completion_contract",
+                "preflight",
             ) if key in data
         }
         phases = data.get("phases")
@@ -537,8 +594,12 @@ def changed_for(command: str, status: OutputStatus, data: Any) -> bool:
         return False
     if command in _READ_COMMANDS or command.endswith((".show", ".diagnose", ".remote-plan")):
         return False
-    if command == "plan.amend" and isinstance(data, dict) and data.get("dry_run") is True:
-        return False
+    if command == "plan.amend" and isinstance(data, dict):
+        if data.get("dry_run") is True:
+            return False
+        if data.get("amended") is True:
+            return data.get("idempotent_replay") is not True
+        return data.get("persisted") is True
     if command == "plan.rebaseline.recover" and isinstance(data, dict):
         # `changed` describes persistence performed by this invocation. An
         # exact replay reports the recovered domain result but performs no write.
@@ -549,6 +610,12 @@ def changed_for(command: str, status: OutputStatus, data: Any) -> bool:
         return data.get("changed") is True and data.get("idempotent_replay") is not True
     if command == "review.authorize-retry" and isinstance(data, dict):
         return data.get("changed") is True and data.get("idempotent_replay") is not True
+    if command == "candidate.adopt" and isinstance(data, dict):
+        if data.get("idempotent_replay") is True:
+            return False
+        return data.get("persisted") is True or data.get("adopted") is True
+    if command == "candidate.recover" and isinstance(data, dict):
+        return data.get("changed") is True
     return True
 
 

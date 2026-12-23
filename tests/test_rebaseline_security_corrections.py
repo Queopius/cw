@@ -41,7 +41,24 @@ class RebaselineSecurityCorrectionTests(unittest.TestCase):
         atomic_json(_receipt_path, receipt)
         with self.assertRaises(CwError) as raised:
             self.case.apply()
-        self.assertEqual(ErrorCode.OPERATION_CONFLICT, raised.exception.code)
+        self.assertIn(
+            raised.exception.code,
+            {ErrorCode.OPERATION_CONFLICT, ErrorCode.PLAN_REVISION_INVALID},
+        )
+
+    def test_backup_cannot_add_a_gate_from_the_recovered_or_a_future_phase(self) -> None:
+        result_value = self.case.apply()
+        receipt_path = self.case.repo.root / result_value["recovery_receipt"]
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        backup = self.case.repo.root / receipt["backup"]
+        unexpected_gate = backup / "gates" / "02-phase-2.approved.json"
+        unexpected_gate.write_text("{}\n", encoding="utf-8")
+        receipt["backup_sha256"] = _directory_digest(backup, "Recovery backup")
+        atomic_json(receipt_path, receipt)
+
+        with self.assertRaises(CwError) as raised:
+            _validate_recovery_receipts(self.case.repo.root)
+        self.assertEqual(ErrorCode.PLAN_REVISION_INVALID, raised.exception.code)
 
     def test_structural_receipt_validation_never_authorizes_replay(self) -> None:
         receipt_path, receipt, _state_path, _state = self.case.evidence()

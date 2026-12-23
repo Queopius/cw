@@ -19,11 +19,33 @@ targets. Tests assert that POC, controlled-pilot, and production intent produce
 appropriately different evidence contracts without asserting incidental wording
 or a fixed number of phases.
 
+Plans may also carry an optional `cw.preflight.policy.v1` declaration for
+explicit, evidence-backed executable availability or version requirements.
+CW does not infer a requirement from stack detection. The closed policy and
+read-only result are documented in [Declarative preflight](preflight.md).
+
+A phase may also declare `cw.review-content-policy.v1` to choose the content
+representation for an exact existing review path. The default is `individual`;
+plans without this field keep the prior full-content review contract. The only
+currently supported bounded representation is `governed-hierarchical` for an
+exact recursive path backed by an explicitly selected `cargo-vendor` reference.
+Because this declaration changes what the Reviewer receives, it is part of the
+plan-bound phase contract and requires normal plan approval. It does not
+authorize a dependency, authenticate its source, establish offline closure, or
+approve any work. The exact tree must still have complete deterministic
+coverage and match its separately governed reference. Individual content is
+not supplied in this mode, so semantic claims that need those bytes must be
+reported UNKNOWN; a blocking UNKNOWN cannot pass. See [governed candidate
+adoption](operations-recovery/artifact-adoption.md) for the evidence and
+limits.
+
 Recognized stacks include PHP/Composer, Laravel, Node.js, Next.js, Python, Rust,
 and Go. Stack detection provides planning hints and evidence-backed deterministic
 commands; for example, `npm test` requires a real non-placeholder package script
 and pytest requires repository configuration that declares pytest. Detection
-does not assert an architecture.
+does not assert a framework architecture or an authoritative technology
+profile. Future profile detection and explicit confirmation requirements are
+described by ENG-05 in the [engineering quality policy](architecture/quality-attributes.md).
 
 The internal deterministic planner preserves explicit phase headings when used
 for offline tests and diagnostics. It is dependency-injected and does not make

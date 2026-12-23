@@ -5,7 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -66,9 +65,10 @@ class ReleaseHygieneTests(unittest.TestCase):
         self.assertIn('version = {file = ["VERSION"]}', metadata)
         self.assertEqual(version, __import__("cw").__version__)
 
-    def test_safe_yaml_parser_is_a_constrained_runtime_dependency(self) -> None:
+    def test_safe_yaml_and_cargo_toml_parsers_are_constrained_runtime_dependencies(self) -> None:
         metadata = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('dependencies = ["PyYAML>=6.0.2,<7"]', metadata)
+        self.assertIn('PyYAML>=6.0.2,<7', metadata)
+        self.assertIn("tomli>=2,<3; python_version < '3.11'", metadata)
 
 
 if __name__ == "__main__":

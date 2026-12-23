@@ -4,30 +4,34 @@ import argparse
 import asyncio
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from cw.adapters.codex import CodexAdapter
-from cw.application.context import load_project_context
 from cw.agents.reviewer import human_approve, run_review
-from cw.cli.commands import config as config_commands
+from cw.application.context import load_project_context
+from cw.cli.commands import batch as batch_commands
+from cw.cli.commands import candidate as candidate_commands
 from cw.cli.commands import completion as completion_commands
+from cw.cli.commands import config as config_commands
+from cw.cli.commands import content_reference as content_reference_commands
 from cw.cli.commands import execution as execution_commands
 from cw.cli.commands import governance as governance_commands
 from cw.cli.commands import lifecycle as lifecycle_commands
+from cw.cli.commands import preflight as preflight_commands
 from cw.cli.commands import read as read_commands
 from cw.cli.commands import update as update_commands
-from cw.cli.commands import batch as batch_commands
-from cw.core.session import readiness_path
 from cw.cli.parser import build_parser, parse_args
 from cw.cli.runner import run
 from cw.core.diagnostics import record_diagnostic, record_global_diagnostic
 from cw.core.errors import CwError
 from cw.core.platform import interrupt_bridge
 from cw.core.project import repository_root
+from cw.core.session import readiness_path
 from cw.core.state import validate_state
-from cw.ui.console import Console, emit_json
 from cw.output_protocol import output_schema_document
+from cw.ui.console import Console, emit_json
 
 
 def parser() -> argparse.ArgumentParser:
@@ -47,8 +51,14 @@ def _context(root: Path) -> tuple[Any, dict[str, Any], Any]:
 
 def _raw_context(root: Path) -> tuple[Any, dict[str, Any], Any]:
     from cw.core.plan_amendment import ensure_no_pending_plan_amendment
+    from cw.core.protected_metadata_reconciliation import (
+        ensure_no_pending_protected_metadata_reconciliation,
+    )
+    from cw.core.session_disposition import ensure_no_pending_session_disposition
 
     ensure_no_pending_plan_amendment(root)
+    ensure_no_pending_session_disposition(root)
+    ensure_no_pending_protected_metadata_reconciliation(root)
     return load_project_context(root, validate=False)
 
 
@@ -116,6 +126,15 @@ def command_capabilities(args: argparse.Namespace, console: Console) -> int:
             "project": 1,
             "governance_evidence": 2,
             "output": "cw.output.v1",
+            "preflight_policy": "cw.preflight.policy.v1",
+            "preflight_result": "cw.preflight.v1",
+            "content_reference_input": "cw.content-reference-input.v1",
+            "content_reference_proposal": "cw.content-reference-proposal.v1",
+            "governed_content_reference": "cw.governed-content-reference.v1",
+            "content_reference_receipt": "cw.content-reference-receipt.v1",
+            "review_content_policy": "cw.review-content-policy.v1",
+            "protected_metadata_reconciliation_proposal": "cw.protected-metadata-reconciliation-proposal.v1",
+            "protected_metadata_reconciliation_receipt": "cw.protected-metadata-reconciliation-receipt.v1",
         },
         "output": {
             "modes": ["human", "json", "jsonl", "llm"],
@@ -144,7 +163,23 @@ def command_capabilities(args: argparse.Namespace, console: Console) -> int:
 
 
 def command_schema(args: argparse.Namespace, console: Console) -> int:
-    payload = {"name": args.schema_name, "schema": output_schema_document()}
+    if args.schema_name == "cw.output.v1":
+        schema = output_schema_document()
+    else:
+        schema_name = {
+            "cw.preflight.policy.v1": "preflight-policy-v1.schema.json",
+            "cw.preflight.v1": "preflight-v1.schema.json",
+            "cw.content-reference-input.v1": "content-reference-input-v1.schema.json",
+            "cw.content-reference-proposal.v1": "content-reference-proposal-v1.schema.json",
+            "cw.governed-content-reference.v1": "governed-content-reference-v1.schema.json",
+            "cw.content-reference-receipt.v1": "content-reference-receipt-v1.schema.json",
+            "cw.review-content-policy.v1": "review-content-policy-v1.schema.json",
+            "cw.protected-metadata-reconciliation-proposal.v1": "protected-metadata-reconciliation-proposal-v1.schema.json",
+            "cw.protected-metadata-reconciliation-receipt.v1": "protected-metadata-reconciliation-receipt-v1.schema.json",
+        }[args.schema_name]
+        schema_path = Path(__file__).resolve().parents[1] / "schemas" / schema_name
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    payload = {"name": args.schema_name, "schema": schema}
     if args.json:
         emit_json(payload)
     else:
@@ -221,6 +256,24 @@ def _doctor(
 def command_doctor(args: argparse.Namespace, console: Console) -> int:
     return read_commands.command_doctor(
         args, console, root_resolver=_root, checks_provider=_doctor,
+    )
+
+
+def command_preflight(args: argparse.Namespace, console: Console) -> int:
+    return preflight_commands.command_preflight(
+        args, console, root_resolver=_root, context=_raw_context,
+    )
+
+
+def command_candidate(args: argparse.Namespace, console: Console) -> int:
+    return candidate_commands.command_candidate(
+        args, console, root_resolver=_root, context=_raw_context,
+    )
+
+
+def command_content_reference(args: argparse.Namespace, console: Console) -> int:
+    return content_reference_commands.command_content_reference(
+        args, console, root_resolver=_root,
     )
 
 
@@ -465,7 +518,9 @@ COMMANDS = {
     "init": command_init, "plan": command_plan, "completion": command_completion,
     "start": command_start, "status": command_status,
     "validate": command_validate, "review": command_review, "retry": command_retry,
-    "history": command_history, "doctor": command_doctor, "error": command_error,
+    "candidate": command_candidate,
+    "content-reference": command_content_reference,
+    "history": command_history, "doctor": command_doctor, "preflight": command_preflight, "error": command_error,
     "repair": command_repair, "config": command_config, "governance": command_governance,
     "version": command_version,
     "update": command_update, "changelog": command_changelog,

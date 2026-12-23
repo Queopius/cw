@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cw.protected-metadata-reconciliation-receipt.v1",
+  "title": "CW protected metadata reconciliation receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "kind", "proposal_id", "proposal_sha256", "project_id", "repository_root_fingerprint",
+    "workflow_id", "phase", "workflow_sha256", "plan_revision_id", "plan_revision_sha256", "metadata_sha256",
+    "entries", "backup", "backup_sha256", "backup_state_sha256", "before_state_sha256", "authorization",
+    "applied_at", "cw_version", "readiness_granted", "gate_created", "acceptance_granted", "completion_granted",
+    "receipt_sha256"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "kind": {"const": "protected_metadata_reconciliation_receipt"},
+    "proposal_id": {"type": "string", "pattern": "^pmr-[0-9a-f]{64}$"},
+    "proposal_sha256": {"$ref": "#/$defs/sha256"},
+    "project_id": {"type": "string", "minLength": 1},
+    "repository_root_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "workflow_id": {"type": "string", "minLength": 1},
+    "phase": {"type": "string", "minLength": 1},
+    "workflow_sha256": {"$ref": "#/$defs/sha256"},
+    "plan_revision_id": {"type": "string", "pattern": "^pr-[0-9a-f]{64}$"},
+    "plan_revision_sha256": {"$ref": "#/$defs/sha256"},
+    "metadata_sha256": {"$ref": "#/$defs/sha256"},
+    "entries": {"type": "array", "minItems": 6, "maxItems": 6, "items": {"type": "object"}},
+    "backup": {"type": "string", "pattern": "^\\.cw/backups/[A-Za-z0-9._-]+$"},
+    "backup_sha256": {"$ref": "#/$defs/sha256"},
+    "backup_state_sha256": {"$ref": "#/$defs/sha256"},
+    "before_state_sha256": {"$ref": "#/$defs/sha256"},
+    "authorization": {
+      "type": "object", "additionalProperties": false,
+      "required": ["action", "resource_id", "operation_id", "actor_id", "actor_origin", "issued_at", "expires_at", "authorization_nonce"],
+      "properties": {
+        "action": {"const": "protected_metadata.reconcile.apply"},
+        "resource_id": {"$ref": "#/$defs/sha256"},
+        "operation_id": {"type": "string", "pattern": "^pmr-[0-9a-f]{64}$"},
+        "actor_id": {"type": "string", "minLength": 1},
+        "actor_origin": {"enum": ["human_cli", "chatgpt_app", "codex_plugin"]},
+        "issued_at": {"type": "string", "minLength": 1},
+        "expires_at": {"type": "string", "minLength": 1},
+        "authorization_nonce": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+      }
+    },
+    "applied_at": {"type": "string", "minLength": 1},
+    "cw_version": {"type": "string", "minLength": 1},
+    "readiness_granted": {"const": false},
+    "gate_created": {"const": false},
+    "acceptance_granted": {"const": false},
+    "completion_granted": {"const": false},
+    "receipt_sha256": {"$ref": "#/$defs/sha256"}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

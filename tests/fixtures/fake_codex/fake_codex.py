@@ -628,6 +628,8 @@ def _implement(root: Path, arguments: list[str]) -> int:
 
 def main() -> int:
     arguments = sys.argv[1:]
+    if "-" in arguments:
+        sys.stdin.read()
     root = Path(_option(arguments, "--cd") or os.getcwd()).resolve()
     scenario = _scenario()
     if "doctor" in arguments:
