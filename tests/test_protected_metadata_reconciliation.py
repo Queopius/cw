@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -318,6 +319,84 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
         self.assertEqual(old_hooks, hooks.read_bytes())
         self.assertEqual(old_phase_gate, phase_gate.read_bytes())
         self.assertFalse((self.repo.root / ".cw/runtime/runtime-binding-proposals").exists())
+
+    def test_runtime_binding_accepts_alias_hook_with_canonical_phase_prefix(self) -> None:
+        if os.name == "nt":
+            self.skipTest("the historical Python interpreter alias is a POSIX path")
+        from cw.core.build import controller_command_prefix, runtime_root
+
+        interpreter_dir = self.repo.root.parent / "interpreter-fixture"
+        interpreter_dir.mkdir()
+        canonical_interpreter = interpreter_dir / "python3.10"
+        shutil.copy2(Path(sys.executable).resolve(), canonical_interpreter)
+        alias = interpreter_dir / "python3"
+        alias.symlink_to(canonical_interpreter.name)
+        canonical_prefix = controller_command_prefix(runtime_root(), canonical_interpreter)
+        alias_prefix = [str(alias), *canonical_prefix[1:]]
+
+        hooks_path = self.repo.root / ".codex/hooks.json"
+        hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
+        hooks["hooks"]["Stop"][0]["hooks"][0]["command"] = shlex.join([*alias_prefix, "review", "--hook"])
+        hooks_path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+        phase_gate_path = self.repo.root / ".codex/hooks/phase_gate.py"
+        phase_gate = phase_gate_path.read_text(encoding="utf-8")
+        phase_gate, count = re.subn(
+            r"(?m)^CONTROLLER_COMMAND: list\[str\] = .+$",
+            f"CONTROLLER_COMMAND: list[str] = {json.dumps(canonical_prefix)}",
+            phase_gate,
+        )
+        self.assertEqual(1, count)
+        phase_gate_path.write_text(phase_gate, encoding="utf-8", newline="")
+
+        preview = prepare_runtime_binding(self.repo.root, "Verify a historical same-file interpreter alias")
+        self.assertEqual("verified", preview["current_runtime"]["status"])
+        self.assertEqual("DRY_RUN", preview["status"])
+
+    def test_runtime_binding_accepts_exact_ubuntu_python3_alias(self) -> None:
+        from cw.core.build import controller_command_prefix, runtime_root
+
+        alias = Path("/usr/bin/python3")
+        canonical = Path("/usr/bin/python3.10")
+        if not alias.is_symlink() or alias.resolve(strict=True) != canonical.resolve(strict=True):
+            self.skipTest("the exact Ubuntu /usr/bin/python3 -> python3.10 alias is unavailable")
+        prefix = controller_command_prefix(runtime_root(), canonical)
+        alias_prefix = [str(alias), *prefix[1:]]
+        target = protected_metadata.runtime_identity(runtime_root(), canonical)
+        command = shlex.join([*alias_prefix, "review", "--hook"])
+
+        current = protected_metadata._identify_current_runtime(command, alias_prefix, target)
+        self.assertEqual("verified", current["status"])
+        self.assertEqual(target["executable_sha256"], current["identity"]["executable_sha256"])
+
+    def test_runtime_binding_rejects_mismatched_interpreters_and_hook_arguments(self) -> None:
+        if os.name == "nt":
+            self.skipTest("the historical Python interpreter alias is a POSIX path")
+        from cw.core.build import controller_command_prefix, runtime_root
+
+        interpreter_dir = self.repo.root.parent / "interpreter-mismatch-fixture"
+        interpreter_dir.mkdir()
+        canonical_interpreter = interpreter_dir / "python3.10"
+        shutil.copy2(Path(sys.executable).resolve(), canonical_interpreter)
+        different_interpreter = interpreter_dir / "python3.11"
+        shutil.copy2(Path("/bin/false").resolve(), different_interpreter)
+        alias = interpreter_dir / "python3"
+        alias.symlink_to(different_interpreter.name)
+        prefix = controller_command_prefix(runtime_root(), canonical_interpreter)
+        hooks_path = self.repo.root / ".codex/hooks.json"
+        hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
+        hooks["hooks"]["Stop"][0]["hooks"][0]["command"] = shlex.join([
+            str(alias), *prefix[1:], "review", "--hook",
+        ])
+        hooks_path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaises(CwError):
+            prepare_runtime_binding(self.repo.root, "Reject a different interpreter identity")
+
+        hooks["hooks"]["Stop"][0]["hooks"][0]["command"] = shlex.join([
+            str(canonical_interpreter), "-I", *prefix[1:], "review", "--hook",
+        ])
+        hooks_path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaises(CwError):
+            prepare_runtime_binding(self.repo.root, "Reject a manipulated controller prefix")
 
     def test_runtime_binding_proposal_is_not_written_to_replaced_project_root(self) -> None:
         if not protected_metadata._runtime_binding_dirfd_available():

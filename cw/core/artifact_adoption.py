@@ -424,12 +424,6 @@ def diagnose_project_scope(
         raise CwError("Scope diagnostic content reference identity is invalid", ErrorCode.USAGE_ERROR, exit_code=2)
 
     status, status_raw = _status_entries(root)
-    if len(status) > MAX_INVENTORY_ENTRIES:
-        raise CwError(
-            "Scope diagnostic exceeds the candidate path inventory limit",
-            ErrorCode.PROJECT_SCOPE_VIOLATION,
-            details=f"observed={len(status)} limit={MAX_INVENTORY_ENTRIES}",
-        )
     project_identity = _project_identity(root, workflow)
     git_identity = _git_identity(root)
     status_sha = sha256_bytes(status_raw)
@@ -438,6 +432,19 @@ def diagnose_project_scope(
     if content_reference_id is not None:
         _, content_reference = _verified_content_reference(root, workflow, phase, content_reference_id)
         hierarchical_roots = (str(content_reference["vendor_path"]),)
+    residual_paths = sum(
+        not any(path == value or path.startswith(value + "/") for value in hierarchical_roots)
+        for path in status
+    )
+    if residual_paths > MAX_INVENTORY_ENTRIES:
+        raise CwError(
+            "Scope diagnostic exceeds the candidate path inventory limit after verified hierarchical references",
+            ErrorCode.PROJECT_SCOPE_VIOLATION,
+            details=(
+                f"observed={residual_paths} total={len(status)} "
+                f"hierarchically_verified={len(status) - residual_paths} limit={MAX_INVENTORY_ENTRIES}"
+            ),
+        )
 
     protected_paths: set[str] = set()
     from .initialize import managed_codex_assets

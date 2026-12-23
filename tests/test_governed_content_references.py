@@ -935,6 +935,126 @@ def test_hierarchical_adoption_exceeds_flat_entry_limit_without_losing_file_deta
         repo.close()
 
 
+def test_scope_diagnostic_uses_verified_hierarchy_before_flat_inventory_limit():
+    from cw.core.artifact_adoption import diagnose_project_scope
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.repo.artifact()
+        repo.set_review_content_policy()
+        subprocess.run(["git", "-C", str(repo.root), "add", "-A"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([
+            "git", "-C", str(repo.root), "-c", "user.name=CW Fixture",
+            "-c", "user.email=cw-fixture@example.invalid", "commit", "-qm", "fixture baseline",
+        ], check=True)
+        package = repo.root / "vendor/serde-1.0.0/src"
+        package.mkdir(parents=True, exist_ok=True)
+        for index in range(20_001):
+            (package / f"scope-{index:05d}.rs").write_bytes(b"pub fn scope_fixture() {}\n")
+        repo.reference_document = repo._reference_document()
+        reference = repo.apply_reference()
+        state_before = (repo.root / ".cw/state.json").read_bytes()
+        workflow_before = (repo.root / ".codex/workflow/phases.yaml").read_bytes()
+        diagnostic = diagnose_project_scope(
+            repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0],
+            content_reference_id=reference["reference_id"],
+        )
+
+        assert diagnostic["discrepancy_count"] == 0
+        assert diagnostic["content_reference"]["reference_id"] == reference["reference_id"]
+        assert diagnostic["authority_effect"] == "diagnostic_only"
+        assert diagnostic["persisted"] is False
+        assert (repo.root / ".cw/state.json").read_bytes() == state_before
+        assert (repo.root / ".codex/workflow/phases.yaml").read_bytes() == workflow_before
+        assert not (repo.root / ".cw/scope-diagnostics").exists()
+    finally:
+        repo.close()
+
+
+def test_scope_diagnostic_keeps_flat_inventory_limit_without_reference(monkeypatch):
+    import cw.core.artifact_adoption as adoption
+
+    repo = GovernedReferenceRepo()
+    try:
+        subprocess.run(["git", "-C", str(repo.root), "add", "-A"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([
+            "git", "-C", str(repo.root), "-c", "user.name=CW Fixture",
+            "-c", "user.email=cw-fixture@example.invalid", "commit", "-qm", "fixture baseline",
+        ], check=True)
+        paths = {f"flat-{index:05d}.txt": "??" for index in range(adoption.MAX_INVENTORY_ENTRIES + 1)}
+        monkeypatch.setattr(adoption, "_status_entries", lambda root: (paths, b"synthetic-status"))
+        with pytest.raises(CwError) as error:
+            adoption.diagnose_project_scope(
+                repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0],
+            )
+        assert error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+        assert f"limit={adoption.MAX_INVENTORY_ENTRIES}" in error.value.details
+    finally:
+        repo.close()
+
+
+def test_scope_diagnostic_verifies_reference_before_flat_inventory_limit(monkeypatch):
+    import cw.core.artifact_adoption as adoption
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.set_review_content_policy()
+        subprocess.run(["git", "-C", str(repo.root), "add", "-A"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([
+            "git", "-C", str(repo.root), "-c", "user.name=CW Fixture",
+            "-c", "user.email=cw-fixture@example.invalid", "commit", "-qm", "fixture baseline",
+        ], check=True)
+        repo.reference_document = repo._reference_document()
+        reference = repo.apply_reference()
+        (repo.root / "vendor/serde-1.0.0/src/lib.rs").write_text(
+            "pub fn changed_after_reference() {}\n", encoding="utf-8",
+        )
+        paths = {f"flat-{index:05d}.txt": "??" for index in range(adoption.MAX_INVENTORY_ENTRIES + 1)}
+        monkeypatch.setattr(adoption, "_status_entries", lambda root: (paths, b"synthetic-status"))
+        with pytest.raises(CwError) as error:
+            adoption.diagnose_project_scope(
+                repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0],
+                content_reference_id=reference["reference_id"],
+            )
+        assert error.value.code is ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE
+        assert "does not match the candidate" in error.value.message
+        assert "limit=" not in (error.value.details or "")
+    finally:
+        repo.close()
+
+
+def test_scope_diagnostic_rejects_reference_overlapping_declared_artifact(monkeypatch):
+    import cw.core.artifact_adoption as adoption
+
+    repo = GovernedReferenceRepo()
+    try:
+        repo.set_review_content_policy()
+        document = json.loads((repo.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8"))
+        document["phases"][0]["artifacts"].append("vendor")
+        write_workflow(repo.root / ".codex/workflow/phases.yaml", document)
+        repo.workflow = load_workflow(repo.root)
+        bind_plan(repo.root, load_state(repo.root), repo.workflow)
+        repo.workflow = load_workflow(repo.root)
+        subprocess.run(["git", "-C", str(repo.root), "add", "-A"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([
+            "git", "-C", str(repo.root), "-c", "user.name=CW Fixture",
+            "-c", "user.email=cw-fixture@example.invalid", "commit", "-qm", "fixture baseline",
+        ], check=True)
+        repo.reference_document = repo._reference_document()
+        reference = repo.apply_reference()
+        paths = {f"flat-{index:05d}.txt": "??" for index in range(adoption.MAX_INVENTORY_ENTRIES + 1)}
+        monkeypatch.setattr(adoption, "_status_entries", lambda root: (paths, b"synthetic-status"))
+        with pytest.raises(CwError) as error:
+            adoption.diagnose_project_scope(
+                repo.root, repo.workflow, repo.repo.state(), repo.workflow.phases[0],
+                content_reference_id=reference["reference_id"],
+            )
+        assert error.value.code is ErrorCode.PROJECT_SCOPE_VIOLATION
+        assert "overlaps a declared artifact" in error.value.message
+    finally:
+        repo.close()
+
+
 def test_hierarchical_reference_candidate_mutation_after_proposal_blocks_apply() -> None:
     from cw.core.artifact_adoption import (
         ADOPTION_AUTHORIZATION,
