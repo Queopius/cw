@@ -66,6 +66,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "plan-amend"
 def _stop_hook_diagnostics(root: Path) -> dict[str, object]:
     """Expose the exact binding inputs when a cross-platform doctor test fails."""
     from cw.core.build import (
+        _file_identity,
         _resolve_controller_interpreter,
         parse_controller_hook_command,
         runtime_root,
@@ -81,13 +82,23 @@ def _stop_hook_diagnostics(root: Path) -> dict[str, object]:
     ]
     command = commands[0] if commands else None
     interpreter = Path(sys.executable)
+    with patch("cw.core.build._file_identity", wraps=_file_identity) as identity_check:
+        resolved_interpreter = _resolve_controller_interpreter(interpreter)
+    identity_samples = [
+        tuple(
+            getattr(call.args[0], field)
+            for field in ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+        )
+        for call in identity_check.call_args_list
+    ]
     return {
         "stop_command_count": len(commands),
         "stop_command": command,
         "parsed_binding": repr(parse_controller_hook_command(command)) if isinstance(command, str) else None,
         "expected_runtime": str(runtime_root().resolve(strict=True)),
         "expected_interpreter": str(interpreter.resolve(strict=True)),
-        "interpreter_resolution": repr(_resolve_controller_interpreter(interpreter)),
+        "interpreter_resolution": repr(resolved_interpreter),
+        "interpreter_identity_samples": identity_samples,
     }
 
 
