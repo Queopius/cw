@@ -168,6 +168,23 @@ or write permission moves. An active-phase reference can target only a
 predecessor-owned artifact; references to the active phase's own artifacts
 continue to use the ordinary active-phase review-scope additions.
 
+An active producer can add its own missing coverage with `--add-review-path`
+even when a dependent phase already reviews that exact artifact. CW verifies
+the unique producer and the dependency of each existing exact reference;
+case collisions and duplicate coverage within the target phase remain invalid.
+The dependent phase and artifact ownership are unchanged. Each added path
+still requires its own `--justification PATH=REASON`, both CAS hashes, and an
+exact proposal authorization before application. Existing files are required
+for this ordinary review-scope operation.
+
+Rejected `plan amend --dry-run` previews return their structured error without
+persisting local or global diagnostic logs. `plan rebuild --dry-run` remains
+unsupported and is rejected without persistent writes. This does not make
+`rebuild` an alternative to governed amendment of a historical active plan.
+Rebuild rejects an existing active recorded plan revision before invoking the
+planner or resetting state. Its legacy backup is not a general revision
+restoration mechanism.
+
 Each entry must identify an exact declared artifact and cannot use a glob.
 Later target phases remain ineligible when they have review, validation,
 readiness, or gate evidence. Evidence for the active phase is included in the

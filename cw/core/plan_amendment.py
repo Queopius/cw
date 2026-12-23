@@ -1723,9 +1723,22 @@ def _active_preflight(
     for raw in review_paths:
         value, identity = _scope_file_path(root, raw)
         folded = value.casefold()
+        if folded in declared_review_paths and not _covered_by_review_paths(value, phase.review_paths):
+            producer = _declared_review_producer(workflow, phase_id, value)
+            if producer != phase_id:
+                raise CwError(
+                    "Existing cross-phase references require declared-artifact review syntax",
+                    ErrorCode.INVALID_ARTIFACT,
+                    exit_code=2,
+                )
+            for other_phase in workflow.phases:
+                for existing in other_phase.review_paths:
+                    if existing.casefold() == folded:
+                        if existing != value:
+                            raise CwError("Review reference collides by case", ErrorCode.INVALID_ARTIFACT, exit_code=2)
+                        _declared_review_producer(workflow, other_phase.id, value)
         if (
-            folded in declared_review_paths
-            or folded in seen_review_paths
+            folded in seen_review_paths
             or _covered_by_review_paths(value, phase.review_paths)
         ):
             raise CwError(

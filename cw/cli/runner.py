@@ -185,6 +185,10 @@ def run(
 ) -> int:
     command = args.command or "help"
     identifier = command_name(args)
+    if command == "plan" and getattr(args, "dry_run", False) and getattr(args, "action", None) in {"amend", "rebuild"}:
+        # A rejected preview must not persist diagnostics locally or globally.
+        # Errors still use the same structured output and exit status below.
+        record_error = lambda *args, **kwargs: None
     try:
         mode = resolve_output_mode(args)
         validate_machine_options(args, identifier, mode)

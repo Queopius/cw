@@ -133,8 +133,9 @@ not silently launch a mutating agent.
   eligible; `ERROR` is accepted only for a matching retryable infrastructure
   failure. Apply preserves the Completion Contract, supersedes affected
   current-phase evidence without deleting it, and returns to `PLAN_PROPOSED`.
-- `rebuild` replaces only an unreviewed workflow proposal. Once review evidence
-  exists, CW requires the auditable `rebaseline` ceremony.
+- `rebuild` replaces only an unreviewed workflow proposal without an active
+  recorded plan revision. Once a revision or review exists, use a governed
+  amendment or an eligible auditable `rebaseline` ceremony.
 - `rebaseline --goal ... --reason ...` asks the planner for a corrected proposal.
 - `rebaseline --proposal PATH --reason ...` validates a supplied repository-local proposal.
 - `rebaseline --apply ID --authorize` binds explicit human authority to the exact immutable proposal hash.
