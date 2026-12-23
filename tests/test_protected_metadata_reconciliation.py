@@ -392,6 +392,290 @@ class ProtectedMetadataReconciliationTests(unittest.TestCase):
             if replacement_root.exists():
                 shutil.rmtree(replacement_root)
 
+    def test_runtime_binding_proposal_rejects_detached_runtime_parent_during_persistence(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("runtime-parent verification requires descriptor-relative no-follow operations")
+        _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        runtime = root / ".cw/runtime"
+        held = root / ".cw/runtime-held"
+        outside = root.parent / f"{root.name}-runtime-outside"
+        outside.mkdir()
+        original_parent = protected_metadata._runtime_binding_parent_fd
+        replaced = False
+
+        def detach_runtime_parent(
+            root_fd: int,
+            relative: str,
+            *,
+            create_parents: bool,
+        ) -> tuple[int, str]:
+            nonlocal replaced
+            result = original_parent(root_fd, relative, create_parents=create_parents)
+            if not replaced and relative.startswith(f"{protected_metadata.RUNTIME_BINDING_PROPOSALS}/"):
+                runtime.rename(held)
+                runtime.symlink_to(outside, target_is_directory=True)
+                replaced = True
+            return result
+
+        try:
+            with (
+                patch.object(protected_metadata, "_runtime_binding_parent_fd", side_effect=detach_runtime_parent),
+                self.assertRaises(CwError),
+            ):
+                self.runtime_proposal(root, "Reject proposal persistence into a detached runtime parent")
+            self.assertTrue(replaced)
+            self.assertEqual([], list((outside / "runtime-binding-proposals").glob("*.json")))
+        finally:
+            if runtime.is_symlink():
+                runtime.unlink()
+            if held.exists():
+                held.rename(runtime)
+            if outside.exists():
+                shutil.rmtree(outside)
+        self.assertEqual([], list((runtime / "runtime-binding-proposals").glob("*.json")))
+
+    def test_runtime_binding_apply_rejects_detached_transaction_parent_before_protected_writes(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("runtime-parent verification requires descriptor-relative no-follow operations")
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = self.runtime_proposal(root, "Reject a detached runtime transaction parent")
+        runtime = root / ".cw/runtime"
+        held = root / ".cw/runtime-held"
+        outside = root.parent / f"{root.name}-runtime-outside"
+        outside.mkdir()
+        original_parent = protected_metadata._runtime_binding_parent_fd
+        replaced = False
+
+        def detach_runtime_parent(
+            root_fd: int,
+            relative: str,
+            *,
+            create_parents: bool,
+        ) -> tuple[int, str]:
+            nonlocal replaced
+            result = original_parent(root_fd, relative, create_parents=create_parents)
+            if not replaced and relative == TRANSACTION:
+                runtime.rename(held)
+                runtime.symlink_to(outside, target_is_directory=True)
+                replaced = True
+            return result
+
+        def interrupt_after_first_write(point: str) -> None:
+            if point == "after_file:.codex/hooks.json":
+                raise RuntimeError("synthetic interruption after first protected file")
+
+        try:
+            with (
+                patch.object(protected_metadata, "_runtime_binding_parent_fd", side_effect=detach_runtime_parent),
+                self.assertRaises(CwError),
+            ):
+                apply_runtime_binding(
+                    root,
+                    proposal["proposal_id"],
+                    proposal["proposal_sha256"],
+                    _runtime_authorization(proposal),
+                    failure_injector=interrupt_after_first_write,
+                )
+            self.assertTrue(replaced)
+            self.assertFalse((root / TRANSACTION).exists())
+            self.assertEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+            self.assertEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+            self.assertEqual([], list(outside.iterdir()))
+        finally:
+            if runtime.is_symlink():
+                runtime.unlink()
+            if held.exists():
+                held.rename(runtime)
+            if outside.exists():
+                shutil.rmtree(outside)
+
+    def test_runtime_binding_proposal_rejects_temporary_parent_replacement_restored_during_persistence(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("runtime-parent verification requires descriptor-relative no-follow operations")
+        _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        runtime = root / ".cw/runtime"
+        held = root / ".cw/runtime-held"
+        outside = root.parent / f"{root.name}-runtime-outside"
+        outside.mkdir()
+        original_parent = protected_metadata._runtime_binding_parent_fd
+        calls = 0
+
+        def detach_and_restore_runtime_parent(
+            root_fd: int,
+            relative: str,
+            *,
+            create_parents: bool,
+        ) -> tuple[int, str]:
+            nonlocal calls
+            result = original_parent(root_fd, relative, create_parents=create_parents)
+            if relative.startswith(f"{protected_metadata.RUNTIME_BINDING_PROPOSALS}/"):
+                calls += 1
+                if calls == 2:
+                    runtime.rename(held)
+                    runtime.symlink_to(outside, target_is_directory=True)
+                    runtime.unlink()
+                    held.rename(runtime)
+            return result
+
+        try:
+            with patch.object(
+                protected_metadata, "_runtime_binding_parent_fd", side_effect=detach_and_restore_runtime_parent,
+            ), self.assertRaises(CwError) as changed:
+                self.runtime_proposal(root, "Reject a temporarily detached runtime parent")
+            self.assertEqual("OPERATION_CONFLICT", changed.exception.code.value)
+            self.assertEqual(2, calls)
+            self.assertEqual([], list((runtime / "runtime-binding-proposals").glob("*.json")))
+        finally:
+            if runtime.is_symlink():
+                runtime.unlink()
+            if held.exists():
+                held.rename(runtime)
+            if outside.exists():
+                shutil.rmtree(outside)
+
+    def test_runtime_binding_apply_rejects_temporary_transaction_parent_replacement_before_writes(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("runtime-parent verification requires descriptor-relative no-follow operations")
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = self.runtime_proposal(root, "Reject a temporarily detached transaction parent")
+        runtime = root / ".cw/runtime"
+        held = root / ".cw/runtime-held"
+        outside = root.parent / f"{root.name}-runtime-outside"
+        outside.mkdir()
+
+        def replace_and_restore_after_transaction(point: str) -> None:
+            if point == "after_transaction":
+                runtime.rename(held)
+                runtime.symlink_to(outside, target_is_directory=True)
+                runtime.unlink()
+                held.rename(runtime)
+
+        try:
+            with self.assertRaises(CwError) as changed:
+                apply_runtime_binding(
+                    root,
+                    proposal["proposal_id"],
+                    proposal["proposal_sha256"],
+                    _runtime_authorization(proposal),
+                    failure_injector=replace_and_restore_after_transaction,
+                )
+            self.assertEqual("TRANSACTION_RECOVERY_REQUIRED", changed.exception.code.value)
+            self.assertEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+            self.assertEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+            self.assertTrue((root / TRANSACTION).is_file())
+            self.assertEqual([], list(outside.iterdir()))
+        finally:
+            if runtime.is_symlink():
+                runtime.unlink()
+            if held.exists():
+                held.rename(runtime)
+            if outside.exists():
+                shutil.rmtree(outside)
+        recovered = recover_protected_metadata_reconciliation(root)
+        self.assertFalse(recovered["committed"])
+        self.assertEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+        self.assertEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+        self.assertFalse((root / TRANSACTION).exists())
+
+    def test_runtime_binding_rejects_transaction_parent_detached_after_persistence_before_writes(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("runtime-parent verification requires descriptor-relative no-follow operations")
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = self.runtime_proposal(root, "Reject parent detachment after transaction persistence")
+        runtime = root / ".cw/runtime"
+        held = root / ".cw/runtime-held"
+        outside = root.parent / f"{root.name}-runtime-outside"
+        outside.mkdir()
+        original_create = protected_metadata._atomic_protected_metadata_json_new
+
+        def detach_after_transaction(
+            project_root: Path,
+            expected_root_identity: dict[str, int],
+            relative: str,
+            payload: dict[str, object],
+        ) -> None:
+            original_create(project_root, expected_root_identity, relative, payload)
+            if relative == TRANSACTION:
+                runtime.rename(held)
+                runtime.symlink_to(outside, target_is_directory=True)
+
+        try:
+            with patch.object(
+                protected_metadata, "_atomic_protected_metadata_json_new", side_effect=detach_after_transaction,
+            ), self.assertRaises(CwError):
+                apply_runtime_binding(
+                    root,
+                    proposal["proposal_id"],
+                    proposal["proposal_sha256"],
+                    _runtime_authorization(proposal),
+                )
+            self.assertEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+            self.assertEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+            self.assertFalse((root / TRANSACTION).exists())
+            self.assertEqual([], list(outside.iterdir()))
+        finally:
+            if runtime.is_symlink():
+                runtime.unlink()
+            if held.exists():
+                held.rename(runtime)
+            if outside.exists():
+                shutil.rmtree(outside)
+        recovered = recover_protected_metadata_reconciliation(root)
+        self.assertFalse(recovered["committed"])
+        self.assertFalse((root / TRANSACTION).exists())
+
+    def test_runtime_binding_recovers_receipt_after_parent_detaches_between_persistence_and_check(self) -> None:
+        if not protected_metadata._runtime_binding_dirfd_available():
+            self.skipTest("runtime-parent verification requires descriptor-relative no-follow operations")
+        old_hooks, old_phase_gate = _make_runtime_binding_needed(self.repo)
+        root = self.repo.root
+        proposal = self.runtime_proposal(root, "Recover a receipt after parent detachment")
+        runtime = root / ".cw/runtime"
+        held = root / ".cw/runtime-held"
+        outside = root.parent / f"{root.name}-runtime-outside"
+        outside.mkdir()
+        original_create = protected_metadata._atomic_protected_metadata_json_new
+
+        def detach_after_receipt(
+            project_root: Path,
+            expected_root_identity: dict[str, int],
+            relative: str,
+            payload: dict[str, object],
+        ) -> None:
+            original_create(project_root, expected_root_identity, relative, payload)
+            if relative.startswith(f"{protected_metadata.RUNTIME_BINDING_RECEIPTS}/"):
+                runtime.rename(held)
+                runtime.symlink_to(outside, target_is_directory=True)
+
+        try:
+            with patch.object(
+                protected_metadata, "_atomic_protected_metadata_json_new", side_effect=detach_after_receipt,
+            ), self.assertRaises(CwError):
+                apply_runtime_binding(
+                    root,
+                    proposal["proposal_id"],
+                    proposal["proposal_sha256"],
+                    _runtime_authorization(proposal),
+                )
+            self.assertNotEqual(old_hooks, (root / ".codex/hooks.json").read_bytes())
+            self.assertNotEqual(old_phase_gate, (root / ".codex/hooks/phase_gate.py").read_bytes())
+            self.assertEqual([], list(outside.iterdir()))
+        finally:
+            if runtime.is_symlink():
+                runtime.unlink()
+            if held.exists():
+                held.rename(runtime)
+            if outside.exists():
+                shutil.rmtree(outside)
+        recovered = recover_protected_metadata_reconciliation(root)
+        self.assertTrue(recovered["committed"])
+        self.assertEqual("APPLIED", show_runtime_binding_proposal(root, proposal["proposal_id"])["status"])
+
     def test_runtime_binding_backup_stays_on_pinned_root_during_replacement(self) -> None:
         if not protected_metadata._runtime_binding_dirfd_available():
             self.skipTest("root-pinned backup requires descriptor-relative no-follow operations")

@@ -326,9 +326,15 @@ relative no-follow inspection where available. Dry-run is read-only. On
 supported systems proposal persistence, the metadata backup destination,
 journal creation, controller writes, receipt creation, and transaction cleanup
 are anchored to opened directory descriptors and checked against the captured
-project identity. The complete backup copy stays bound to its opened target
-directory; a temporary symlink at `.cw/backups` cannot redirect the copy, and
-an entry that remains replaced at the final identity check fails closed.
+project identity. Runtime persistence also checks each nested parent identity
+and its ancestor change clocks around the atomic write. Apply and recovery
+recheck the transaction's attached path and file identity before protected
+writes and cleanup. A detached runtime parent fails closed; public recovery
+can resume after the original directory is restored. Concurrent changes to an
+ancestor may conservatively abort. The complete backup copy stays bound to its
+opened target directory; a temporary symlink at `.cw/backups` cannot redirect
+the copy, and an entry that remains replaced at the final identity check fails
+closed.
 Apply rechecks the runtime identity after changing the hooks and before
 recording its receipt; recovery restores the backup if runtime, state, or
 workflow CAS changed. Apply requires a fresh exact-digest human authorization
