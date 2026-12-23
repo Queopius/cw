@@ -14,11 +14,11 @@ small surface-level changes.
 
 ## Current versions
 
-- **CW Core / CLI**: `0.19.1`
+- **CW Core / CLI**: `0.20.0`
 - **CW Plugin**: `0.1.0` (published asset immutable; current source unpublished)
 - **Remote protocol**: `cw.remote.v1`
 
-In this source tree, Core `0.19.1` is an unpublished engineering candidate.
+In this source tree, Core `0.20.0` is an unpublished engineering candidate.
 The public release remains `0.19.0` until the release process completes.
 
 The plugin version is intentionally independent. A Core `0.18.4` release can be

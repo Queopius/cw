@@ -114,7 +114,10 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "--cover-future-artifact", action="append", nargs=3,
         metavar=("PHASE", "PATH", "JUSTIFICATION"),
-        help="Add an exact declared artifact path to a later ungated phase's review scope; repeatable",
+        help=(
+            "Add an exact artifact owned by the target phase or its transitive prerequisite "
+            "to a later ungated phase's review scope; ownership and write scope do not change"
+        ),
     )
     plan.add_argument("--justification", action="append", metavar="PATH=REASON", help="Per-path reason for an active review-scope addition; repeatable")
     plan.add_argument("--propose", action="store_true", help="Persist an immutable active review-scope proposal without changing the plan")
@@ -173,14 +176,18 @@ def build_parser() -> argparse.ArgumentParser:
     candidate = subcommands.add_parser(
         "candidate",
         add_help=True,
-        description="Inspect, explicitly authorize, or recover an immutable adopted-candidate operation.",
+        description=(
+            "Adopt eligible existing work, bind a project controller to an exact CW runtime, "
+            "diagnose project scope, or recover a candidate operation."
+        ),
     )
     _common(candidate, suppress_defaults=True)
-    candidate.add_argument("action", choices=("adopt", "recover"))
+    candidate.add_argument("action", choices=("adopt", "recover", "runtime-bind", "diagnose-scope"))
     candidate.add_argument("--phase", help="Exact active phase for candidate adoption")
     candidate.add_argument("--reason", help="Auditable reason for proposing this candidate")
     candidate.add_argument("--content-reference-id", help="Exact previously authorized hierarchical content reference for the candidate inventory")
     candidate.add_argument("--protected-metadata-reconciliation-id", help="Exact applied protected metadata reconciliation included in the candidate inventory")
+    candidate.add_argument("--rollback-receipt-id", help="Exact applied runtime-binding receipt to reverse through an authorized rollback proposal")
     candidate.add_argument("--proposal-id", help="Inspect or apply an immutable candidate proposal")
     candidate.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
     candidate.add_argument("--dry-run", action="store_true", help="Build a read-only candidate proposal preview")

@@ -1557,6 +1557,7 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
         future_file.write_text("export const future = true;\n", encoding="utf-8")
 
         document = _read_document(self.case.root / ".codex/workflow/phases.yaml")
+        target_artifacts_before = list(document["phases"][1]["artifacts"])
         document["phases"][0]["artifacts"].append(current_path)
         document["phases"][1]["artifacts"].extend([future_path, future_output])
         document["completion_target"]["requirements"] = [
@@ -1608,6 +1609,8 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
                     "Restore exact F2 review coverage for this declared artifact.",
                     "--cover-future-artifact", "02-phase-2", future_output,
                     "Cover the declared F2 package output before it is built.",
+                    "--cover-future-artifact", "02-phase-2", current_path,
+                    "Review the F1-produced contract after its producing phase.",
                     "--expected-workflow-sha256", workflow_hash(workflow_path),
                     "--expected-state-sha256", sha256_file(state_path),
                     "--reason", "Restore globally complete declared-artifact review coverage.",
@@ -1620,14 +1623,47 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
         proposal = show_active_review_scope_proposal(self.case.root, proposal_summary["proposal_id"])
 
         self.assertEqual("PENDING", proposal["status"])
-        self.assertEqual(2, proposal["schema_version"])
+        self.assertEqual(3, proposal["schema_version"])
         self.assertEqual(before_workflow, workflow_path.read_bytes())
         self.assertEqual(before_state, state_path.read_bytes())
-        self.assertEqual(2, len(proposal["future_artifact_review_paths"]))
+        self.assertEqual(3, len(proposal["future_artifact_review_paths"]))
         observations = {item["path"]: item["observed_sha256"] for item in proposal["future_artifact_review_paths"]}
         self.assertEqual(sha256_file(future_file), observations[future_path])
         self.assertIsNone(observations[future_output])
+        cross_phase_reference = next(
+            item for item in proposal["future_artifact_review_paths"] if item["path"] == current_path
+        )
+        self.assertEqual(self.case.phase_id, cross_phase_reference["producer_phase_id"])
+        self.assertEqual(sha256_file(current_file), cross_phase_reference["observed_sha256"])
 
+        from cw.core.plan_amendment import _active_scope_proposal_digest
+
+        legacy_v2 = json.loads(
+            (self.case.root / proposal_summary["proposal_reference"]).read_text(encoding="utf-8")
+        )
+        legacy_v2["schema_version"] = 2
+        legacy_v2["future_artifact_review_paths"] = [
+            {
+                key: value
+                for key, value in item.items()
+                if key != "producer_phase_id"
+            }
+            for item in legacy_v2["future_artifact_review_paths"]
+            if item["path"] == future_path
+        ]
+        legacy_v2["semantic_diff"]["future_phase_review_paths"] = [
+            {"phase_id": "02-phase-2", "path": future_path},
+        ]
+        legacy_v2["proposal_sha256"] = _active_scope_proposal_digest(legacy_v2)
+        legacy_v2["proposal_id"] = "pa-" + legacy_v2["proposal_sha256"].removeprefix("sha256:")
+        legacy_path = self.case.root / ".cw/plan-amendment-proposals" / f"{legacy_v2['proposal_id']}.json"
+        atomic_json(legacy_path, legacy_v2)
+        self.assertEqual(
+            "PENDING",
+            show_active_review_scope_proposal(self.case.root, legacy_v2["proposal_id"])["status"],
+        )
+
+        original_future_bytes = future_file.read_bytes()
         invalid_future_requests = (
             ("01-phase-1", future_path, "Reject a current phase target."),
             ("02-phase-2", "src/security/not-declared.ts", "Reject a path absent from artifacts."),
@@ -1642,7 +1678,6 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
                     future_artifact_review_paths=[invalid_request],
                 )
 
-        original_future_bytes = future_file.read_bytes()
         from cw.core import plan_amendment
 
         original_state_reader = plan_amendment._declared_artifact_review_path_state
@@ -1685,6 +1720,7 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
         applied = apply_active_review_scope_amendment(
             self.case.root, proposal["proposal_id"], proposal["proposal_sha256"], self.authorize(proposal),
         )
+        legacy_path.unlink()
         amended = load_workflow(self.case.root)
         amended_state = load_state(self.case.root)
         self.assertEqual("PLAN_PROPOSED", applied["status"])
@@ -1693,6 +1729,13 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
         self.assertIn(current_path, amended.phase(self.case.phase_id).review_paths)
         self.assertIn(future_path, amended.phase("02-phase-2").review_paths)
         self.assertIn(future_output, amended.phase("02-phase-2").review_paths)
+        self.assertIn(current_path, amended.phase("02-phase-2").review_paths)
+        self.assertIn(current_path, amended.phase(self.case.phase_id).artifacts)
+        self.assertNotIn(current_path, amended.phase("02-phase-2").artifacts)
+        self.assertEqual(
+            [*target_artifacts_before, future_path, future_output],
+            list(amended.phase("02-phase-2").artifacts),
+        )
         self.assertEqual(11, len(amended.completion_target.requirements))
         self.assertEqual(before_contract, contract_hash(amended.completion_target))
         self.assertEqual(expected_criteria, [
@@ -1790,6 +1833,117 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
         view = show_active_review_scope_proposal(self.case.root, proposal["proposal_id"])
         self.assertEqual(proposal["proposal_sha256"], view["proposal_sha256"])
         self.assertEqual("PENDING", view["status"])
+
+    def test_cross_phase_review_rejects_missing_dependency_and_ambiguous_producer(self) -> None:
+        from cw.core.plan_amendment import _declared_review_producer
+        from cw.core.workflow import workflow_from_document
+
+        path = "src/security/producer-contract.ts"
+        for scenario in ("missing_dependency", "ambiguous_producer"):
+            document = _read_document(self.case.root / ".codex/workflow/phases.yaml")
+            document["phases"][0]["artifacts"].append(path)
+            if scenario == "missing_dependency":
+                document["phases"][1]["depends_on"] = []
+            else:
+                document["phases"][1]["artifacts"].append(path)
+            workflow = workflow_from_document(self.case.root, document)
+
+            with self.subTest(scenario=scenario), self.assertRaises(CwError) as rejected:
+                _declared_review_producer(workflow, "02-phase-2", path)
+            self.assertEqual(
+                ErrorCode.FORBIDDEN_PLAN_CHANGE if scenario == "missing_dependency" else ErrorCode.INVALID_ARTIFACT,
+                rejected.exception.code,
+            )
+
+    def test_cross_phase_review_accepts_transitive_declared_dependency(self) -> None:
+        from cw.core.plan_amendment import _declared_review_producer
+        from cw.core.workflow import workflow_from_document
+
+        repo = TempRepo(name="transitive-review-reference", phases=3)
+        try:
+            path = "src/security/phase-one-output.ts"
+            document = _read_document(repo.root / ".codex/workflow/phases.yaml")
+            document["phases"][0]["artifacts"].append(path)
+            workflow = workflow_from_document(repo.root, document)
+            self.assertEqual(
+                "01-phase-1",
+                _declared_review_producer(workflow, "03-phase-3", path),
+            )
+        finally:
+            repo.close()
+
+    def test_cross_phase_reference_rejects_symlinked_producer_artifact(self) -> None:
+        repo = TempRepo(name="cross-phase-symlink-review", phases=2)
+        try:
+            workflow_path = repo.root / ".codex/workflow/phases.yaml"
+            state_path = repo.root / ".cw/state.json"
+            document = _read_document(workflow_path)
+            document["phases"][1]["review_paths"] = []
+            write_workflow(workflow_path, document)
+            state = load_state(repo.root)
+            state["workflow_sha256"] = workflow_hash(workflow_path)
+            save_state(repo.root, state)
+            workflow_before = workflow_path.read_bytes()
+            state_before = state_path.read_bytes()
+            repo.artifact(1, "producer output\n")
+            repo.artifact(2, "target output\n")
+            source_path = repo.root / "docs/phase-1.md"
+            target_path = repo.root / "docs/phase-2.md"
+            source_bytes = source_path.read_bytes()
+
+            proposal = create_active_review_scope_proposal(
+                repo.root,
+                "01-phase-1",
+                [],
+                [],
+                {},
+                workflow_hash(workflow_path),
+                sha256_file(state_path),
+                "Cover a declared output after its producer phase.",
+                future_artifact_review_paths=[
+                    ("02-phase-2", "docs/phase-1.md", "Review the producer phase output downstream."),
+                    ("02-phase-2", "docs/phase-2.md", "Restore the target phase artifact coverage."),
+                ],
+            )
+            actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+            grant = issue_user_authorization(
+                action=ACTIVE_AMENDMENT_AUTHORIZATION,
+                resource_id=proposal["proposal_sha256"],
+                operation_id=proposal["proposal_id"],
+                actor=actor,
+            )
+            context = OperationContext(
+                proposal["proposal_id"], actor, ACTIVE_AMENDMENT_AUTHORIZATION, grant,
+            )
+            try:
+                source_path.unlink()
+                source_path.symlink_to(target_path)
+            except (NotImplementedError, OSError):
+                source_path.write_bytes(source_bytes)
+                self.skipTest("symlink creation is unavailable on this platform")
+            try:
+                with self.assertRaises(CwError) as linked:
+                    apply_active_review_scope_amendment(
+                        repo.root, proposal["proposal_id"], proposal["proposal_sha256"], context,
+                    )
+                self.assertEqual(ErrorCode.INVALID_ARTIFACT, linked.exception.code)
+                self.assertEqual(workflow_before, workflow_path.read_bytes())
+                self.assertEqual(state_before, state_path.read_bytes())
+            finally:
+                source_path.unlink()
+                source_path.write_bytes(source_bytes)
+        finally:
+            repo.close()
+
+    def test_protected_metadata_cannot_be_added_to_active_review_scope(self) -> None:
+        for path in (".codex/workflow/phases.yaml", ".cw/state.json"):
+            with self.subTest(path=path), self.assertRaises(CwError) as rejected:
+                create_active_review_scope_proposal(
+                    self.case.root, self.case.phase_id, [], [path], {path: "Protected metadata is never review scope."},
+                    self.case.workflow_sha, self.case.state_sha,
+                    "Reject protected metadata as a project review path.",
+                )
+            self.assertEqual(ErrorCode.INVALID_ARTIFACT, rejected.exception.code)
 
     def test_review_scope_apply_requires_exact_authorization_and_never_issues_gate(self) -> None:
         self.error_state()

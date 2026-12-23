@@ -37,7 +37,7 @@ class ProductionConfigurationTests(unittest.TestCase):
         contract = json.loads(
             (root / "config/production-environment.json").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.19.1", __version__)
+        self.assertEqual("0.20.0", __version__)
         self.assertEqual("0.18.3", contract["core_version"])
 
     def test_exact_production_environment_is_accepted(self) -> None:

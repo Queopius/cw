@@ -1567,7 +1567,7 @@ class PublicReviewerInfrastructureContractTests(unittest.TestCase):
 
     def test_public_reviewer_infrastructure_contracts(self) -> None:
         requirements = [
-        ("core-version", "VERSION", "0.19.1"),
+        ("core-version", "VERSION", "0.20.0"),
         ("plugin-version", "plugins/cw/VERSION", "0.1.0"),
         ("remote-protocol", "cw/remote/protocol.py", "cw.remote.v1"),
         ("output-schema", "cw/output_protocol.py", "cw.output.v1"),

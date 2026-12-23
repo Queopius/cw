@@ -1336,6 +1336,65 @@ def _covered_by_review_paths(value: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
+def _phase_depends_transitively_on(workflow: Workflow, phase_id: str, dependency_id: str) -> bool:
+    """Return whether a phase declares a direct or transitive dependency."""
+    phases = {phase.id: phase for phase in workflow.phases}
+    pending = list(phases[phase_id].depends_on) if phase_id in phases else []
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current == dependency_id:
+            return True
+        if current in visited:
+            continue
+        visited.add(current)
+        dependency = phases.get(current)
+        if dependency is not None:
+            pending.extend(dependency.depends_on)
+    return False
+
+
+def _declared_review_producer(workflow: Workflow, target_phase_id: str, path: str) -> str:
+    """Resolve one exact artifact owner and enforce the target's dependency boundary."""
+    phase_positions = {phase.id: index for index, phase in enumerate(workflow.phases)}
+    target_position = phase_positions.get(target_phase_id)
+    if target_position is None:
+        raise CwError("Review target phase does not exist", ErrorCode.INVALID_STATE, exit_code=3)
+    matching = [
+        (phase, artifact)
+        for phase in workflow.phases
+        for artifact in phase.artifacts
+        if artifact.casefold() == path.casefold()
+    ]
+    if not matching:
+        raise CwError(
+            "Later-phase review additions may cover only an already-declared artifact",
+            ErrorCode.FORBIDDEN_PLAN_CHANGE,
+            details=f"{target_phase_id}:{path}",
+            exit_code=3,
+        )
+    if len(matching) != 1 or matching[0][1] != path:
+        raise CwError(
+            "Reviewed artifact must have one exact, unambiguous producer",
+            ErrorCode.INVALID_ARTIFACT,
+            details=f"{target_phase_id}:{path}",
+            exit_code=2,
+        )
+    producer = matching[0][0]
+    producer_position = phase_positions[producer.id]
+    if producer.id != target_phase_id and (
+        producer_position >= target_position
+        or not _phase_depends_transitively_on(workflow, target_phase_id, producer.id)
+    ):
+        raise CwError(
+            "Cross-phase review requires a declared transitive dependency on the artifact producer",
+            ErrorCode.FORBIDDEN_PLAN_CHANGE,
+            details=f"{producer.id}->{target_phase_id}:{path}",
+            exit_code=3,
+        )
+    return producer.id
+
+
 def _live_processes(root: Path, workflow: Workflow, phase_id: str) -> None:
     from cw.core.session import load_session, session_path
     from cw.execution.processes import ProcessInspector
@@ -1720,13 +1779,7 @@ def _active_preflight(
                 exit_code=2,
             )
         target_phase = workflow.phases[target_position]
-        if raw_path not in target_phase.artifacts:
-            raise CwError(
-                "Later-phase review additions may cover only an artifact already declared by that phase",
-                ErrorCode.FORBIDDEN_PLAN_CHANGE,
-                details=f"{target_phase_id}:{raw_path}",
-                exit_code=3,
-            )
+        producer_phase_id = _declared_review_producer(workflow, target_phase_id, raw_path)
         pair = (target_phase_id, raw_path)
         if pair in seen_future_review_paths or _covered_by_review_paths(raw_path, target_phase.review_paths):
             raise CwError(
@@ -1747,6 +1800,7 @@ def _active_preflight(
         observed_sha256 = _declared_artifact_review_path_state(root, raw_path)
         normalized_future_review_paths.append({
             "phase_id": target_phase_id,
+            "producer_phase_id": producer_phase_id,
             "path": raw_path,
             "justification": justification.strip(),
             "observed_sha256": observed_sha256,
@@ -1891,7 +1945,7 @@ def _make_active_scope_proposal(prepared: dict[str, Any], *, created_at: str | N
     workflow: Workflow = prepared["workflow"]
     state: dict[str, Any] = prepared["state"]
     body: dict[str, Any] = {
-        "schema_version": 2 if prepared.get("future_artifact_review_paths") else 1,
+        "schema_version": 3 if prepared.get("future_artifact_review_paths") else 1,
         "kind": "active_plan_amendment_proposal",
         "project": workflow.id,
         "workflow_id": workflow.id,
@@ -1914,7 +1968,11 @@ def _make_active_scope_proposal(prepared: dict[str, Any], *, created_at: str | N
             "review_paths": {"add": prepared["added_review_paths"], "remove": []},
             **(
                 {"future_phase_review_paths": [
-                    {"phase_id": item["phase_id"], "path": item["path"]}
+                    {
+                        "phase_id": item["phase_id"],
+                        "path": item["path"],
+                        "producer_phase_id": item["producer_phase_id"],
+                    }
                     for item in prepared["future_artifact_review_paths"]
                 ]}
                 if prepared.get("future_artifact_review_paths") else {}
@@ -1961,7 +2019,7 @@ def _validate_active_scope_proposal(root: Path, proposal_id: str) -> dict[str, A
     }
     version = payload.get("schema_version")
     future = payload.get("future_artifact_review_paths", [])
-    required = base_required | ({"future_artifact_review_paths"} if version == 2 else set())
+    required = base_required | ({"future_artifact_review_paths"} if version in {2, 3} else set())
     paths: list[Any] = []
     for field in ("added_artifacts", "added_review_paths"):
         values = payload.get(field)
@@ -1988,6 +2046,16 @@ def _validate_active_scope_proposal(root: Path, proposal_id: str) -> dict[str, A
             {"phase_id": phase_id, "path": path_value}
             for phase_id, path_value in future_pairs
         ]
+    elif version == 3:
+        expected_semantic["future_phase_review_paths"] = [
+            {
+                "phase_id": item.get("phase_id"),
+                "path": item.get("path"),
+                "producer_phase_id": item.get("producer_phase_id"),
+            }
+            for item in (future if isinstance(future, list) else [])
+            if isinstance(item, dict)
+        ]
     affected = payload.get("affected_evidence") if isinstance(payload, dict) else None
     expected_impact = {
         "readiness": "superseded" if isinstance(affected, list) and any(item.get("kind") == "readiness" for item in affected if isinstance(item, dict)) else "none",
@@ -2001,9 +2069,10 @@ def _validate_active_scope_proposal(root: Path, proposal_id: str) -> dict[str, A
     if (
         not isinstance(payload, dict)
         or set(payload) != required
-        or version not in {1, 2}
+        or type(version) is not int
+        or version not in {1, 2, 3}
         or (version == 1 and "future_artifact_review_paths" in payload)
-        or (version == 2 and (not isinstance(future, list) or not future))
+        or (version in {2, 3} and (not isinstance(future, list) or not future))
         or payload.get("kind") != "active_plan_amendment_proposal"
         or not isinstance(payload.get("project"), str)
         or not payload.get("project")
@@ -2032,9 +2101,19 @@ def _validate_active_scope_proposal(root: Path, proposal_id: str) -> dict[str, A
         )
         or any(
             not isinstance(item, dict)
-            or set(item) != {"phase_id", "path", "justification", "observed_sha256"}
+            or set(item) != (
+                {"phase_id", "path", "justification", "observed_sha256"}
+                | ({"producer_phase_id"} if version == 3 else set())
+            )
             or not isinstance(item.get("phase_id"), str)
             or not item["phase_id"]
+            or (
+                version == 3
+                and (
+                    not isinstance(item.get("producer_phase_id"), str)
+                    or not item["producer_phase_id"]
+                )
+            )
             or not _safe_scope_reference(item.get("path"))
             or not isinstance(item.get("justification"), str)
             or not item["justification"].strip()
@@ -2049,7 +2128,7 @@ def _validate_active_scope_proposal(root: Path, proposal_id: str) -> dict[str, A
             for item in (future if isinstance(future, list) else [])
         )
         or len(future_pairs) != len(set(future_pairs))
-        or (version == 2 and not future_pairs)
+        or (version in {2, 3} and not future_pairs)
         or not isinstance(payload.get("affected_evidence"), list)
         or not isinstance(payload.get("impact"), dict)
         or payload.get("impact") != expected_impact
@@ -2185,11 +2264,25 @@ def show_active_review_scope_proposal(root: Path, proposal_id: str) -> dict[str,
         current_position = phase_positions.get(str(payload["phase"]))
         for item in payload.get("future_artifact_review_paths", []):
             target_position = phase_positions.get(item["phase_id"])
+            target_declares_artifact = (
+                target_position is not None
+                and item["path"] in current_workflow.phases[target_position].artifacts
+            )
+            if payload["schema_version"] == 3:
+                try:
+                    producer_phase_id = _declared_review_producer(
+                        current_workflow, item["phase_id"], item["path"],
+                    )
+                except CwError:
+                    producer_phase_id = None
+                producer_matches = producer_phase_id == item["producer_phase_id"]
+            else:
+                producer_matches = target_declares_artifact
             if (
                 current_position is None
                 or target_position is None
                 or target_position <= current_position
-                or item["path"] not in current_workflow.phases[target_position].artifacts
+                or not producer_matches
             ):
                 stale_reasons.append(f"declared artifact changed: {item['phase_id']}:{item['path']}")
                 continue
