@@ -835,9 +835,15 @@ def command_plan(
         return 0
     with operation_lock(root, "plan"):
         if args.action == "rebuild":
-            if state.get("status") == WorkflowState.REVISION_REQUIRED.value or any((root / ".cw/reviews").glob("*.json")):
+            state = load_state(root)
+            if (
+                state.get("active_plan_revision") is not None
+                or state.get("active_plan_revision_sha256") is not None
+                or state.get("status") == WorkflowState.REVISION_REQUIRED.value
+                or any((root / ".cw/reviews").glob("*.json"))
+            ):
                 raise CwError(
-                    "Reviewed workflows must use an auditable plan rebaseline",
+                    "Workflows with recorded revisions or reviews must use an auditable plan amendment or rebaseline",
                     ErrorCode.PLAN_REBASELINE_REQUIRED,
                     'Run: cw plan rebaseline --goal "..." --reason "..."',
                 )

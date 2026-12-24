@@ -44,6 +44,7 @@ from cw.core.plan_amendment import (
     audit_evidence_supersessions,
     create_active_review_scope_proposal,
     prepare_active_artifact_amendment,
+    prepare_active_review_scope_amendment,
     recover_plan_amendment,
     show_active_review_scope_proposal,
 )
@@ -1806,6 +1807,244 @@ class ActiveReviewScopeAmendmentTests(unittest.TestCase):
         finally:
             os.chdir(previous)
         self.assertEqual("APPROVED", load_workflow(self.case.root).status)
+
+    def test_active_phase_can_reference_predecessor_artifact_without_ownership_transfer(self) -> None:
+        from cw.core.gates import create_gate
+        from cw.core.state import advance_after_approval
+
+        repo = TempRepo(name="active-predecessor-review-reference", phases=2)
+        try:
+            root = repo.root
+            predecessor_path = "contracts/predecessor-contract.json"
+            predecessor_file = root / predecessor_path
+            predecessor_file.parent.mkdir(parents=True)
+            predecessor_file.write_text('{"contract": "v1"}\n', encoding="utf-8")
+
+            document = _read_document(root / ".codex/workflow/phases.yaml")
+            first = document["phases"][0]
+            active = document["phases"][1]
+            first["artifacts"].append(predecessor_path)
+            first["review_paths"].append(predecessor_path)
+            active["depends_on"] = [first["id"]]
+            document["completion_target"] = {
+                "id": "active-predecessor-review-reference",
+                "name": "Controlled review reference",
+                "description": "The reference remains read-only and preserves the contract.",
+                "target_type": "controlled-pilot",
+                "requirements": [{
+                    "id": "CONTRACT_PRESERVED",
+                    "description": "The original Completion Contract remains unchanged.",
+                    "severity": "blocking",
+                    "evidence_expectations": ["canonical contract hash"],
+                }],
+            }
+            write_workflow(root / ".codex/workflow/phases.yaml", document)
+            repo.workflow = load_workflow(root)
+            state = load_state(root)
+            state["workflow_sha256"] = workflow_hash(root / ".codex/workflow/phases.yaml")
+            save_state(root, state)
+
+            repo.artifact(1)
+            first_review = repo.approved_review(1)
+            first_gate = create_gate(root, repo.workflow, repo.workflow.phases[0], first_review)
+            first_gate_bytes = first_gate.read_bytes()
+            advance_after_approval(
+                root, load_state(root), repo.workflow, repo.workflow.phases[0],
+                first_gate.relative_to(root).as_posix(), attempt=1,
+            )
+            self.assertEqual(active["id"], load_state(root)["current_phase"])
+
+            readiness = {
+                "schema_version": 1,
+                "phase": active["id"],
+                "status": "READY_FOR_REVIEW",
+                "artifacts": list(repo.workflow.phases[1].artifacts),
+                "checks_executed": [],
+                "session_id": "1" * 32,
+            }
+            readiness_path = root / ".cw/runtime/READY_FOR_REVIEW.json"
+            atomic_json(readiness_path, readiness)
+            workflow_path = root / ".codex/workflow/phases.yaml"
+            state_path = root / ".cw/state.json"
+            workflow_before = workflow_path.read_bytes()
+            state_before = state_path.read_bytes()
+            readiness_before = readiness_path.read_bytes()
+            contract_before = contract_hash(repo.workflow.completion_target)  # type: ignore[arg-type]
+            artifacts_before = [phase.artifacts for phase in repo.workflow.phases]
+            first_review_paths_before = repo.workflow.phases[0].review_paths
+            protected_metadata_before = {
+                reference: (root / reference).read_bytes()
+                for reference in (
+                    ".codex/hooks.json",
+                    ".codex/hooks/phase_gate.py",
+                    ".codex/prompts/reviewer.md",
+                    ".codex/schemas/phase-review.schema.json",
+                    ".codex/schemas/ready-for-review.schema.json",
+                )
+            }
+            history_before = list(load_state(root)["history"])
+            request = [(
+                active["id"], predecessor_path,
+                "The active phase reads the exact contract produced by its dependency.",
+            )]
+
+            preview = prepare_active_review_scope_amendment(
+                root, active["id"], [], [], {}, workflow_hash(workflow_path),
+                sha256_file(state_path), "Review the predecessor-owned contract from the active phase.",
+                future_artifact_review_paths=request,
+            )
+            self.assertTrue(preview["approval_required"])
+            self.assertEqual(contract_before, preview["completion_contract_sha256"])
+            self.assertEqual(workflow_before, workflow_path.read_bytes())
+            self.assertEqual(state_before, state_path.read_bytes())
+            self.assertEqual(readiness_before, readiness_path.read_bytes())
+            for reference, content in protected_metadata_before.items():
+                self.assertEqual(content, (root / reference).read_bytes())
+
+            with self.assertRaises(CwError) as active_owner:
+                create_active_review_scope_proposal(
+                    root, active["id"], [], [], {}, workflow_hash(workflow_path),
+                    sha256_file(state_path), "Reject self-owned future-reference syntax.",
+                    future_artifact_review_paths=[(
+                        active["id"], active["artifacts"][0],
+                        "An active phase artifact does not use predecessor-reference semantics.",
+                    )],
+                )
+            self.assertEqual(ErrorCode.FORBIDDEN_PLAN_CHANGE, active_owner.exception.code)
+
+            proposal = create_active_review_scope_proposal(
+                root, active["id"], [], [], {}, workflow_hash(workflow_path),
+                sha256_file(state_path), "Review the predecessor-owned contract from the active phase.",
+                future_artifact_review_paths=request,
+            )
+            self.assertEqual("PENDING", proposal["status"])
+            self.assertEqual(3, proposal["schema_version"])
+            self.assertEqual(
+                [{
+                    "phase_id": active["id"],
+                    "producer_phase_id": first["id"],
+                    "path": predecessor_path,
+                    "justification": "The active phase reads the exact contract produced by its dependency.",
+                    "observed_sha256": sha256_file(predecessor_file),
+                }],
+                proposal["future_artifact_review_paths"],
+            )
+            self.assertEqual([{
+                "kind": "readiness",
+                "path": ".cw/runtime/READY_FOR_REVIEW.json",
+                "sha256": sha256_file(readiness_path),
+            }], proposal["affected_evidence"])
+            self.assertEqual(workflow_before, workflow_path.read_bytes())
+            self.assertEqual(state_before, state_path.read_bytes())
+            self.assertEqual(readiness_before, readiness_path.read_bytes())
+
+            wrong_actor = Actor(
+                "local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True,
+            )
+            wrong_grant = issue_user_authorization(
+                action=ACTIVE_AMENDMENT_AUTHORIZATION,
+                resource_id="sha256:" + "0" * 64,
+                operation_id=proposal["proposal_id"],
+                actor=wrong_actor,
+            )
+            wrong_context = OperationContext(
+                proposal["proposal_id"], wrong_actor, ACTIVE_AMENDMENT_AUTHORIZATION, wrong_grant,
+            )
+            with self.assertRaises(CwError) as wrong_authorization:
+                apply_active_review_scope_amendment(
+                    root, proposal["proposal_id"], proposal["proposal_sha256"], wrong_context,
+                )
+            self.assertEqual(ErrorCode.AUTHORIZATION_REQUIRED, wrong_authorization.exception.code)
+
+            predecessor_bytes = predecessor_file.read_bytes()
+            predecessor_file.write_text('{"contract": "v2"}\n', encoding="utf-8")
+            self.assertEqual(
+                "STALE", show_active_review_scope_proposal(root, proposal["proposal_id"])["status"],
+            )
+            with self.assertRaises(CwError) as stale:
+                apply_active_review_scope_amendment(
+                    root, proposal["proposal_id"], proposal["proposal_sha256"], self.authorize(proposal),
+                )
+            self.assertIn(
+                stale.exception.code,
+                {ErrorCode.OPERATION_CONFLICT, ErrorCode.STATE_INCONSISTENT},
+            )
+            predecessor_file.write_bytes(predecessor_bytes)
+            self.assertEqual(
+                "PENDING", show_active_review_scope_proposal(root, proposal["proposal_id"])["status"],
+            )
+
+            applied = apply_active_review_scope_amendment(
+                root, proposal["proposal_id"], proposal["proposal_sha256"], self.authorize(proposal),
+            )
+            amended = load_workflow(root)
+            amended_state = load_state(root)
+            self.assertEqual("PLAN_PROPOSED", applied["status"])
+            self.assertEqual(WorkflowState.PLAN_PROPOSED.value, amended_state["status"])
+            self.assertEqual("PROPOSED", amended.status)
+            self.assertEqual(artifacts_before, [phase.artifacts for phase in amended.phases])
+            self.assertEqual(first_review_paths_before, amended.phases[0].review_paths)
+            self.assertIn(predecessor_path, amended.phases[1].review_paths)
+            self.assertNotIn(predecessor_path, amended.phases[1].artifacts)
+            self.assertEqual(contract_before, contract_hash(amended.completion_target))  # type: ignore[arg-type]
+            self.assertEqual(
+                history_before,
+                [event for event in amended_state["history"] if event.get("action") != "phase_artifacts_amended"],
+            )
+            self.assertFalse(readiness_path.exists())
+            self.assertEqual(first_gate_bytes, first_gate.read_bytes())
+            backup_readiness = root / applied["backup"] / "runtime/READY_FOR_REVIEW.json"
+            self.assertEqual(readiness_before, backup_readiness.read_bytes())
+            for reference, content in protected_metadata_before.items():
+                self.assertEqual(content, (root / reference).read_bytes())
+            audit_evidence_supersessions(root, amended, amended_state)
+            self.assertFalse(any((root / ".cw/gates").glob("02-phase-2.approved.json")))
+            replay = apply_active_review_scope_amendment(
+                root, proposal["proposal_id"], proposal["proposal_sha256"], self.authorize(proposal),
+            )
+            self.assertTrue(replay["idempotent_replay"])
+
+            from cw.core.audit import audit_history
+
+            recorded_amendment = next(
+                event for event in amended_state["history"]
+                if event.get("action") == "phase_artifacts_amended"
+            )
+            valid_future_reference = json.loads(
+                json.dumps(recorded_amendment["future_artifact_review_paths"][0])
+            )
+            malformed_events = (
+                ("added_review_paths", [{}]),
+                ("future_artifact_review_paths", None),
+                (
+                    "future_artifact_review_paths",
+                    [
+                        valid_future_reference,
+                        {
+                            "phase_id": active["id"],
+                            "producer_phase_id": first["id"],
+                            "path": [],
+                            "justification": "Malformed path must fail closed.",
+                            "observed_sha256": None,
+                        },
+                    ],
+                ),
+            )
+            for field, malformed_value in malformed_events:
+                tampered_state = json.loads(json.dumps(amended_state))
+                amendment_event = next(
+                    event for event in tampered_state["history"]
+                    if event.get("action") == "phase_artifacts_amended"
+                )
+                amendment_event[field] = malformed_value
+                with (
+                    self.subTest(field=field),
+                    patch("cw.core.plan_amendment.verified_evidence_supersession_index", return_value={}),
+                    self.assertRaises(CwError),
+                ):
+                    audit_history(root, amended, tampered_state)
+        finally:
+            repo.close()
 
     def test_error_proposal_is_persistent_but_does_not_change_active_plan_state_or_evidence(self) -> None:
         self.error_state()

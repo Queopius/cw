@@ -157,20 +157,42 @@ later-phase review addition could name only an artifact owned by that same
 target phase.
 
 The repeatable `--cover-future-artifact PHASE PATH JUSTIFICATION` entries now
-support both target-owned outputs and review-only references to outputs owned
-by an earlier phase. A cross-phase reference is accepted only when the exact
-path has one case-unambiguous artifact producer and the target phase declares
-a direct or transitive dependency on that producer. Missing, ambiguous,
-unrelated, later, or case-mismatched producers fail closed. The exact
-`review_paths` entry is added to the target phase; no artifact ownership or
-write permission moves.
+support a review-only reference in the active phase to an artifact owned by an
+earlier phase, as well as additions for later phases. A cross-phase reference
+is accepted only when the exact path has one case-unambiguous artifact
+producer, the producer is earlier than the target, and the target phase
+declares a direct or transitive dependency on that producer. Missing,
+ambiguous, unrelated, later, or case-mismatched producers fail closed. The
+exact `review_paths` entry is added to the target phase; no artifact ownership
+or write permission moves. An active-phase reference can target only a
+predecessor-owned artifact; references to the active phase's own artifacts
+continue to use the ordinary active-phase review-scope additions.
 
-Each entry must identify an exact declared artifact, cannot use a glob, and
-cannot target a phase that already has review, validation, readiness, or gate
-evidence. CW records the producer phase, exact observed file hash, or absence
-for a not-yet-built declared output. It rechecks producer relation and file
-state under workflow/state CAS before apply. The producer binding is covered
-by proposal schema v3 and its digest; schema v1 and v2 proposals remain
+An active producer can add its own missing coverage with `--add-review-path`
+even when a dependent phase already reviews that exact artifact. CW verifies
+the unique producer and the dependency of each existing exact reference;
+case collisions and duplicate coverage within the target phase remain invalid.
+The dependent phase and artifact ownership are unchanged. Each added path
+still requires its own `--justification PATH=REASON`, both CAS hashes, and an
+exact proposal authorization before application. Existing files are required
+for this ordinary review-scope operation.
+
+Rejected `plan amend --dry-run` previews return their structured error without
+persisting local or global diagnostic logs. `plan rebuild --dry-run` remains
+unsupported and is rejected without persistent writes. This does not make
+`rebuild` an alternative to governed amendment of a historical active plan.
+Rebuild rejects an existing active recorded plan revision before invoking the
+planner or resetting state. Its legacy backup is not a general revision
+restoration mechanism.
+
+Each entry must identify an exact declared artifact and cannot use a glob.
+Later target phases remain ineligible when they have review, validation,
+readiness, or gate evidence. Evidence for the active phase is included in the
+existing active-amendment supersession transaction and preserved in its
+verified backup. CW records the producer phase and exact observed file hash,
+or absence for a not-yet-built declared output. It rechecks producer relation
+and file state under workflow/state CAS before apply. The producer binding is
+covered by proposal schema v3 and its digest; schema v1 and v2 proposals remain
 auditable under their original contract. Audit verifies the exact proposed
 review references and rejects unrelated edits. This can repair previously
 approved plans with incomplete historical coverage; it does not approve the

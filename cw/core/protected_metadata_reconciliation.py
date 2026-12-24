@@ -22,6 +22,7 @@ from .authorization import OperationContext, validate_authorization
 from .build import (
     controller_command_prefix,
     controller_hook_command,
+    controller_runtime_identities_match,
     parse_controller_hook_command,
     runtime_identity,
 )
@@ -260,7 +261,9 @@ def _replace_phase_gate_prefix(raw: bytes, prefix: list[str]) -> bytes:
     return result
 
 
-def _runtime_from_prefix(prefix: list[str]) -> dict[str, Any] | None:
+def _runtime_from_prefix(
+    prefix: list[str], known_identity: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     if not prefix:
         return None
     if (
@@ -276,6 +279,10 @@ def _runtime_from_prefix(prefix: list[str]) -> dict[str, Any] | None:
     if parsed is None:
         raise CwError("CW phase hook controller prefix is not canonical", ErrorCode.INTEGRITY_ERROR)
     try:
+        if known_identity is not None and parsed == (
+            Path(known_identity["runtime_root"]), Path(known_identity["executable"]),
+        ):
+            return known_identity
         return runtime_identity(parsed[0], parsed[1])
     except RuntimeError as exc:
         raise CwError("CW phase hook runtime provenance or integrity is unavailable", ErrorCode.INTEGRITY_ERROR) from exc
@@ -289,16 +296,18 @@ def _identify_current_runtime(hook_command: str, phase_prefix: list[str], target
     parsed = parse_controller_hook_command(hook_command)
     if parsed is None:
         raise CwError("Existing CW Stop hook is not a canonical controller command", ErrorCode.INTEGRITY_ERROR)
-    if hook_command == target["controller_command"]:
-        current = target
-    else:
-        try:
-            current = runtime_identity(parsed[0], parsed[1])
-        except RuntimeError as exc:
-            raise CwError("Existing CW Stop hook runtime identity cannot be verified", ErrorCode.INTEGRITY_ERROR) from exc
-        if current["controller_command"] != hook_command:
-            raise CwError("Existing CW Stop hook command is not canonical for its runtime", ErrorCode.INTEGRITY_ERROR)
-    if phase_prefix and phase_prefix != current["controller_prefix"]:
+    if not phase_prefix:
+        raise CwError("CW hook files disagree about the current controller runtime", ErrorCode.INTEGRITY_ERROR)
+    try:
+        current = (
+            target
+            if parsed == (Path(target["runtime_root"]), Path(target["executable"]))
+            else runtime_identity(parsed[0], parsed[1])
+        )
+    except RuntimeError as exc:
+        raise CwError("Existing CW Stop hook runtime identity cannot be verified", ErrorCode.INTEGRITY_ERROR) from exc
+    phase_runtime = _runtime_from_prefix(phase_prefix, current)
+    if phase_runtime is None or not controller_runtime_identities_match(current, phase_runtime):
         raise CwError("CW hook files disagree about the current controller runtime", ErrorCode.INTEGRITY_ERROR)
     return {"status": "verified", "identity": current}
 

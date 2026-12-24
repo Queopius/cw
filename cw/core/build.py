@@ -386,11 +386,154 @@ def parse_controller_hook_command(command: str) -> tuple[Path, Path] | None:
     interpreter = Path(argv[0])
     runtime = Path(argv[3])
     try:
-        interpreter = interpreter.resolve(strict=True)
+        interpreter = _resolve_controller_interpreter(interpreter)
         runtime = runtime.resolve(strict=True)
     except OSError:
         return None
+    if interpreter is None:
+        return None
     return runtime, interpreter
+
+
+def _file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _same_path_and_handle_identity(path_metadata: os.stat_result, handle_metadata: os.stat_result) -> bool:
+    """Compare a path stat with its open handle without Windows CRT field drift."""
+
+    stable_fields = (
+        path_metadata.st_dev,
+        path_metadata.st_ino,
+        stat.S_IFMT(path_metadata.st_mode),
+        path_metadata.st_size,
+        path_metadata.st_mtime_ns,
+    )
+    handle_fields = (
+        handle_metadata.st_dev,
+        handle_metadata.st_ino,
+        stat.S_IFMT(handle_metadata.st_mode),
+        handle_metadata.st_size,
+        handle_metadata.st_mtime_ns,
+    )
+    if stable_fields != handle_fields:
+        return False
+    return os.name == "nt" or _file_identity(path_metadata) == _file_identity(handle_metadata)
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(os.path.normpath(str(right)))
+
+
+def _python_executable_name(path: Path) -> str | None:
+    name = path.name.casefold().removesuffix(".exe")
+    return name if re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*t?)?", name) else None
+
+
+def _resolve_controller_interpreter(path: Path) -> Path | None:
+    """Resolve a canonical interpreter or a stable, same-directory Python alias.
+
+    Only a direct version alias such as ``python3 -> python3.10`` is accepted.
+    It must resolve to the canonical executable in the same directory and keep
+    the same filesystem identity across descriptor and path checks.
+    """
+    if not path.is_absolute():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        canonical = path.resolve(strict=True)
+        parent = path.parent
+        if not parent.is_absolute() or not _same_path(parent.resolve(strict=True), parent):
+            return None
+        alias_before = path.lstat()
+        parent_before = parent.stat(follow_symlinks=False)
+        if not stat.S_ISDIR(parent_before.st_mode):
+            return None
+        if stat.S_ISLNK(alias_before.st_mode):
+            alias_name = _python_executable_name(path)
+            canonical_name = _python_executable_name(canonical)
+            if (
+                alias_name is None
+                or canonical_name is None
+                or canonical.parent != parent
+                or not canonical_name.startswith(alias_name)
+                or canonical_name == alias_name
+            ):
+                return None
+            link_text = os.readlink(path)
+            direct_target = Path(link_text)
+            if not direct_target.is_absolute():
+                direct_target = parent / direct_target
+            if not _same_path(direct_target, canonical):
+                return None
+        elif not stat.S_ISREG(alias_before.st_mode) or not _same_path(path, canonical):
+            return None
+
+        canonical_before = canonical.lstat()
+        if not stat.S_ISREG(canonical_before.st_mode):
+            return None
+        canonical_fd = os.open(canonical, flags | nofollow)
+        alias_fd = os.open(path, flags | (0 if stat.S_ISLNK(alias_before.st_mode) else nofollow))
+        try:
+            canonical_opened = os.fstat(canonical_fd)
+            alias_opened = os.fstat(alias_fd)
+            if (
+                not _same_path_and_handle_identity(canonical_before, canonical_opened)
+                or _file_identity(alias_opened) != _file_identity(canonical_opened)
+                or not stat.S_ISREG(canonical_opened.st_mode)
+                or (os.name != "nt" and canonical_opened.st_mode & 0o111 == 0)
+            ):
+                return None
+            alias_after = path.lstat()
+            canonical_after = canonical.lstat()
+            parent_after = parent.stat(follow_symlinks=False)
+            if (
+                _file_identity(alias_before) != _file_identity(alias_after)
+                or _file_identity(parent_before) != _file_identity(parent_after)
+                or _file_identity(canonical_before) != _file_identity(canonical_after)
+                or not _same_path_and_handle_identity(canonical_after, os.fstat(canonical_fd))
+                or not _same_path_and_handle_identity(canonical_after, os.fstat(alias_fd))
+                or not _same_path(path.resolve(strict=True), canonical)
+            ):
+                return None
+            if stat.S_ISLNK(alias_before.st_mode) and os.readlink(path) != link_text:
+                return None
+        finally:
+            os.close(alias_fd)
+            os.close(canonical_fd)
+        return canonical
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def controller_runtime_identities_match(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """Compare verified runtime identity fields, independent of argv spelling."""
+    fields = (
+        "version",
+        "version_file_sha256",
+        "runtime_root",
+        "build",
+        "build_source",
+        "source_build",
+        "executable",
+        "executable_sha256",
+        "executable_size_bytes",
+        "executable_mode",
+        "package_sha256",
+        "package_file_count",
+        "package_size_bytes",
+        "controller_command",
+        "controller_prefix",
+    )
+    return all(left.get(field) == right.get(field) for field in fields)
 
 
 def configured_controller_hook(root: Path) -> bool:
@@ -409,18 +552,22 @@ def configured_controller_hook(root: Path) -> bool:
     groups = document_hooks.get("Stop", [])
     if not isinstance(groups, list):
         return False
-    expected = controller_hook_command()
+    try:
+        expected = (runtime_root().resolve(strict=True), Path(sys.executable).resolve(strict=True))
+    except OSError:
+        return False
     for group in groups:
         if not isinstance(group, dict):
             continue
         hooks = group.get("hooks")
-        if isinstance(hooks, list) and any(
-            isinstance(hook, dict)
-            and hook.get("type") == "command"
-            and hook.get("command") == expected
-            for hook in hooks
-        ):
-            return True
+        if not isinstance(hooks, list):
+            continue
+        for hook in hooks:
+            if not isinstance(hook, dict) or hook.get("type") != "command":
+                continue
+            parsed = parse_controller_hook_command(hook.get("command", ""))
+            if parsed == expected:
+                return True
     return False
 
 

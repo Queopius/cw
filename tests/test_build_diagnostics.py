@@ -4,25 +4,67 @@ import importlib.util
 import json
 import os
 import py_compile
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cw.core.build import (
+    _file_identity,
     _runtime_package_identity,
+    _same_path_and_handle_identity,
+    configured_controller_hook,
     controller_command_prefix,
     controller_hook_command,
     parse_controller_hook_command,
     runtime_identity,
     version_diagnostics,
 )
+from tests.helpers import TempRepo
 
 
 class BuildDiagnosticTests(unittest.TestCase):
+    def test_windows_path_and_handle_stat_projection_preserves_file_identity(self):
+        path_metadata = SimpleNamespace(
+            st_dev=41,
+            st_ino=93,
+            st_mode=stat.S_IFREG | 0o666,
+            st_size=105696,
+            st_mtime_ns=1234,
+            st_ctime_ns=5678,
+        )
+        handle_metadata = SimpleNamespace(
+            st_dev=41,
+            st_ino=93,
+            st_mode=stat.S_IFREG | 0o777,
+            st_size=105696,
+            st_mtime_ns=1234,
+            st_ctime_ns=1234,
+        )
+
+        self.assertNotEqual(_file_identity(path_metadata), _file_identity(handle_metadata))
+        with patch("cw.core.build.os.name", "nt"):
+            self.assertTrue(_same_path_and_handle_identity(path_metadata, handle_metadata))
+            for field, value in (
+                ("st_dev", 42),
+                ("st_ino", 94),
+                ("st_mode", stat.S_IFDIR | 0o777),
+                ("st_size", 105697),
+                ("st_mtime_ns", 1235),
+            ):
+                with self.subTest(field=field):
+                    changed = SimpleNamespace(**{**vars(handle_metadata), field: value})
+                    self.assertFalse(_same_path_and_handle_identity(path_metadata, changed))
+
+        with patch("cw.core.build.os.name", "posix"):
+            self.assertFalse(_same_path_and_handle_identity(path_metadata, handle_metadata))
+
     def test_controller_command_is_pinned_to_absolute_interpreter_and_package(self):
         command = controller_command_prefix()
         self.assertTrue(Path(command[0]).is_absolute())
@@ -68,6 +110,117 @@ class BuildDiagnosticTests(unittest.TestCase):
             command = controller_command_prefix(interpreter=alias)
 
         self.assertEqual(str(Path(sys.executable).resolve()), command[0])
+
+    def test_parser_accepts_only_a_direct_same_directory_python_alias(self):
+        if os.name == "nt":
+            self.skipTest("the historical Python interpreter alias is a POSIX path")
+        source_root = Path(__file__).parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary) / "bin"
+            parent.mkdir()
+            target = parent / "python3.10"
+            shutil.copy2(Path(sys.executable).resolve(), target)
+            alias = parent / "python3"
+            alias.symlink_to(target.name)
+            prefix = controller_command_prefix(source_root, target)
+            command = shlex.join([str(alias), *prefix[1:], "review", "--hook"])
+
+            self.assertEqual((source_root.resolve(), target), parse_controller_hook_command(command))
+
+            outside = Path(temporary) / "outside"
+            outside.mkdir()
+            arbitrary = outside / "python3"
+            arbitrary.symlink_to(target)
+            arbitrary_command = shlex.join([str(arbitrary), *prefix[1:], "review", "--hook"])
+            self.assertIsNone(parse_controller_hook_command(arbitrary_command))
+
+    def test_configured_hook_accepts_the_same_verified_interpreter_identity(self):
+        if os.name == "nt":
+            self.skipTest("the historical Python interpreter alias is a POSIX path")
+        alias = Path("/usr/bin/python3")
+        if not alias.is_symlink() or alias.resolve(strict=True) != Path(sys.executable).resolve(strict=True):
+            self.skipTest("the system Python alias does not identify this controller interpreter")
+        repo = TempRepo(name="python-hook-alias", phases=1)
+        try:
+            prefix = list(controller_command_prefix())
+            prefix[0] = str(alias)
+            command = shlex.join([*prefix, "review", "--hook"])
+            path = repo.root / ".codex/hooks.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            stop = document["hooks"]["Stop"]
+            stop[0]["hooks"][0]["command"] = command
+            path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+            self.assertTrue(configured_controller_hook(repo.root))
+        finally:
+            repo.close()
+
+    def test_parser_rejects_interpreter_alias_substitution_during_inspection(self):
+        if os.name == "nt":
+            self.skipTest("the concurrent interpreter alias fixture uses POSIX symlinks")
+        source_root = Path(__file__).parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary) / "bin"
+            parent.mkdir()
+            target = parent / "python3.10"
+            alternative = parent / "python3.11"
+            shutil.copy2(Path(sys.executable).resolve(), target)
+            shutil.copy2(Path("/bin/false").resolve(), alternative)
+            alias = parent / "python3"
+            alias.symlink_to(target.name)
+            prefix = controller_command_prefix(source_root, target)
+            command = shlex.join([str(alias), *prefix[1:], "review", "--hook"])
+            readlink = os.readlink
+            changed = False
+
+            def replace_alias(path, *args, **kwargs):
+                nonlocal changed
+                value = readlink(path, *args, **kwargs)
+                if Path(path) == alias and not changed:
+                    changed = True
+                    alias.unlink()
+                    alias.symlink_to(alternative.name)
+                return value
+
+            with patch("cw.core.build.os.readlink", side_effect=replace_alias):
+                self.assertIsNone(parse_controller_hook_command(command))
+            self.assertTrue(changed)
+
+    def test_parser_rejects_temporary_interpreter_alias_substitution_and_restoration(self):
+        if os.name == "nt":
+            self.skipTest("the concurrent interpreter alias fixture uses POSIX symlinks")
+        source_root = Path(__file__).parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary) / "bin"
+            parent.mkdir()
+            target = parent / "python3.10"
+            alternative = parent / "python3.11"
+            shutil.copy2(Path(sys.executable).resolve(), target)
+            shutil.copy2(Path("/bin/false").resolve(), alternative)
+            alias = parent / "python3"
+            alias.symlink_to(target.name)
+            prefix = controller_command_prefix(source_root, target)
+            command = shlex.join([str(alias), *prefix[1:], "review", "--hook"])
+            open_file = os.open
+            substituted = False
+
+            def open_during_substitution(path, flags, *args, **kwargs):
+                nonlocal substituted
+                if Path(path) == alias and not substituted:
+                    substituted = True
+                    alias.unlink()
+                    alias.symlink_to(alternative.name)
+                    try:
+                        return open_file(path, flags, *args, **kwargs)
+                    finally:
+                        alias.unlink()
+                        alias.symlink_to(target.name)
+                return open_file(path, flags, *args, **kwargs)
+
+            with patch("cw.core.build.os.open", side_effect=open_during_substitution):
+                self.assertIsNone(parse_controller_hook_command(command))
+            self.assertTrue(substituted)
+            self.assertEqual(target, alias.resolve(strict=True))
 
     def test_runtime_identity_distinguishes_isolated_stable_and_pilot_roots(self):
         source_root = Path(__file__).parents[1]
