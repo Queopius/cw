@@ -65,6 +65,12 @@ remain welcome; only maintainers decide which reviewed changes are merged.
    mkdocs build --strict
    ```
 
+   For material Core changes, record the affected Q-SEC, Q-PERF, Q-ECO, and
+   Q-RES requirements, regression results, comparable performance/cost data
+   when available, and residual limitations. A mandatory security violation
+   blocks release; an unavailable metric is reported as unavailable. See the
+   [permanent quality policy](architecture/quality-attributes.md).
+
 3. Confirm platform acceptance for the exact release candidate:
 
    ```bash

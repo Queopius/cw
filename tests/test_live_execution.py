@@ -201,6 +201,57 @@ class LiveRenderingAndPersistenceTests(unittest.TestCase):
         events = load_run_events(self.root, recorder.run_id)
         self.assertEqual("COMMAND_STARTED", events[0]["event_type"])
 
+    def test_recorder_keeps_provider_usage_and_activity_durations_separate(self):
+        recorder = RunRecorder(self.root, run_id=new_run_id(), phase_id="10-refunds", role="review")
+        recorder.record(
+            ExecutionEvent(ExecutionEventType.TURN_COMPLETED, usage={
+                "input_tokens": 12, "cached_input_tokens": 4, "output_tokens": 3,
+                "reasoning_output_tokens": 1,
+            }),
+            ExecutionState.IMPLEMENTING,
+        )
+        recorder.record(
+            ExecutionEvent(ExecutionEventType.TURN_COMPLETED, usage={
+                "input_tokens": 18, "cached_input_tokens": 7, "output_tokens": 4,
+                "reasoning_output_tokens": 2,
+            }),
+            ExecutionState.IMPLEMENTING,
+        )
+        recorder.record(ExecutionEvent(ExecutionEventType.VALIDATION_STARTED), ExecutionState.VALIDATING)
+        recorder.record(ExecutionEvent(ExecutionEventType.VALIDATION_COMPLETED), ExecutionState.IMPLEMENTING)
+        recorder.finish(status=ExecutionState.COMPLETED, elapsed_seconds=0.1)
+        run = latest_run(self.root)
+        self.assertEqual("measured", run["usage"]["status"])
+        self.assertEqual(18, run["usage"]["values"]["input_tokens"])
+        self.assertEqual(2, len(run["usage"]["events"]))
+        self.assertEqual("not_summed", run["usage"]["aggregation"])
+        self.assertIn("validation", run["activity_durations_ms"])
+        self.assertNotIn("cost", run["usage"])
+
+    def test_command_durations_are_classified_without_guessing_other_tools(self):
+        recorder = RunRecorder(self.root, run_id=new_run_id(), phase_id="10-refunds", role="implementation")
+        recorder.record(
+            ExecutionEvent(ExecutionEventType.COMMAND_COMPLETED, command="cargo build", duration_ms=25),
+            ExecutionState.IMPLEMENTING,
+        )
+        recorder.record(
+            ExecutionEvent(ExecutionEventType.COMMAND_COMPLETED, command="pytest tests", duration_ms=12),
+            ExecutionState.IMPLEMENTING,
+        )
+        recorder.record(
+            ExecutionEvent(
+                ExecutionEventType.COMMAND_COMPLETED,
+                command="python -m compileall cw",
+                duration_ms=7,
+                source_type="cw.verification.command",
+            ),
+            ExecutionState.VALIDATING,
+        )
+
+        self.assertIn("agent_builds", recorder.payload["activity_durations_ms"])
+        self.assertIn("agent_tests", recorder.payload["activity_durations_ms"])
+        self.assertIn("verification_commands", recorder.payload["activity_durations_ms"])
+
     def test_performance_omits_unmeasured_fields(self):
         stream = io.StringIO()
         render_performance(Console(stream=stream, no_color=True), {
@@ -211,6 +262,26 @@ class LiveRenderingAndPersistenceTests(unittest.TestCase):
         self.assertIn("Codex spawn", output)
         self.assertIn("Session initialization", output)
         self.assertNotIn("CW preflight", output)
+
+    def test_performance_reports_provider_tokens_without_inventing_cost(self):
+        stream = io.StringIO()
+        render_performance(Console(stream=stream, no_color=True), {
+            "run_id": "run_x", "phase": "10-refunds", "status": "COMPLETED",
+            "usage": {
+                "status": "measured",
+                "values": {
+                    "input_tokens": 100, "cached_input_tokens": 70,
+                    "output_tokens": 20, "reasoning_output_tokens": 8,
+                },
+            },
+        })
+        output = stream.getvalue()
+        self.assertIn("latest provider-reported tokens", output.lower())
+        self.assertIn("Cached input", output)
+        self.assertIn("Reasoning output", output)
+        self.assertIn("Cost", output)
+        self.assertIn("unavailable", output)
+        self.assertIn("not added to output tokens", output)
 
     def test_interrupted_run_is_archived_without_losing_events(self):
         stream, recorder, observer = self.observer(quiet=True)

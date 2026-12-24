@@ -13,6 +13,11 @@ product target remains unsatisfied. This does not invalidate an earlier gate:
 the phase reviewer proved its bounded phase, while the completion reviewer
 evaluates the composed final system.
 
+Candidate adoption binds existing work to an authorized phase but does not
+change or satisfy the Completion Contract. Every blocking requirement remains
+in force and must be established through the ordinary evidence, phase review
+and completion review paths.
+
 > **No satisfied Completion Contract. No semantic product completion.**
 
 ## The contract
@@ -37,6 +42,11 @@ target acceptance evidence. Production and public-release targets add stronger
 operations and change-safety expectations. The project goal and repository
 evidence still determine the exact criteria; phase count is never a readiness
 metric.
+
+Engineering-quality checks must be selected for that project's scope and
+baseline under the [engineering quality policy](architecture/quality-attributes.md).
+This policy does not silently add universal criteria to an existing Completion
+Contract; changing a contract still requires its explicit governed process.
 
 The declaration lives with the static workflow in
 `.codex/workflow/phases.yaml`. Mutable review, proposal, authorization, and

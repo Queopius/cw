@@ -4,10 +4,11 @@ import json
 import re
 import shlex
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 from cw.core.diagnostics import redact
 from cw.core.utils import utc_now
@@ -235,13 +236,15 @@ class CodexEventParser:
         return event
 
     def _display_path(self, value: str) -> str:
-        path = Path(value)
         if self.root is not None:
             try:
-                return path.resolve().relative_to(self.root).as_posix()
+                path = Path(value)
+                candidate = path if path.is_absolute() else self.root / path
+                return candidate.resolve().relative_to(self.root).as_posix()
             except (OSError, ValueError):
-                pass
-        return path.name or "project file"
+                return "[outside project]"
+        path = Path(value)
+        return path.as_posix() if not path.is_absolute() else "[outside project]"
 
     @staticmethod
     def _deduplication_key(event: ExecutionEvent) -> str:

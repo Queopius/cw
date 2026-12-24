@@ -10,9 +10,6 @@
 
 **by Queopius**
 
-Queopius is a technology brand operated by Fantomid LLC,
-a New Mexico limited liability company.
-
 [Website](https://cwcli.dev) · [Documentation](https://docs.cwcli.dev) · [GitHub](https://github.com/Queopius/cw)
 
 [![Tests](https://github.com/Queopius/cw/actions/workflows/ci.yml/badge.svg?branch=prod)](https://github.com/Queopius/cw/actions/workflows/ci.yml)
@@ -340,7 +337,7 @@ workflow metadata does not match the current repository.
 Read [Getting started](docs/getting-started.md), [Workflow](docs/workflow.md),
 [Planning](docs/planning.md), [Gates and reviews](docs/gates-and-reviews.md),
 [Configuration](docs/configuration.md), [Security](docs/security.md), and
-[Architecture](docs/architecture.md) for details.
+[Architecture](docs/architecture.md) and the [permanent engineering quality policy](docs/architecture/quality-attributes.md) for details.
 The promotion and tagging policy is documented in
 [Release process](docs/release-process.md).
 

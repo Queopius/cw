@@ -4,12 +4,14 @@ from pathlib import Path
 
 from .errors import CwError, ErrorCode
 
-
 MUTABLE_DIRECTORIES = (
     "runtime", "reviews", "gates", "completion", "validation", "logs", "locks", "backups",
-    "plan-revisions", "plan-proposals", "supersessions", "evidence-supersessions",
+    "plan-revisions", "plan-proposals", "plan-approvals", "supersessions", "evidence-supersessions",
     "plan-amendments",
-    "repair-receipts", "rebaseline-recoveries",
+    "adoption-proposals", "adoptions",
+    "session-disposition-proposals", "session-dispositions",
+    "protected-metadata-proposals", "protected-metadata-reconciliations",
+    "repair-receipts", "rebaseline-recoveries", "retry-reconciliations",
     "governance",
 )
 STATIC_DIRECTORIES = ("hooks", "schemas", "prompts", "workflow")
@@ -23,6 +25,9 @@ CRITICAL_FILES = (
     ".cw/runtime/plan-rebaseline-transaction.json",
     ".cw/runtime/plan-amend-transaction.json",
     ".cw/runtime/rebaseline-recovery-transaction.json",
+    ".cw/runtime/candidate-adoption-transaction.json",
+    ".cw/runtime/session-disposition-transaction.json",
+    ".cw/runtime/protected-metadata-reconciliation-transaction.json",
     ".codex/hooks.json",
     ".codex/hooks/phase_gate.py",
     ".codex/workflow/phases.yaml",

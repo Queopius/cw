@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import sys
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -22,11 +23,26 @@ from cw.core.initialize import repair as repair_metadata
 from cw.core.locking import operation_lock
 from cw.core.models import WorkflowState
 from cw.core.plan_amendment import (
+    ACTIVE_AMENDMENT_AUTHORIZATION,
     amend_plan,
     apply_active_artifact_amendment,
+    apply_active_review_scope_amendment,
+    create_active_review_scope_proposal,
     prepare_active_artifact_amendment,
+    prepare_active_review_scope_amendment,
+    show_active_review_scope_proposal,
 )
 from cw.core.plan_import import import_plan
+from cw.core.protected_metadata_reconciliation import (
+    AUTHORIZATION_ACTION as PROTECTED_METADATA_AUTHORIZATION,
+)
+from cw.core.protected_metadata_reconciliation import (
+    apply_protected_metadata_reconciliation,
+    create_protected_metadata_reconciliation_proposal,
+    prepare_protected_metadata_reconciliation,
+    recover_protected_metadata_reconciliation,
+    show_protected_metadata_reconciliation_proposal,
+)
 from cw.core.rebaseline_recovery import (
     apply_rebaseline_recovery,
     preview_rebaseline_recovery,
@@ -37,17 +53,38 @@ from cw.core.recovery import mark_infrastructure_error
 from cw.core.revisions import (
     apply_rebaseline,
     authorization_resource,
+    canonical_document_hash,
     create_rebaseline_proposal,
     load_proposal,
     persist_revision,
+    revision_id,
     revision_payload,
 )
-from cw.core.state import bind_plan, initial_state, save_state, transition
-from cw.core.utils import safe_project_path, sha256_file, utc_now
+from cw.core.session_disposition import (
+    AUTHORIZATION_ACTION as SESSION_DISPOSITION_AUTHORIZATION,
+)
+from cw.core.session_disposition import (
+    apply_session_disposition,
+    create_session_disposition_proposal,
+    ensure_no_pending_session_disposition,
+    prepare_session_disposition,
+    recover_session_disposition_transaction,
+    show_session_disposition_proposal,
+)
+from cw.core.state import (
+    bind_plan,
+    initial_state,
+    load_state,
+    save_state,
+    transition,
+    validate_state,
+)
+from cw.core.utils import atomic_json_new, safe_project_path, sha256_file, utc_now
 from cw.core.workflow import (
     _read_document,
     load_workflow,
-    set_plan_status,
+    load_workflow_document_snapshot,
+    workflow_from_document,
     workflow_hash,
     write_workflow,
 )
@@ -118,10 +155,16 @@ def _plan_payload(workflow: Any) -> dict[str, Any]:
                 "required_integrations": list(phase.required_integrations),
                 "expected_evidence": list(phase.expected_evidence),
                 "completion_requirements": list(phase.completion_requirements),
+                **(
+                    {"review_content_policy": phase.review_content_policy}
+                    if phase.review_content_policy is not None else {}
+                ),
             }
             for phase in workflow.phases
         ],
     }
+    if workflow.preflight is not None:
+        payload["preflight"] = workflow.preflight
     if workflow.completion_target is not None:
         from cw.core.completion import contract_payload
 
@@ -183,17 +226,118 @@ def _approve_plan(
     args: argparse.Namespace,
     console: Console,
     root: Path,
-    state: dict[str, Any],
-    workflow: Any,
 ) -> int:
-    if workflow.status != "PROPOSED" or WorkflowState(state["status"]) is not WorkflowState.PLAN_PROPOSED:
-        raise CwError("No proposed plan is awaiting approval", ErrorCode.INVALID_STATE)
     with operation_lock(root, "plan-approve"):
-        set_plan_status(root, "APPROVED")
-        workflow = load_workflow(root)
-        document = _read_document(root / ".codex/workflow/phases.yaml")
+        proposal_path = root / ".codex" / "workflow" / "phases.yaml"
+        state = load_state(root)
+        proposal_document, proposal_workflow_sha256 = load_workflow_document_snapshot(root)
+        workflow = workflow_from_document(root, proposal_document)
+        if workflow.status != "PROPOSED" or WorkflowState(state["status"]) is not WorkflowState.PLAN_PROPOSED:
+            raise CwError("No proposed plan is awaiting approval", ErrorCode.INVALID_STATE)
+        validate_state(root, state, workflow)
+        bounded_review_paths = [
+            (phase.id, rule["review_path"])
+            for phase in workflow.phases
+            for rule in (phase.review_content_policy or {}).get("rules", [])
+            if rule["mode"] == "governed-hierarchical"
+        ]
+        if bounded_review_paths:
+            if args.expected_workflow_sha256 and args.expected_workflow_sha256 != proposal_workflow_sha256:
+                raise CwError(
+                    "Expected workflow SHA-256 does not match the proposed plan",
+                    ErrorCode.OPERATION_CONFLICT,
+                    "Inspect the current plan again before approving its review representation.",
+                )
+            if not args.json:
+                console.header("Plan approval includes bounded semantic review")
+                console.field("Plan SHA-256", proposal_workflow_sha256)
+                for phase_id, review_path in bounded_review_paths:
+                    console.field("Phase", phase_id)
+                    console.wrapped(
+                        f"{review_path}: the full tree is checked for physical coverage and exact integrity, "
+                        "but individual file contents are omitted from the Reviewer. This does not establish "
+                        "authenticity, provenance, dependency trust, or offline closure.",
+                        2,
+                    )
+            if args.yes:
+                if args.expected_workflow_sha256 != proposal_workflow_sha256:
+                    raise CwError(
+                        "Bounded review approval with --yes requires the exact --expected-workflow-sha256",
+                        ErrorCode.AUTHORIZATION_REQUIRED,
+                        "Run cw plan show --json, then approve with --yes and the exact workflow SHA-256.",
+                        exit_code=3,
+                    )
+            elif args.json or args.non_interactive or not sys.stdin.isatty():
+                raise CwError(
+                    "Bounded review policy requires explicit SHA-bound plan confirmation",
+                    ErrorCode.AUTHORIZATION_REQUIRED,
+                    "Inspect cw plan show --json, then run cw plan approve --yes --expected-workflow-sha256 <exact-sha256>.",
+                    exit_code=3,
+                )
+            else:
+                try:
+                    confirmation = input(
+                        "Type the exact plan SHA-256 to approve this bounded review representation "
+                        f"({proposal_workflow_sha256}): "
+                    ).strip()
+                except (EOFError, OSError) as exc:
+                    raise CwError(
+                        "Interactive bounded review approval is unavailable",
+                        ErrorCode.AUTHORIZATION_REQUIRED,
+                        exit_code=3,
+                    ) from exc
+                if confirmation != proposal_workflow_sha256:
+                    raise CwError("Bounded review policy was not explicitly approved", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+            rechecked_document, rechecked_sha256 = load_workflow_document_snapshot(root)
+            if rechecked_sha256 != proposal_workflow_sha256 or rechecked_document != proposal_document:
+                raise CwError("Plan changed during bounded review approval", ErrorCode.OPERATION_CONFLICT)
+        elif args.expected_workflow_sha256:
+            raise CwError(
+                "--expected-workflow-sha256 is only accepted for a plan with bounded review policy",
+                ErrorCode.USAGE_ERROR,
+                exit_code=2,
+            )
+        proposal_identifier = revision_id(proposal_document)
+        proposal_snapshot_dir = root / ".cw" / "plan-approvals"
+        if proposal_snapshot_dir.is_symlink():
+            raise CwError("Plan approval snapshot directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        proposal_snapshot_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not proposal_snapshot_dir.is_dir():
+            raise CwError("Plan approval snapshot directory is unsafe", ErrorCode.INTEGRITY_ERROR)
+        proposal_snapshot = proposal_snapshot_dir / f"{proposal_identifier}.json"
+        snapshot_payload = {
+            "schema_version": 1,
+            "kind": "plan_approval_proposal",
+            "plan_revision_id": proposal_identifier,
+            "source_workflow_sha256": proposal_workflow_sha256,
+            "canonical_workflow_sha256": canonical_document_hash(proposal_document),
+            "workflow": proposal_document,
+        }
+        if proposal_snapshot.exists() or proposal_snapshot.is_symlink():
+            if proposal_snapshot.is_symlink() or not proposal_snapshot.is_file():
+                raise CwError("Plan approval snapshot is unsafe", ErrorCode.INTEGRITY_ERROR)
+            from cw.core.utils import load_json
+
+            if load_json(proposal_snapshot) != snapshot_payload:
+                raise CwError("Plan approval snapshot conflicts with this proposal", ErrorCode.INTEGRITY_ERROR)
+        else:
+            atomic_json_new(proposal_snapshot, snapshot_payload)
+        current_document, current_workflow_sha256 = load_workflow_document_snapshot(root)
+        if current_workflow_sha256 != proposal_workflow_sha256 or current_document != proposal_document:
+            raise CwError(
+                "Plan changed before approval could be applied",
+                ErrorCode.OPERATION_CONFLICT,
+                "Inspect the current plan and obtain confirmation for its exact SHA-256.",
+            )
+        approved_document = copy.deepcopy(proposal_document)
+        approved_document.setdefault("workflow", {})["status"] = "APPROVED"
+        write_workflow(proposal_path, approved_document)
+        verified_document, approved_workflow_sha256 = load_workflow_document_snapshot(root)
+        if verified_document != approved_document:
+            raise CwError("Approved plan differs from the exact inspected proposal", ErrorCode.OPERATION_CONFLICT)
+        workflow = workflow_from_document(root, approved_document)
         revision = revision_payload(
-            root, document, parent_revision_id=None,
+            root, approved_document, parent_revision_id=None,
             actor_id="local-operator", actor_origin=ActorOrigin.HUMAN_CLI.value,
         )
         persist_revision(root, revision)
@@ -203,9 +347,22 @@ def _approve_plan(
                 *[item for item in state.get("superseded_plan_revisions", []) if isinstance(item, str)],
                 previous_revision,
             ]
-        state["workflow_sha256"] = workflow_hash(root / ".codex" / "workflow" / "phases.yaml")
+        state["workflow_sha256"] = approved_workflow_sha256
         state["active_plan_revision"] = revision["plan_revision_id"]
         state["active_plan_revision_sha256"] = revision["canonical_workflow_sha256"]
+        state.setdefault("history", []).append({
+            "timestamp": utc_now(),
+            "phase": None,
+            "action": "plan_approved",
+            "proposal_snapshot": proposal_snapshot.relative_to(root).as_posix(),
+            "proposal_snapshot_sha256": sha256_file(proposal_snapshot),
+            "proposal_workflow_sha256": proposal_workflow_sha256,
+            "proposal_plan_revision_id": proposal_identifier,
+            "approved_workflow_sha256": state["workflow_sha256"],
+            "approved_plan_revision_id": revision["plan_revision_id"],
+            "actor_id": "local-operator",
+            "actor_origin": ActorOrigin.HUMAN_CLI.value,
+        })
         transition(root, state, WorkflowState.READY)
     payload = {"status": "READY", "phases": len(workflow.phases)}
     if args.json:
@@ -240,6 +397,7 @@ def command_plan(
         invalid_options = (
             not args.file or args.goal or args.proposal or args.authorize or args.apply or args.reason
             or args.dry_run or args.yes or args.non_interactive or args.phase or args.add_artifact
+            or args.add_review_path or args.justification or args.propose or args.proposal_id or args.proposal_sha256
             or args.expected_workflow_sha256 or args.expected_state_sha256 or args.review_ref
             or args.expected_review_sha256 or args.expected_prior_gate_ref or args.expected_prior_gate_sha256
             or args.no_prior_gate or args.rebaseline_action or args.operation_id
@@ -353,23 +511,43 @@ def command_plan(
         getattr(args, "expected_state_sha256", None),
         getattr(args, "phase", None),
         getattr(args, "add_artifact", None),
+        getattr(args, "add_review_path", None),
+        getattr(args, "justification", None),
+        getattr(args, "propose", False),
+        getattr(args, "proposal_id", None),
+        getattr(args, "proposal_sha256", None),
         getattr(args, "dry_run", False),
         getattr(args, "yes", False),
         getattr(args, "non_interactive", False),
     )
-    rebaseline_options = tuple(
-        getattr(args, name, None)
-        for name in ("proposal", "authorize", "operation_id")
-    )
-    if args.action != "rebaseline" and any(value not in {None, False} for value in rebaseline_options):
+    if args.action != "rebaseline" and (
+        getattr(args, "proposal", None)
+        or getattr(args, "operation_id", None)
+        or (getattr(args, "authorize", False) and args.action != "amend")
+    ):
         raise CwError(
             "Rebaseline options require 'cw plan rebaseline'",
             ErrorCode.USAGE_ERROR,
             exit_code=2,
         )
-    if args.action not in {"amend", "import"} and any(value not in {None, False} for value in amend_options):
+    approval_hash = getattr(args, "expected_workflow_sha256", None)
+    disallowed_amend_options = (
+        (*amend_options[:1], *amend_options[2:11])
+        if args.action == "approve"
+        else amend_options
+    )
+    if args.action not in {"amend", "import"} and any(
+        value not in {None, False}
+        for value in disallowed_amend_options
+    ):
         raise CwError(
             "Amendment options require 'cw plan amend'",
+            ErrorCode.USAGE_ERROR,
+            exit_code=2,
+        )
+    if args.action not in {"amend", "import", "approve"} and approval_hash:
+        raise CwError(
+            "--expected-workflow-sha256 requires plan amend or the explicit bounded-review plan approval flow",
             ErrorCode.USAGE_ERROR,
             exit_code=2,
         )
@@ -383,13 +561,24 @@ def command_plan(
             exit_code=2,
         )
     if args.action == "amend":
-        if any(value not in {None, False} for value in rebaseline_options) or args.goal:
+        if args.proposal or args.operation_id or args.goal:
             raise CwError(
                 "Plan amend received options for another plan action",
                 ErrorCode.USAGE_ERROR,
                 exit_code=2,
             )
-        active_mode = bool(args.phase or args.add_artifact or args.expected_state_sha256 or args.reason or args.dry_run or args.apply is True or args.yes or args.non_interactive)
+        review_additions = getattr(args, "add_review_path", None) or []
+        future_review_additions = getattr(args, "cover_future_artifact", None) or []
+        justifications_raw = getattr(args, "justification", None) or []
+        proposal_id = getattr(args, "proposal_id", None)
+        proposal_sha = getattr(args, "proposal_sha256", None)
+        propose = bool(getattr(args, "propose", False))
+        authorize = bool(getattr(args, "authorize", False))
+        active_mode = bool(
+            args.phase or args.add_artifact or review_additions or future_review_additions or justifications_raw
+            or args.expected_state_sha256 or args.reason or args.dry_run or args.apply is True
+            or args.yes or args.non_interactive or propose or proposal_id or proposal_sha or authorize
+        )
         file_mode = bool(args.file)
         if file_mode and active_mode:
             raise CwError(
@@ -406,6 +595,78 @@ def command_plan(
                 )
             with operation_lock(root, "plan-amend"):
                 payload = amend_plan(root, args.file, args.expected_workflow_sha256)
+        elif proposal_id:
+            if (
+                isinstance(args.apply, str) or args.file or propose or args.phase
+                or args.add_artifact or review_additions or future_review_additions or justifications_raw or args.reason
+                or args.expected_workflow_sha256 or args.expected_state_sha256 or args.dry_run
+            ):
+                raise CwError("Proposal inspection or apply cannot be combined with proposal creation options", ErrorCode.USAGE_ERROR, exit_code=2)
+            if args.apply is True:
+                if not proposal_sha or not authorize:
+                    raise CwError(
+                        "Applying an active review-scope proposal requires --proposal-sha256 and explicit --authorize",
+                        ErrorCode.AUTHORIZATION_REQUIRED,
+                        exit_code=3,
+                    )
+                if args.non_interactive:
+                    if not args.yes:
+                        raise CwError("Non-interactive apply requires --yes and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                else:
+                    expected = show_active_review_scope_proposal(root, proposal_id)
+                    if expected["status"] != "PENDING" or expected["proposal_sha256"] != proposal_sha:
+                        raise CwError("Proposal is stale or its exact SHA-256 does not match", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                    try:
+                        confirmation = input(f"Type the exact proposal SHA-256 to authorize application ({proposal_sha}): ").strip()
+                    except (EOFError, OSError) as exc:
+                        raise CwError("Interactive authorization is unavailable", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3) from exc
+                    if confirmation != proposal_sha:
+                        raise CwError("Active amendment was not authorized", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                proposal_view = show_active_review_scope_proposal(root, proposal_id)
+                if proposal_view["status"] != "PENDING" or proposal_view["proposal_sha256"] != proposal_sha:
+                    raise CwError("Proposal became stale before authorization", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+                grant = issue_user_authorization(
+                    action=ACTIVE_AMENDMENT_AUTHORIZATION,
+                    resource_id=proposal_view["proposal_sha256"],
+                    operation_id=proposal_id,
+                    actor=actor,
+                )
+                payload = apply_active_review_scope_amendment(
+                    root, proposal_id, proposal_sha,
+                    OperationContext(proposal_id, actor, ACTIVE_AMENDMENT_AUTHORIZATION, grant),
+                )
+            else:
+                if proposal_sha or authorize or args.yes or args.non_interactive:
+                    raise CwError("Proposal inspection does not accept authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+                payload = show_active_review_scope_proposal(root, proposal_id)
+        elif propose or review_additions or future_review_additions or justifications_raw:
+            if args.file or args.apply or args.yes or args.non_interactive or authorize or proposal_sha:
+                raise CwError("Proposal creation cannot include apply or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            if not args.phase or not args.expected_workflow_sha256 or not args.expected_state_sha256 or not args.reason:
+                raise CwError("Active review-scope proposal requires phase, both CAS hashes, and reason", ErrorCode.USAGE_ERROR, exit_code=2)
+            if bool(args.dry_run) == propose:
+                raise CwError("Choose exactly one of --dry-run or --propose", ErrorCode.USAGE_ERROR, exit_code=2)
+            justifications: dict[str, str] = {}
+            for item in justifications_raw:
+                path, separator, justification = item.partition("=")
+                if not separator or not path or path in justifications:
+                    raise CwError("Each --justification must be a unique PATH=REASON value", ErrorCode.USAGE_ERROR, exit_code=2)
+                justifications[path] = justification
+            if args.dry_run:
+                payload = prepare_active_review_scope_amendment(
+                    root, args.phase, args.add_artifact or [], review_additions, justifications,
+                    args.expected_workflow_sha256, args.expected_state_sha256, args.reason,
+                    future_artifact_review_paths=[tuple(item) for item in future_review_additions],
+                )
+                payload["dry_run"] = True
+                payload["persisted"] = False
+            else:
+                payload = create_active_review_scope_proposal(
+                    root, args.phase, args.add_artifact or [], review_additions, justifications,
+                    args.expected_workflow_sha256, args.expected_state_sha256, args.reason,
+                    future_artifact_review_paths=[tuple(item) for item in future_review_additions],
+                )
         else:
             if isinstance(args.apply, str):
                 raise CwError("Active plan amend --apply does not accept a value", ErrorCode.USAGE_ERROR, exit_code=2)
@@ -439,7 +700,7 @@ def command_plan(
                 )
         if args.json:
             emit_json(payload)
-        else:
+        elif payload.get("amended") is True and payload.get("operation") != "ADD_PHASE_REVIEW_SCOPE":
             console.header("Plan amendment" if payload.get("dry_run") else "Plan amended")
             console.item("✓", "Validated without writes" if payload.get("dry_run") else "Plan changed safely")
             console.field("State", payload["status"])
@@ -460,12 +721,31 @@ def command_plan(
             console.field("Approval required", "YES")
             if not payload.get("dry_run"):
                 console.run("cw plan approve")
+        else:
+            console.header("Plan amendment")
+            console.field("Status", payload.get("status", "APPLIED"))
+            console.field("Project", payload.get("project", ""))
+            console.field("Phase", payload.get("phase", ""))
+            console.field("Proposal", payload.get("proposal_id", ""))
+            console.field("Proposal SHA-256", payload.get("proposal_sha256", ""))
+            console.field("Added artifacts", ", ".join(payload.get("added_artifacts", [])))
+            console.field("Added review paths", ", ".join(payload.get("added_review_paths", [])))
+            for item in payload.get("future_artifact_review_paths", []):
+                console.field("Future phase coverage", f"{item['phase_id']}: {item['path']}")
+            if payload.get("backup"):
+                console.field("Backup", payload["backup"])
+            if payload.get("completion_contract_preserved"):
+                console.field("Completion Contract", "preserved")
+            if payload.get("approval_required"):
+                console.field("Human approval required", "YES")
+            if payload.get("next_action"):
+                console.wrapped(payload["next_action"], 2)
         return 0
     project, state, workflow = context(root)
     if args.action == "show":
         return _show_plan(args, console, root, state, workflow)
     if args.action == "approve":
-        return _approve_plan(args, console, root, state, workflow)
+        return _approve_plan(args, console, root)
     if args.action == "rebaseline":
         actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
         if args.apply:
@@ -555,9 +835,15 @@ def command_plan(
         return 0
     with operation_lock(root, "plan"):
         if args.action == "rebuild":
-            if state.get("status") == WorkflowState.REVISION_REQUIRED.value or any((root / ".cw/reviews").glob("*.json")):
+            state = load_state(root)
+            if (
+                state.get("active_plan_revision") is not None
+                or state.get("active_plan_revision_sha256") is not None
+                or state.get("status") == WorkflowState.REVISION_REQUIRED.value
+                or any((root / ".cw/reviews").glob("*.json"))
+            ):
                 raise CwError(
-                    "Reviewed workflows must use an auditable plan rebaseline",
+                    "Workflows with recorded revisions or reviews must use an auditable plan amendment or rebaseline",
                     ErrorCode.PLAN_REBASELINE_REQUIRED,
                     'Run: cw plan rebaseline --goal "..." --reason "..."',
                 )
@@ -667,6 +953,179 @@ def command_repair(
     context: ContextLoader,
 ) -> int:
     root = root_resolver()
+    if getattr(args, "reconcile_protected_metadata", False):
+        if args.dispose_session or args.reopen:
+            raise CwError("Protected metadata reconciliation cannot be combined with session disposition or phase reopen", ErrorCode.USAGE_ERROR, exit_code=2)
+        modes = [
+            bool(getattr(args, "dry_run", False)), bool(getattr(args, "propose", False)),
+            bool(getattr(args, "proposal_id", None)), bool(getattr(args, "recover", False)),
+        ]
+        if sum(modes) != 1:
+            raise CwError(
+                "Protected metadata reconciliation requires exactly one of --dry-run, --propose, --proposal-id, or --recover",
+                ErrorCode.USAGE_ERROR,
+                exit_code=2,
+            )
+        if args.recover:
+            if any((args.reason, args.proposal_sha256, args.apply, args.authorize, args.yes, args.non_interactive)):
+                raise CwError("Protected metadata recovery accepts no proposal or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            recovered = recover_protected_metadata_reconciliation(root)
+            payload = {"status": "NOOP" if recovered is None else "RECOVERED", "recovery": recovered}
+        elif args.dry_run or args.propose:
+            if args.proposal_id or args.proposal_sha256 or args.apply or args.authorize or args.yes or args.non_interactive:
+                raise CwError("Protected metadata proposal creation cannot include inspection or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            if not args.reason:
+                raise CwError("Protected metadata reconciliation requires --reason", ErrorCode.USAGE_ERROR, exit_code=2)
+            payload = (
+                prepare_protected_metadata_reconciliation(root, args.reason)
+                if args.dry_run else
+                create_protected_metadata_reconciliation_proposal(root, args.reason)
+            )
+        else:
+            if args.reason:
+                raise CwError("Protected metadata proposal inspection cannot include --reason", ErrorCode.USAGE_ERROR, exit_code=2)
+            if args.apply:
+                if not args.authorize or not args.proposal_sha256:
+                    raise CwError("Protected metadata apply requires the exact --proposal-sha256 and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                view = show_protected_metadata_reconciliation_proposal(root, args.proposal_id)
+                if view["status"] != "PENDING" or view["proposal_sha256"] != args.proposal_sha256:
+                    raise CwError("Protected metadata proposal is stale or its exact SHA-256 does not match", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                if args.non_interactive:
+                    if not args.yes:
+                        raise CwError("Non-interactive protected metadata apply requires --yes and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                else:
+                    if not sys.stdin.isatty():
+                        raise CwError("Interactive authorization is unavailable; rerun with explicit --non-interactive --yes", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                    confirmation = input(f"Type the exact protected metadata proposal SHA-256 to authorize reconciliation ({args.proposal_sha256}): ").strip()
+                    if confirmation != args.proposal_sha256:
+                        raise CwError("Protected metadata reconciliation was not authorized", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                view = show_protected_metadata_reconciliation_proposal(root, args.proposal_id)
+                if view["status"] != "PENDING" or view["proposal_sha256"] != args.proposal_sha256:
+                    raise CwError("Protected metadata proposal changed before authorization", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+                grant = issue_user_authorization(
+                    action=PROTECTED_METADATA_AUTHORIZATION,
+                    resource_id=args.proposal_sha256,
+                    operation_id=args.proposal_id,
+                    actor=actor,
+                )
+                payload = apply_protected_metadata_reconciliation(
+                    root, args.proposal_id, args.proposal_sha256,
+                    OperationContext(args.proposal_id, actor, PROTECTED_METADATA_AUTHORIZATION, grant),
+                )
+            else:
+                if any((args.proposal_sha256, args.authorize, args.yes, args.non_interactive)):
+                    raise CwError("Protected metadata inspection accepts no authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+                payload = show_protected_metadata_reconciliation_proposal(root, args.proposal_id)
+        if args.json:
+            emit_json(payload)
+        else:
+            console.header("Protected metadata reconciliation")
+            console.field("Status", payload.get("status", "UNKNOWN"))
+            if payload.get("proposal_id"):
+                console.field("Proposal", payload["proposal_id"])
+            if payload.get("proposal_sha256"):
+                console.field("Proposal SHA-256", payload["proposal_sha256"])
+            if payload.get("receipt"):
+                console.field("Receipt", payload["receipt"])
+            if payload.get("backup"):
+                console.field("Backup", payload["backup"])
+            for reason in payload.get("stale_reasons", []):
+                console.item("!", reason)
+            console.wrapped(payload.get("next_action", "Inspect the exact protected metadata proposal and receipt."), 2)
+        return 0
+    if getattr(args, "dispose_session", False):
+        if args.reopen:
+            raise CwError("Session disposition cannot be combined with --reopen", ErrorCode.USAGE_ERROR, exit_code=2)
+        modes = [
+            bool(getattr(args, "dry_run", False)), bool(getattr(args, "propose", False)),
+            bool(getattr(args, "proposal_id", None)), bool(getattr(args, "recover", False)),
+        ]
+        if sum(modes) != 1:
+            raise CwError(
+                "Session disposition requires exactly one of --dry-run, --propose, --proposal-id, or --recover",
+                ErrorCode.USAGE_ERROR, exit_code=2,
+            )
+        if args.recover:
+            forbidden = (
+                args.proposal_sha256, args.apply, args.authorize, args.yes,
+                args.non_interactive,
+            )
+            if any(forbidden):
+                raise CwError("Session disposition recovery accepts no proposal or authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            recovered = recover_session_disposition_transaction(root)
+            payload = {"status": "NOOP" if recovered is None else "RECOVERED", "recovery": recovered}
+        elif args.dry_run:
+            if any((args.proposal_sha256, args.apply, args.authorize, args.yes, args.non_interactive)):
+                raise CwError("Session disposition preview accepts no authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            payload = prepare_session_disposition(root)
+        elif args.propose:
+            if any((args.proposal_sha256, args.apply, args.authorize, args.yes, args.non_interactive)):
+                raise CwError("Session disposition proposal creation accepts no authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+            payload = create_session_disposition_proposal(root)
+        else:
+            if args.apply:
+                if not args.authorize or not args.proposal_sha256:
+                    raise CwError("Session disposition apply requires the exact --proposal-sha256 and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                view = show_session_disposition_proposal(root, args.proposal_id)
+                if view["status"] != "PENDING" or view["proposal_sha256"] != args.proposal_sha256:
+                    raise CwError("Session disposition proposal is stale or its exact SHA-256 does not match", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                if args.non_interactive:
+                    if not args.yes:
+                        raise CwError("Non-interactive session disposition requires --yes and --authorize", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                else:
+                    if not sys.stdin.isatty():
+                        raise CwError("Interactive authorization is unavailable; rerun with explicit --non-interactive --yes", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                    confirmation = input(
+                        f"Type the exact session disposition proposal SHA-256 to authorize this disposition ({args.proposal_sha256}): "
+                    ).strip()
+                    if confirmation != args.proposal_sha256:
+                        raise CwError("Session disposition was not authorized", ErrorCode.AUTHORIZATION_REQUIRED, exit_code=3)
+                view = show_session_disposition_proposal(root, args.proposal_id)
+                if view["status"] != "PENDING" or view["proposal_sha256"] != args.proposal_sha256:
+                    raise CwError("Session disposition proposal changed before authorization", ErrorCode.OPERATION_CONFLICT, exit_code=4)
+                actor = Actor("local-operator", ActorOrigin.HUMAN_CLI, explicit_user_intent=True)
+                grant = issue_user_authorization(
+                    action=SESSION_DISPOSITION_AUTHORIZATION,
+                    resource_id=args.proposal_sha256,
+                    operation_id=args.proposal_id,
+                    actor=actor,
+                )
+                payload = apply_session_disposition(
+                    root, args.proposal_id, args.proposal_sha256,
+                    OperationContext(args.proposal_id, actor, SESSION_DISPOSITION_AUTHORIZATION, grant),
+                )
+            else:
+                if any((args.proposal_sha256, args.authorize, args.yes, args.non_interactive)):
+                    raise CwError("Session disposition inspection accepts no authorization options", ErrorCode.USAGE_ERROR, exit_code=2)
+                payload = show_session_disposition_proposal(root, args.proposal_id)
+        if args.json:
+            emit_json(payload)
+        else:
+            console.header("Session disposition")
+            console.field("Status", payload.get("status", "UNKNOWN"))
+            if payload.get("proposal_id"):
+                console.field("Proposal", payload["proposal_id"])
+            if payload.get("proposal_sha256"):
+                console.field("Proposal SHA-256", payload["proposal_sha256"])
+            if payload.get("receipt"):
+                console.field("Receipt", payload["receipt"])
+            if payload.get("backup"):
+                console.field("Backup", payload["backup"])
+            for reason in payload.get("stale_reasons", []):
+                console.item("!", reason)
+            console.wrapped(payload.get("next_action", "Inspect the exact session disposition result."), 2)
+        return 0
+    if any((
+        getattr(args, "dry_run", False), getattr(args, "propose", False),
+        getattr(args, "reason", None),
+        getattr(args, "proposal_id", None), getattr(args, "proposal_sha256", None),
+        getattr(args, "apply", False), getattr(args, "authorize", False),
+        getattr(args, "yes", False), getattr(args, "non_interactive", False),
+        getattr(args, "recover", False),
+    )):
+        raise CwError("Session disposition options require --dispose-session", ErrorCode.USAGE_ERROR, exit_code=2)
+    ensure_no_pending_session_disposition(root)
     reopened = None
     repair_report: dict[str, Any] = {}
     with operation_lock(root, "repair"):

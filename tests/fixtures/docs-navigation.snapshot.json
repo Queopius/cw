@@ -30,6 +30,8 @@
     "adr/0011-plan-revision-identity.md",
     "adr/0012-review-supersession.md",
     "architecture.md",
+    "architecture/content-inventory.md",
+    "architecture/quality-attributes.md",
     "assets/brand/README.md",
     "auth0-staging.md",
     "batch-execution.md",
@@ -49,6 +51,8 @@
     "llm-output.md",
     "mcp-runtime.md",
     "mcp-tool-contract.md",
+    "operations-recovery/artifact-adoption.md",
+    "operations-recovery/governed-content-references.md",
     "operations-recovery/index.md",
     "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
@@ -61,6 +65,7 @@
     "operations/plan-rebaseline-recovery.md",
     "operations/production-eap.md",
     "operations/staging-deploy.md",
+    "performance/cw-0.19.0-baseline.md",
     "plan-revisions.md",
     "planning.md",
     "platform/index.md",
@@ -75,6 +80,7 @@
     "plugin-security.md",
     "plugin-submission.md",
     "plugin-support.md",
+    "preflight.md",
     "project-layout.md",
     "project/index.md",
     "release-process.md",
@@ -123,6 +129,8 @@
     "adr/0011-plan-revision-identity.md",
     "adr/0012-review-supersession.md",
     "architecture.md",
+    "architecture/content-inventory.md",
+    "architecture/quality-attributes.md",
     "assets/brand/README.md",
     "auth0-staging.md",
     "batch-execution.md",
@@ -142,6 +150,8 @@
     "llm-output.md",
     "mcp-runtime.md",
     "mcp-tool-contract.md",
+    "operations-recovery/artifact-adoption.md",
+    "operations-recovery/governed-content-references.md",
     "operations-recovery/index.md",
     "operations-recovery/readiness-recovery.md",
     "operations/agent-runbook.md",
@@ -154,6 +164,7 @@
     "operations/plan-rebaseline-recovery.md",
     "operations/production-eap.md",
     "operations/staging-deploy.md",
+    "performance/cw-0.19.0-baseline.md",
     "plan-revisions.md",
     "planning.md",
     "platform/index.md",
@@ -168,6 +179,7 @@
     "plugin-security.md",
     "plugin-submission.md",
     "plugin-support.md",
+    "preflight.md",
     "project-layout.md",
     "project/index.md",
     "release-process.md",
@@ -229,6 +241,9 @@
           "CLI Reference": "cli-reference.md"
         },
         {
+          "Declarative Preflight": "preflight.md"
+        },
+        {
           "Agent Output Protocol": "llm-output.md"
         },
         {
@@ -266,6 +281,9 @@
           "Completion Contracts": "completion-contracts.md"
         },
         {
+          "Bounded Content Inventory (internal candidate)": "architecture/content-inventory.md"
+        },
+        {
           "Release Governance": "governance.md"
         },
         {
@@ -280,6 +298,12 @@
         },
         {
           "Readiness Recovery": "operations-recovery/readiness-recovery.md"
+        },
+        {
+          "Governed Candidate Adoption": "operations-recovery/artifact-adoption.md"
+        },
+        {
+          "Governed Content References": "operations-recovery/governed-content-references.md"
         },
         {
           "Updating": "updating.md"
@@ -431,6 +455,9 @@
             },
             {
               "Project Layout": "project-layout.md"
+            },
+            {
+              "Performance Baseline": "performance/cw-0.19.0-baseline.md"
             }
           ]
         },
@@ -459,6 +486,9 @@
         },
         {
           "Core Architecture Decisions": [
+            {
+              "Permanent Quality Policy": "architecture/quality-attributes.md"
+            },
             {
               "ADR 0001 — Multi-adapter Engine": "adr/0001-multi-adapter-engine.md"
             },

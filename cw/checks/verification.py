@@ -14,7 +14,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from cw.core.commands import command_arguments, validate_command_paths
+from cw.core.commands import (
+    command_arguments,
+    normalize_executable_search_path,
+    resolve_command_executable,
+    validate_command_paths,
+)
 from cw.core.diagnostics import redact
 from cw.core.errors import CwError, ErrorCode
 from cw.core.gates import artifact_hashes, validate_dependencies
@@ -42,7 +47,10 @@ _LARAVEL_CACHE_ENV = (
     "APP_ROUTES_CACHE", "APP_SERVICES_CACHE",
 )
 _PRIVATE_ENV = (*_LEGACY_PRIVATE_ENV, *_LARAVEL_CACHE_ENV)
+_RUSTUP_HOME_ENV = "RUSTUP_HOME"
+_CURRENT_RUNTIME_ENV = (*_PRIVATE_ENV, _RUSTUP_HOME_ENV)
 _EPHEMERAL_CACHE_PREFIXES = (".phpunit.cache", ".phpstan.cache")
+_EMPTY_EPHEMERAL_CACHE_DIRECTORIES = ("node_modules/.vite-temp",)
 _EPHEMERAL_CACHE_FILES = {
     ".phpunit.result.cache",
     "vendor/orchestra/testbench-core/laravel/bootstrap/cache/config.php",
@@ -119,7 +127,12 @@ def _safe_runtime(path: Path) -> None:
     renamed.unlink()
 
 
-def _runtime_environment(runtime: Path) -> dict[str, str]:
+def _runtime_environment(
+    runtime: Path,
+    *,
+    project_root: Path | None = None,
+    search_path: str | None = None,
+) -> dict[str, str]:
     allowed = {
         "PATH",
         "PATHEXT",
@@ -132,6 +145,27 @@ def _runtime_environment(runtime: Path) -> dict[str, str]:
         "COMSPEC",
     }
     environment = {key: value for key, value in os.environ.items() if key in allowed}
+    raw_rustup_home = os.environ.get(_RUSTUP_HOME_ENV)
+    if raw_rustup_home is None:
+        host_home = os.environ.get("HOME")
+        if not host_home:
+            try:
+                host_home = str(Path.home())
+            except RuntimeError:
+                host_home = ""
+        if host_home:
+            raw_rustup_home = str(Path(host_home) / ".rustup")
+    if raw_rustup_home:
+        rustup_home = Path(raw_rustup_home)
+        try:
+            if rustup_home.is_absolute() and not rustup_home.is_symlink() and rustup_home.is_dir():
+                environment[_RUSTUP_HOME_ENV] = str(rustup_home.resolve(strict=True))
+        except (OSError, RuntimeError):
+            pass
+    path_root = project_root if project_root is not None else Path.cwd()
+    environment["PATH"] = search_path or normalize_executable_search_path(
+        path_root, os.environ.get("PATH"),
+    )
     home = runtime / "home"
     cache = runtime / "cache"
     temporary = runtime / "tmp"
@@ -237,7 +271,7 @@ def _is_safe_ephemeral_cache_path(root: Path, path: Path, reference: str) -> boo
     recognized = reference in _EPHEMERAL_CACHE_FILES or any(
         reference == prefix or reference.startswith(prefix + "/")
         for prefix in _EPHEMERAL_CACHE_PREFIXES
-    )
+    ) or reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES
     if not recognized:
         return False
     try:
@@ -250,6 +284,13 @@ def _is_safe_ephemeral_cache_path(root: Path, path: Path, reference: str) -> boo
             return False
         candidate = candidate.parent
     metadata = path.lstat()
+    if reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES:
+        if not stat.S_ISDIR(metadata.st_mode):
+            return False
+        try:
+            return next(path.iterdir(), None) is None
+        except OSError:
+            return False
     if stat.S_ISREG(metadata.st_mode):
         return metadata.st_nlink == 1
     return stat.S_ISDIR(metadata.st_mode)
@@ -282,6 +323,36 @@ def _validate_ephemeral_cache_namespaces(root: Path) -> None:
                 "Run: cw retry",
                 details=f"Cache path: {reference}",
             )
+    for reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES:
+        namespace = root / reference
+        if not namespace.exists() and not namespace.is_symlink():
+            continue
+        if not _is_safe_ephemeral_cache_path(root, namespace, reference):
+            raise CwError(
+                "Verification cache directory is unsafe or contains unexpected files",
+                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                "Inspect the cache path, remove only confirmed transient output, then run: cw retry",
+                details=f"Cache path: {reference}",
+            )
+
+
+def _empty_ephemeral_cache_state(root: Path) -> dict[str, int | None]:
+    """Capture the safe, empty-directory state of explicitly bounded caches."""
+    state: dict[str, int | None] = {}
+    for reference in _EMPTY_EPHEMERAL_CACHE_DIRECTORIES:
+        path = root / reference
+        if not path.exists() and not path.is_symlink():
+            state[reference] = None
+            continue
+        if not _is_safe_ephemeral_cache_path(root, path, reference):
+            raise CwError(
+                "Verification cache directory is unsafe or contains unexpected files",
+                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                "Inspect the cache path, remove only confirmed transient output, then run: cw retry",
+                details=f"Cache path: {reference}",
+            )
+        state[reference] = stat.S_IMODE(path.lstat().st_mode)
+    return state
 
 
 def _project_snapshot(
@@ -357,12 +428,11 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
             completed = subprocess.run(
                 [
                     "git", "-C", str(canonical_root), "rev-parse",
-                    "--path-format=absolute", flag,
+                    "--path-format=relative", flag,
                 ],
                 cwd=canonical_root,
                 env=environment,
                 capture_output=True,
-                text=True,
                 check=True,
             )
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -370,14 +440,47 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
                 "Unable to resolve Git administrative directory",
                 ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
             ) from exc
-        value = completed.stdout.strip()
+        value = os.fsdecode(completed.stdout.rstrip(b"\r\n"))
         if not value:
             raise CwError("Git repository identity is incoherent", ErrorCode.INTEGRITY_ERROR)
         path = Path(value)
         return path.resolve() if path.is_absolute() else (canonical_root / path).resolve()
 
-    observed_root = query("--show-toplevel")
-    if os.path.normcase(str(observed_root)) != os.path.normcase(str(canonical_root)):
+    try:
+        worktree = subprocess.run(
+            [
+                "git", "-C", str(canonical_root), "rev-parse",
+                "--is-inside-work-tree",
+            ],
+            cwd=canonical_root,
+            env=environment,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise CwError(
+            "Unable to resolve Git repository identity",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    if worktree.stdout.strip() != b"true":
+        raise CwError("Git repository identity is incoherent", ErrorCode.INTEGRITY_ERROR)
+    try:
+        prefix = subprocess.run(
+            ["git", "-C", str(canonical_root), "rev-parse", "--show-prefix"],
+            cwd=canonical_root,
+            env=environment,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise CwError(
+            "Unable to resolve Git repository identity",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    # Git emits a path prefix relative to the worktree root. An empty prefix
+    # proves that the supplied root itself is the worktree root without
+    # decoding and comparing an absolute Unicode path on Windows.
+    if prefix.stdout.rstrip(b"\r\n"):
         raise CwError("Git repository identity is incoherent", ErrorCode.INTEGRITY_ERROR)
     paths = [query("--git-dir"), query("--git-common-dir")]
     snap: dict[str, tuple[str, int, str | None]] = {}
@@ -392,6 +495,94 @@ def _git_metadata_snapshot(root: Path) -> dict[str, tuple[str, int, str | None]]
             kind = "symlink" if stat.S_ISLNK(meta.st_mode) else "directory" if stat.S_ISDIR(meta.st_mode) else "file" if stat.S_ISREG(meta.st_mode) else "special"
             snap[f"{base}:{rel}"] = (kind, stat.S_IMODE(meta.st_mode), sha256_file(path) if kind == "file" else None)
     return snap
+
+
+def _namespace_directory_metadata(path: Path) -> os.stat_result:
+    try:
+        metadata = path.lstat()
+    except OSError as exc:
+        raise CwError(
+            "Verification runtime namespace is unavailable",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    is_junction = getattr(path, "is_junction", lambda: False)()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    is_reparse_point = bool(
+        getattr(metadata, "st_file_attributes", 0) & reparse_flag
+    )
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or stat.S_ISLNK(metadata.st_mode)
+        or is_junction
+        or is_reparse_point
+    ):
+        raise CwError(
+            "Verification runtime namespace is unsafe",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
+    return metadata
+
+
+def _diagnostic_temp_parent(root: Path) -> Path:
+    """Resolve the host temp parent and reject project-controlled locations."""
+    try:
+        canonical_root = root.resolve(strict=True)
+        parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise CwError(
+            "Verification diagnostic temp parent is unavailable",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        ) from exc
+    if not parent.is_dir():
+        raise CwError(
+            "Verification diagnostic temp parent is unsafe",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
+    try:
+        parent.relative_to(canonical_root)
+    except ValueError:
+        return parent
+    raise CwError(
+        "Verification diagnostic temp parent is inside the project",
+        ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+    )
+
+
+def _restore_namespace_timestamps(path: Path, original: os.stat_result) -> None:
+    """Restore a namespace directory only while its filesystem identity holds."""
+    metadata = _namespace_directory_metadata(path)
+    if (metadata.st_dev, metadata.st_ino) != (original.st_dev, original.st_ino):
+        raise CwError(
+            "Verification runtime namespace identity changed",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
+    times = (original.st_atime_ns, original.st_mtime_ns)
+    try:
+        try:
+            os.utime(path, ns=times, follow_symlinks=False)
+        except NotImplementedError:
+            # Some Windows/filesystem combinations cannot request no-follow
+            # utime. Recheck the same directory identity and reject links,
+            # junctions and other reparse points before the portable fallback.
+            metadata = _namespace_directory_metadata(path)
+            if (metadata.st_dev, metadata.st_ino) != (original.st_dev, original.st_ino):
+                raise CwError(
+                    "Verification runtime namespace identity changed",
+                    ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+                )
+            os.utime(path, ns=times)
+    except OSError as exc:
+        raise CwError(
+            "Verification runtime namespace timestamps could not be restored",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+            details=redact(str(exc)),
+        ) from exc
+    metadata = _namespace_directory_metadata(path)
+    if (metadata.st_dev, metadata.st_ino) != (original.st_dev, original.st_ino):
+        raise CwError(
+            "Verification runtime namespace identity changed",
+            ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
+        )
 
 
 def _completion_digest(workflow: Workflow) -> str | None:
@@ -476,11 +667,13 @@ def private_runtime_directory(root: Path, namespace: str):
     initialized = (root / ".cw").is_dir() and not (root / ".cw").is_symlink()
     base = root / ".cw/runtime" if initialized else root / ".cw-adapter-runtime"
     paths = (root, *( (root / ".cw",) if initialized else () ), base, base / namespace)
-    original = {
-        path: (path.stat().st_atime_ns, path.stat().st_mtime_ns)
-        for path in paths
-        if path.exists()
-    }
+    original: dict[Path, os.stat_result] = {}
+    for path in paths:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        original[path] = _namespace_directory_metadata(path)
     parent = _runtime_parent(root, namespace, allow_uninitialized=True)
     runtime = Path(tempfile.mkdtemp(prefix=f"cw-{namespace}-", dir=parent))
     primary_error: BaseException | None = None
@@ -495,26 +688,19 @@ def private_runtime_directory(root: Path, namespace: str):
         cleanup_error: CwError | None = None
         try:
             _cleanup_runtime(runtime)
-            try:
-                parent.rmdir()
-            except OSError:
-                pass
+            if parent not in original:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
             for path in reversed(paths):
                 if path not in original:
                     try:
                         path.rmdir()
                     except OSError:
                         pass
-                elif path.exists():
-                    try:
-                        os.utime(path, ns=original[path], follow_symlinks=False)
-                    except NotImplementedError:
-                        if path.is_symlink():
-                            raise CwError(
-                                "Verification runtime namespace is unsafe",
-                                ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR,
-                            )
-                        os.utime(path, ns=original[path])
+                else:
+                    _restore_namespace_timestamps(path, original[path])
         except OSError as exc:
             cleanup_error = CwError(
                 "Verification runtime namespace cleanup failed",
@@ -687,7 +873,9 @@ def validate_verification_receipt(
         or runtime.get("private") is not True
         or runtime.get("cache_isolated") is not True
         or runtime.get("environment")
-        not in (list(_LEGACY_PRIVATE_ENV), list(_PRIVATE_ENV))
+        not in (
+            list(_LEGACY_PRIVATE_ENV), list(_PRIVATE_ENV), list(_CURRENT_RUNTIME_ENV),
+        )
     ):
         raise CwError(
             "Verification receipt preflight is invalid", ErrorCode.INTEGRITY_ERROR
@@ -753,13 +941,30 @@ class VerificationExecutor:
         result = ValidationResult(passed=False)
         runtime: Path | None = None
         commands: list[dict[str, Any]] = []
+        ephemeral_cache_changes: list[str] = []
         stage = "preflight"
         try:
+            stage = "command_preflight"
+            search_path = normalize_executable_search_path(root, os.environ.get("PATH"))
+            prepared_commands: list[tuple[Any, list[str], Path]] = []
+            for command in phase.required_commands:
+                argv = command_arguments(command.command)
+                validate_command_paths(root, argv)
+                executable = resolve_command_executable(root, argv[0], path=search_path)
+                prepared_commands.append((command, argv, executable))
+            result.checks.append({
+                "name": "Verification executables",
+                "status": "passed",
+                "count": len(prepared_commands),
+            })
+
             # These snapshots are part of the verification preflight.  Keep
             # them inside the classified boundary so platform filesystem or
             # Git failures cannot escape as an unstructured CLI internal error.
+            stage = "preflight"
             state_sha = sha256_file(root / ".cw/state.json")
             _validate_ephemeral_cache_namespaces(root)
+            cache_before = _empty_ephemeral_cache_state(root)
             project_before = _project_snapshot(root, phase.artifacts)
             artifacts_before = artifact_hashes(root, phase.artifacts)
             git_before = _git_metadata_snapshot(root)
@@ -779,15 +984,15 @@ class VerificationExecutor:
             )
             os.chmod(runtime, 0o700)
             _safe_runtime(runtime)
-            environment = _runtime_environment(runtime)
+            environment = _runtime_environment(
+                runtime, project_root=root, search_path=search_path,
+            )
             runtime_id = "vrt-" + sha256_bytes(secrets.token_bytes(32)).removeprefix(
                 "sha256:"
             )
             stage = "commands"
-            for index, command in enumerate(phase.required_commands):
+            for index, (command, argv, executable) in enumerate(prepared_commands):
                 timeout = command.timeout_seconds or workflow.command_timeout
-                argv = command_arguments(command.command)
-                validate_command_paths(root, argv)
                 sink = current_event_sink()
                 if sink is not None:
                     sink(
@@ -801,7 +1006,8 @@ class VerificationExecutor:
                 started = time.monotonic()
                 try:
                     process = subprocess.Popen(
-                        argv,
+                        [argv[0], *argv[1:]],
+                        executable=str(executable),
                         cwd=root,
                         shell=False,
                         text=True,
@@ -880,6 +1086,29 @@ class VerificationExecutor:
             stage = "integrity"
             validate_dependencies(root, workflow, phase)
             _validate_ephemeral_cache_namespaces(root)
+            cache_after = _empty_ephemeral_cache_state(root)
+            for reference, before_mode in cache_before.items():
+                after_mode = cache_after.get(reference)
+                if before_mode == after_mode:
+                    continue
+                if before_mode is None and after_mode is not None:
+                    change = "created_empty_directory"
+                elif before_mode is not None and after_mode is None:
+                    change = "removed_empty_directory"
+                else:
+                    raise CwError(
+                        "Verification cache directory metadata changed unexpectedly",
+                        ErrorCode.VERIFICATION_COMMAND_FAILED,
+                        "Restore the cache directory permissions and rerun verification.",
+                        details=f"Cache path: {reference}",
+                    )
+                ephemeral_cache_changes.append(f"ephemeral_cache_change:{reference}:{change}")
+            result.checks.append({
+                "name": "Bounded ephemeral cache policy",
+                "status": "passed",
+                "policy": "bounded_ephemeral_cache_policy:v1",
+                "changes": list(ephemeral_cache_changes),
+            })
             artifacts_after = artifact_hashes(root, phase.artifacts)
             project_after = _project_snapshot(root, phase.artifacts)
             project_changes = _snapshot_changes(project_before, project_after)
@@ -926,6 +1155,7 @@ class VerificationExecutor:
                 "preflight": {
                     "status": "PASSED",
                     "checks": [
+                        "command_executable_resolution",
                         "type",
                         "owner",
                         "symlink",
@@ -935,13 +1165,18 @@ class VerificationExecutor:
                         "rename",
                         "delete",
                         "containment",
+                        "bounded_ephemeral_cache_policy:v1",
+                        *ephemeral_cache_changes,
                     ],
                 },
                 "runtime": {
                     "id": runtime_id,
                     "private": True,
                     "cache_isolated": True,
-                    "environment": list(_PRIVATE_ENV),
+                    "environment": [
+                        *list(_PRIVATE_ENV),
+                        *([_RUSTUP_HOME_ENV] if _RUSTUP_HOME_ENV in environment else []),
+                    ],
                 },
                 "result": "PASSED",
             }
@@ -1014,20 +1249,41 @@ def doctor_verification_runtime(root: Path) -> list[dict[str, Any]]:
     runtime: Path | None = None
     checks: list[dict[str, Any]] = []
     namespaces = (root / ".cw", root / ".cw/runtime", root / ".cw/runtime/verification")
-    namespace_state = {
-        path: (path.exists(), path.stat().st_atime_ns, path.stat().st_mtime_ns)
-        for path in namespaces
-        if path.exists()
-    }
+    namespace_state: dict[Path, os.stat_result | None] = {}
+    namespace_snapshot_complete = False
     try:
+        for path in namespaces:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                namespace_state[path] = None
+                continue
+            namespace_state[path] = _namespace_directory_metadata(path)
+        namespace_snapshot_complete = True
+        missing_namespaces = [
+            path.relative_to(root).as_posix()
+            for path, metadata in namespace_state.items()
+            if metadata is None
+        ]
+        checks.append(
+            {
+                "name": "Verification runtime namespace",
+                "status": "unknown" if missing_namespaces else "pass",
+                "detail": (
+                    "not provisioned; diagnostic did not create project directories"
+                    if missing_namespaces
+                    else "existing directory chain; no symlinks or reparse points observed"
+                ),
+            }
+        )
         runtime = Path(
             tempfile.mkdtemp(
-                prefix="cw-verification-doctor-", dir=_runtime_parent(root)
+                prefix="cw-verification-doctor-", dir=_diagnostic_temp_parent(root)
             )
         )
         os.chmod(runtime, 0o700)
         _safe_runtime(runtime)
-        environment = _runtime_environment(runtime)
+        environment = _runtime_environment(runtime, project_root=root)
         checks.extend(
             [
                 {
@@ -1062,7 +1318,11 @@ def doctor_verification_runtime(root: Path) -> list[dict[str, Any]]:
     except (CwError, OSError) as exc:
         checks.append(
             {
-                "name": "Verification runtime",
+                "name": (
+                    "Verification runtime"
+                    if namespace_snapshot_complete
+                    else "Verification runtime namespace"
+                ),
                 "status": "error",
                 "detail": redact(str(exc)),
             }
@@ -1087,13 +1347,43 @@ def doctor_verification_runtime(root: Path) -> list[dict[str, Any]]:
                         "detail": "removed",
                     }
                 )
-        for path in reversed(namespaces):
-            existed = namespace_state.get(path)
-            if existed is None:
+        namespace_changes: list[str] = []
+        if namespace_snapshot_complete:
+            for path, original in namespace_state.items():
                 try:
-                    path.rmdir()
+                    current = path.lstat()
+                except FileNotFoundError:
+                    if original is not None:
+                        namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
                 except OSError:
-                    pass
-            elif path.exists():
-                os.utime(path, ns=(existed[1], existed[2]), follow_symlinks=False)
+                    namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
+                if original is None:
+                    namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
+                try:
+                    current = _namespace_directory_metadata(path)
+                except CwError:
+                    namespace_changes.append(path.relative_to(root).as_posix())
+                    continue
+                if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+                    namespace_changes.append(path.relative_to(root).as_posix())
+        if namespace_changes:
+            checks.append(
+                {
+                    "name": "Verification runtime namespace stability",
+                    "status": "error",
+                    "detail": "identity or presence changed during diagnostic: "
+                    + ", ".join(namespace_changes),
+                }
+            )
+        elif namespace_snapshot_complete:
+            checks.append(
+                {
+                    "name": "Verification runtime namespace stability",
+                    "status": "pass",
+                    "detail": "project namespace remained unchanged",
+                }
+            )
     return checks

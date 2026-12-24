@@ -1,0 +1,2231 @@
+{
+  "baseline_commit": "1c49ff44aaea9c160589c0d6c6645d013d991d38",
+  "branch": "codex/cw-0.19.1-c1-5-6-b-content-classification",
+  "environment": {
+    "host_cache_flushed": false,
+    "platform": "Linux-6.8.0-149-generic-x86_64-with-glibc2.35",
+    "python": "3.10.12 (main, Dec  2 2026, 15:13:05) [GCC 11.4.0]"
+  },
+  "executed_source_sha256": {
+    "cw/core/content_inventory.py": "32da0ada0791b26a3f2d0e60d438eef44f016e9d908f009f9f7a4384e3d13421",
+    "scripts/measure_content_inventory.py": "0af24f066328efb519c207105c5fc0639bec85090eaaea0762f428b838b60133"
+  },
+  "measured_at_utc": "2026-12-20T20:25:16+00:00",
+  "method": "Raw output from scripts/measure_content_inventory.py --runs 3 after adding the optional streaming file-digest callback. Six fixtures, eighteen worker runs. Cargo adapter is not measured. No system cache flush.",
+  "results": {
+    "descendants_expected": 0,
+    "measurement_scope": "single inventory worker; parent fixture creation and PSS sampler reported separately",
+    "parent_process_included_in_worker_memory": false,
+    "reports": [
+      {
+        "capacity_preflight": "preflight free_bytes=42686001152 available_inodes=26509072 available_memory_bytes=6100897792",
+        "depth_max": 1,
+        "directory_count": 0,
+        "engine_temporary_storage_bytes": 0,
+        "file_count": 100,
+        "fixture_creation_seconds": 0.0034616959746927023,
+        "invocations_of_ai": 0,
+        "payload_bytes": 12800,
+        "runs": [
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 12800,
+                "bytes_read": 12800,
+                "directory_count": 0,
+                "entry_count": 100,
+                "file_count": 100,
+                "max_directory_entries_seen": 100,
+                "max_pending_name_weight_bytes": 27100
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 670368,
+                  "mode": 509,
+                  "sha256": "237097afeef54394c61114c429372d0f981eca3db2e7470325283a8d9aa9da0d"
+                },
+                "reference": "scale-fixture",
+                "sha256": "96e4edf718e3da3703e8f30df56be212d4cd1891026ce0c35282b89971fcc750"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 1869707,
+              "read_bytes": 0,
+              "syscr": 267,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.08288912498392165,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 11974656,
+            "pss_sample_count": 4,
+            "repeat_index": 1,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20508672,
+            "rss_sample_count": 4,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.00417430299999999,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 20779008,
+              "system_cpu_seconds": 0.009054999999999999,
+              "user_cpu_seconds": 0.060369,
+              "wall_seconds": 0.004175422014668584
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 12800,
+                "bytes_read": 12800,
+                "directory_count": 0,
+                "entry_count": 100,
+                "file_count": 100,
+                "max_directory_entries_seen": 100,
+                "max_pending_name_weight_bytes": 27100
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 670368,
+                  "mode": 509,
+                  "sha256": "237097afeef54394c61114c429372d0f981eca3db2e7470325283a8d9aa9da0d"
+                },
+                "reference": "scale-fixture",
+                "sha256": "96e4edf718e3da3703e8f30df56be212d4cd1891026ce0c35282b89971fcc750"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 1845633,
+              "read_bytes": 0,
+              "syscr": 261,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.08273926499532536,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 11741184,
+            "pss_sample_count": 4,
+            "repeat_index": 2,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20258816,
+            "rss_sample_count": 4,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.004283050999999996,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 20787200,
+              "system_cpu_seconds": 0.01407,
+              "user_cpu_seconds": 0.053468999999999996,
+              "wall_seconds": 0.0044236090034246445
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 12800,
+                "bytes_read": 12800,
+                "directory_count": 0,
+                "entry_count": 100,
+                "file_count": 100,
+                "max_directory_entries_seen": 100,
+                "max_pending_name_weight_bytes": 27100
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 670368,
+                  "mode": 509,
+                  "sha256": "237097afeef54394c61114c429372d0f981eca3db2e7470325283a8d9aa9da0d"
+                },
+                "reference": "scale-fixture",
+                "sha256": "96e4edf718e3da3703e8f30df56be212d4cd1891026ce0c35282b89971fcc750"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 1882507,
+              "read_bytes": 0,
+              "syscr": 467,
+              "syscw": 1,
+              "wchar": 1967,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.08284263999667019,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12205056,
+            "pss_sample_count": 4,
+            "repeat_index": 3,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20815872,
+            "rss_sample_count": 4,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.004088471000000003,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 20652032,
+              "system_cpu_seconds": 0.0060209999999999994,
+              "user_cpu_seconds": 0.056199,
+              "wall_seconds": 0.004089819034561515
+            }
+          }
+        ],
+        "scenario": "many-small-100",
+        "status": "MEASURED"
+      },
+      {
+        "capacity_preflight": "preflight free_bytes=42685587456 available_inodes=26508971 available_memory_bytes=6074634240",
+        "depth_max": 1,
+        "directory_count": 0,
+        "engine_temporary_storage_bytes": 0,
+        "file_count": 1000,
+        "fixture_creation_seconds": 0.031927881005685776,
+        "invocations_of_ai": 0,
+        "payload_bytes": 128000,
+        "runs": [
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 128000,
+                "bytes_read": 128000,
+                "directory_count": 0,
+                "entry_count": 1000,
+                "file_count": 1000,
+                "max_directory_entries_seen": 1000,
+                "max_pending_name_weight_bytes": 271000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 670728,
+                  "mode": 509,
+                  "sha256": "f31004bb1f6220ace2edf21c7157a24206f03220160e65370c7db51414a0cdf2"
+                },
+                "reference": "scale-fixture",
+                "sha256": "6811d6f443d9ae468ca47a976a6d330a0563fee924a05986a73f798384974670"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 1950219,
+              "read_bytes": 0,
+              "syscr": 1525,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.10289545904379338,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12254208,
+            "pss_sample_count": 5,
+            "repeat_index": 1,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20865024,
+            "rss_sample_count": 5,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.036930689999999995,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 20779008,
+              "system_cpu_seconds": 0.011033999999999999,
+              "user_cpu_seconds": 0.082258,
+              "wall_seconds": 0.036932604969479144
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 128000,
+                "bytes_read": 128000,
+                "directory_count": 0,
+                "entry_count": 1000,
+                "file_count": 1000,
+                "max_directory_entries_seen": 1000,
+                "max_pending_name_weight_bytes": 271000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 670728,
+                  "mode": 509,
+                  "sha256": "f31004bb1f6220ace2edf21c7157a24206f03220160e65370c7db51414a0cdf2"
+                },
+                "reference": "scale-fixture",
+                "sha256": "6811d6f443d9ae468ca47a976a6d330a0563fee924a05986a73f798384974670"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 1971979,
+              "read_bytes": 0,
+              "syscr": 1865,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.12368644098751247,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12263424,
+            "pss_sample_count": 6,
+            "repeat_index": 2,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20942848,
+            "rss_sample_count": 6,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.039130212,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 20914176,
+              "system_cpu_seconds": 0.018657,
+              "user_cpu_seconds": 0.083465,
+              "wall_seconds": 0.04192377597792074
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 128000,
+                "bytes_read": 128000,
+                "directory_count": 0,
+                "entry_count": 1000,
+                "file_count": 1000,
+                "max_directory_entries_seen": 1000,
+                "max_pending_name_weight_bytes": 271000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 670728,
+                  "mode": 509,
+                  "sha256": "f31004bb1f6220ace2edf21c7157a24206f03220160e65370c7db51414a0cdf2"
+                },
+                "reference": "scale-fixture",
+                "sha256": "6811d6f443d9ae468ca47a976a6d330a0563fee924a05986a73f798384974670"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 1965067,
+              "read_bytes": 0,
+              "syscr": 1757,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.12387326802127063,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12264448,
+            "pss_sample_count": 6,
+            "repeat_index": 3,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20865024,
+            "rss_sample_count": 6,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.03847002499999999,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 20787200,
+              "system_cpu_seconds": 0.019548,
+              "user_cpu_seconds": 0.084368,
+              "wall_seconds": 0.04170042899204418
+            }
+          }
+        ],
+        "scenario": "many-small-1000",
+        "status": "MEASURED"
+      },
+      {
+        "capacity_preflight": "preflight free_bytes=42681450496 available_inodes=26507970 available_memory_bytes=6040670208",
+        "depth_max": 1,
+        "directory_count": 0,
+        "engine_temporary_storage_bytes": 0,
+        "file_count": 10000,
+        "fixture_creation_seconds": 0.34628841700032353,
+        "invocations_of_ai": 0,
+        "payload_bytes": 1280000,
+        "runs": [
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 1280000,
+                "bytes_read": 1280000,
+                "directory_count": 0,
+                "entry_count": 10000,
+                "file_count": 10000,
+                "max_directory_entries_seen": 10000,
+                "max_pending_name_weight_bytes": 2710000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 671744,
+                  "mode": 509,
+                  "sha256": "8a40a59da4f12a5f529008337d2d6f443e75cb8f82608c731715c348ea0427d4"
+                },
+                "reference": "scale-fixture",
+                "sha256": "e63121c376881fb5633261fa479d76d8c83eb264c94715a26ecee09b715356f4"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 3149707,
+              "read_bytes": 0,
+              "syscr": 20267,
+              "syscw": 1,
+              "wchar": 1963,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.47451176203321666,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 13044736,
+            "pss_sample_count": 23,
+            "repeat_index": 1,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 21737472,
+            "rss_sample_count": 23,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.39000359,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 21569536,
+              "system_cpu_seconds": 0.074,
+              "user_cpu_seconds": 0.37200099999999997,
+              "wall_seconds": 0.39102097699651495
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 1280000,
+                "bytes_read": 1280000,
+                "directory_count": 0,
+                "entry_count": 10000,
+                "file_count": 10000,
+                "max_directory_entries_seen": 10000,
+                "max_pending_name_weight_bytes": 2710000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 671744,
+                  "mode": 509,
+                  "sha256": "8a40a59da4f12a5f529008337d2d6f443e75cb8f82608c731715c348ea0427d4"
+                },
+                "reference": "scale-fixture",
+                "sha256": "e63121c376881fb5633261fa479d76d8c83eb264c94715a26ecee09b715356f4"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 3116427,
+              "read_bytes": 0,
+              "syscr": 19747,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.4353296430199407,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12949504,
+            "pss_sample_count": 21,
+            "repeat_index": 2,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 21573632,
+            "rss_sample_count": 21,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.359883276,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 21336064,
+              "system_cpu_seconds": 0.06887599999999999,
+              "user_cpu_seconds": 0.35236599999999996,
+              "wall_seconds": 0.3618452619994059
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 1280000,
+                "bytes_read": 1280000,
+                "directory_count": 0,
+                "entry_count": 10000,
+                "file_count": 10000,
+                "max_directory_entries_seen": 10000,
+                "max_pending_name_weight_bytes": 2710000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 671744,
+                  "mode": 509,
+                  "sha256": "8a40a59da4f12a5f529008337d2d6f443e75cb8f82608c731715c348ea0427d4"
+                },
+                "reference": "scale-fixture",
+                "sha256": "e63121c376881fb5633261fa479d76d8c83eb264c94715a26ecee09b715356f4"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 3149707,
+              "read_bytes": 0,
+              "syscr": 20267,
+              "syscw": 1,
+              "wchar": 1976,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.4544511940330267,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12975104,
+            "pss_sample_count": 22,
+            "repeat_index": 3,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 21643264,
+            "rss_sample_count": 22,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.36266023599999997,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 21442560,
+              "system_cpu_seconds": 0.053071999999999994,
+              "user_cpu_seconds": 0.372512,
+              "wall_seconds": 0.36349145299755037
+            }
+          }
+        ],
+        "scenario": "many-small-10000",
+        "status": "MEASURED"
+      },
+      {
+        "capacity_preflight": "preflight free_bytes=42640105472 available_inodes=26497969 available_memory_bytes=6059683840",
+        "depth_max": 1,
+        "directory_count": 0,
+        "engine_temporary_storage_bytes": 0,
+        "file_count": 21070,
+        "fixture_creation_seconds": 0.7976893199956976,
+        "invocations_of_ai": 0,
+        "payload_bytes": 2696960,
+        "runs": [
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 2696960,
+                "bytes_read": 2696960,
+                "directory_count": 0,
+                "entry_count": 21070,
+                "file_count": 21070,
+                "max_directory_entries_seen": 21070,
+                "max_pending_name_weight_bytes": 5709970
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 681745,
+                  "mode": 509,
+                  "sha256": "63cda61a841b6ab4df7d21307dacde91aad7254b35d5eb52bb2becc81cdef08f"
+                },
+                "reference": "scale-fixture",
+                "sha256": "154d95e58398f158c2e7e33d8760fce0449114f2a1ddb4515765566430bffcbb"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 4566667,
+              "read_bytes": 0,
+              "syscr": 42407,
+              "syscw": 1,
+              "wchar": 1962,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.93615475500701,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 13805568,
+            "pss_sample_count": 45,
+            "repeat_index": 1,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 22515712,
+            "rss_sample_count": 45,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.8413562569999999,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 22220800,
+              "system_cpu_seconds": 0.155885,
+              "user_cpu_seconds": 0.747451,
+              "wall_seconds": 0.8463865949888714
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 2696960,
+                "bytes_read": 2696960,
+                "directory_count": 0,
+                "entry_count": 21070,
+                "file_count": 21070,
+                "max_directory_entries_seen": 21070,
+                "max_pending_name_weight_bytes": 5709970
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 681745,
+                  "mode": 509,
+                  "sha256": "63cda61a841b6ab4df7d21307dacde91aad7254b35d5eb52bb2becc81cdef08f"
+                },
+                "reference": "scale-fixture",
+                "sha256": "154d95e58398f158c2e7e33d8760fce0449114f2a1ddb4515765566430bffcbb"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 4566667,
+              "read_bytes": 0,
+              "syscr": 42407,
+              "syscw": 1,
+              "wchar": 1955,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.8449879799736664,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 13874176,
+            "pss_sample_count": 41,
+            "repeat_index": 2,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 22470656,
+            "rss_sample_count": 41,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.764280297,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 22224896,
+              "system_cpu_seconds": 0.113101,
+              "user_cpu_seconds": 0.709638,
+              "wall_seconds": 0.7648307870258577
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 2696960,
+                "bytes_read": 2696960,
+                "directory_count": 0,
+                "entry_count": 21070,
+                "file_count": 21070,
+                "max_directory_entries_seen": 21070,
+                "max_pending_name_weight_bytes": 5709970
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 681745,
+                  "mode": 509,
+                  "sha256": "63cda61a841b6ab4df7d21307dacde91aad7254b35d5eb52bb2becc81cdef08f"
+                },
+                "reference": "scale-fixture",
+                "sha256": "154d95e58398f158c2e7e33d8760fce0449114f2a1ddb4515765566430bffcbb"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 4553995,
+              "read_bytes": 0,
+              "syscr": 42209,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.8747346840100363,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 13794304,
+            "pss_sample_count": 42,
+            "repeat_index": 3,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 22450176,
+            "rss_sample_count": 42,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.798774484,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 22224896,
+              "system_cpu_seconds": 0.10301099999999999,
+              "user_cpu_seconds": 0.75508,
+              "wall_seconds": 0.7988144810078666
+            }
+          }
+        ],
+        "scenario": "many-small-21070",
+        "status": "MEASURED"
+      },
+      {
+        "capacity_preflight": "preflight free_bytes=42552938496 available_inodes=26476898 available_memory_bytes=6006521856",
+        "depth_max": 1,
+        "directory_count": 0,
+        "engine_temporary_storage_bytes": 0,
+        "file_count": 100000,
+        "fixture_creation_seconds": 3.843104041996412,
+        "invocations_of_ai": 0,
+        "payload_bytes": 12800000,
+        "runs": [
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 12800000,
+                "bytes_read": 12800000,
+                "directory_count": 0,
+                "entry_count": 100000,
+                "file_count": 100000,
+                "max_directory_entries_seen": 100000,
+                "max_pending_name_weight_bytes": 27100000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 786433,
+                  "mode": 509,
+                  "sha256": "2ebd423772ffb002102d1f2b731f6e84a1b5cca6109d36236aecb660d907cfed"
+                },
+                "reference": "scale-fixture",
+                "sha256": "46feff900fb6e3f7e6319dad8fd2c59bb697df03e4d9681e45d63b72fecc719c"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 14669707,
+              "read_bytes": 24576,
+              "syscr": 200267,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 5.850009706977289,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 19700736,
+            "pss_sample_count": 280,
+            "repeat_index": 1,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 28372992,
+            "rss_sample_count": 280,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 5.716502932,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 28643328,
+              "system_cpu_seconds": 0.889859,
+              "user_cpu_seconds": 4.918224,
+              "wall_seconds": 5.722745435021352
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 12800000,
+                "bytes_read": 12800000,
+                "directory_count": 0,
+                "entry_count": 100000,
+                "file_count": 100000,
+                "max_directory_entries_seen": 100000,
+                "max_pending_name_weight_bytes": 27100000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 786433,
+                  "mode": 509,
+                  "sha256": "2ebd423772ffb002102d1f2b731f6e84a1b5cca6109d36236aecb660d907cfed"
+                },
+                "reference": "scale-fixture",
+                "sha256": "46feff900fb6e3f7e6319dad8fd2c59bb697df03e4d9681e45d63b72fecc719c"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 14669707,
+              "read_bytes": 90112,
+              "syscr": 200267,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 5.721357959962916,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 19778560,
+            "pss_sample_count": 273,
+            "repeat_index": 2,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 28364800,
+            "rss_sample_count": 273,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 5.578584214999999,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 28110848,
+              "system_cpu_seconds": 0.803987,
+              "user_cpu_seconds": 4.876926,
+              "wall_seconds": 5.578981907980051
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 12800000,
+                "bytes_read": 12800000,
+                "directory_count": 0,
+                "entry_count": 100000,
+                "file_count": 100000,
+                "max_directory_entries_seen": 100000,
+                "max_pending_name_weight_bytes": 27100000
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 786433,
+                  "mode": 509,
+                  "sha256": "2ebd423772ffb002102d1f2b731f6e84a1b5cca6109d36236aecb660d907cfed"
+                },
+                "reference": "scale-fixture",
+                "sha256": "46feff900fb6e3f7e6319dad8fd2c59bb697df03e4d9681e45d63b72fecc719c"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 14643339,
+              "read_bytes": 0,
+              "syscr": 199855,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 4.086244972015265,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 19755008,
+            "pss_sample_count": 196,
+            "repeat_index": 3,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 28274688,
+            "rss_sample_count": 196,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 4.008308556999999,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 28516352,
+              "system_cpu_seconds": 0.589978,
+              "user_cpu_seconds": 3.48487,
+              "wall_seconds": 4.008535781002138
+            }
+          }
+        ],
+        "scenario": "many-small-100000",
+        "status": "MEASURED"
+      },
+      {
+        "depth_max": 1,
+        "directory_count": 0,
+        "engine_temporary_storage_bytes": 0,
+        "file_count": 8,
+        "fixture_creation_seconds": 0.7960989769781008,
+        "invocations_of_ai": 0,
+        "payload_bytes": 67108864,
+        "runs": [
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 67108864,
+                "bytes_read": 67108864,
+                "directory_count": 0,
+                "entry_count": 8,
+                "file_count": 8,
+                "max_directory_entries_seen": 8,
+                "max_pending_name_weight_bytes": 2144
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 917506,
+                  "mode": 509,
+                  "sha256": "8178c07d0110f4821cff160974279148a3f2eb337aecee403c9ed533d06eb142"
+                },
+                "reference": "scale-fixture",
+                "sha256": "b44b0850818bc74d437a8ec82ce77b92579a53106aa8cb640185df0916904a3d"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 67667851,
+              "read_bytes": 0,
+              "syscr": 1278,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.2478456610115245,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12268544,
+            "pss_sample_count": 12,
+            "repeat_index": 1,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20901888,
+            "rss_sample_count": 12,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.16752400099999998,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 38105088,
+              "system_cpu_seconds": 0.022980999999999998,
+              "user_cpu_seconds": 0.207835,
+              "wall_seconds": 0.16754197201225907
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 67108864,
+                "bytes_read": 67108864,
+                "directory_count": 0,
+                "entry_count": 8,
+                "file_count": 8,
+                "max_directory_entries_seen": 8,
+                "max_pending_name_weight_bytes": 2144
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 917506,
+                  "mode": 509,
+                  "sha256": "8178c07d0110f4821cff160974279148a3f2eb337aecee403c9ed533d06eb142"
+                },
+                "reference": "scale-fixture",
+                "sha256": "b44b0850818bc74d437a8ec82ce77b92579a53106aa8cb640185df0916904a3d"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 66029451,
+              "read_bytes": 0,
+              "syscr": 1253,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.25061529100639746,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12283904,
+            "pss_sample_count": 12,
+            "repeat_index": 2,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20930560,
+            "rss_sample_count": 12,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.1680589,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 38105088,
+              "system_cpu_seconds": 0.01295,
+              "user_cpu_seconds": 0.22415,
+              "wall_seconds": 0.16806209599599242
+            }
+          },
+          {
+            "cache_condition": "fixture-created-before-run; no cache flush; OS page-cache residency not directly measured",
+            "evidence": {
+              "authenticity": "NOT_ASSESSED",
+              "authority_effect": "none",
+              "comparison": {
+                "additional_count": null,
+                "missing_count": null,
+                "modified_count": null,
+                "root_matches": null,
+                "sample_limit": 64,
+                "samples": {
+                  "additional": [],
+                  "missing": [],
+                  "modified": []
+                },
+                "status": "NOT_REQUESTED"
+              },
+              "complete": true,
+              "coverage": {
+                "cross_device_entries": "REJECTED",
+                "hardlinks": "REJECTED",
+                "lexical_subtree": "COMPLETE_OBSERVED",
+                "same_device_mounts": "NOT_ASSESSED",
+                "special_entries": "REJECTED",
+                "symlinks": "REJECTED"
+              },
+              "dependency_closure": "NOT_ASSESSED",
+              "errors": {
+                "count": 0,
+                "samples": []
+              },
+              "limits": {
+                "max_depth": 128,
+                "max_difference_samples": 64,
+                "max_directory_entries": 100000,
+                "max_entries": 100000,
+                "max_file_bytes": 1073741824,
+                "max_pending_name_weight_bytes": 67108864,
+                "max_total_bytes": 17179869184
+              },
+              "limits_reached": [],
+              "observed": {
+                "bytes_hashed": 67108864,
+                "bytes_read": 67108864,
+                "directory_count": 0,
+                "entry_count": 8,
+                "file_count": 8,
+                "max_directory_entries_seen": 8,
+                "max_pending_name_weight_bytes": 2144
+              },
+              "provenance": "NOT_ASSESSED",
+              "reference": {
+                "expected_manifest_sha256": null,
+                "expected_root_sha256": null,
+                "manifest_sha256": null,
+                "status": "NOT_SUPPLIED"
+              },
+              "root": {
+                "identity": {
+                  "device": 66306,
+                  "inode": 917506,
+                  "mode": 509,
+                  "sha256": "8178c07d0110f4821cff160974279148a3f2eb337aecee403c9ed533d06eb142"
+                },
+                "reference": "scale-fixture",
+                "sha256": "b44b0850818bc74d437a8ec82ce77b92579a53106aa8cb640185df0916904a3d"
+              },
+              "runtime": {
+                "platform": "linux",
+                "python_implementation": "CPython",
+                "python_version": "3.10.12",
+                "read_chunk_bytes": 65536,
+                "temporary_storage_bytes": 0
+              },
+              "schema": "cw.content-inventory.v1",
+              "stability": {
+                "during_read": "UNCHANGED_OBSERVED",
+                "external_writer_exclusion": "NOT_ESTABLISHED"
+              },
+              "status": "COMPLETE",
+              "temporary_storage_bytes": 0,
+              "unsupported": {
+                "count": 0,
+                "samples": []
+              }
+            },
+            "failure": null,
+            "io_last_observed": {
+              "cancelled_write_bytes": 0,
+              "rchar": 66160523,
+              "read_bytes": 0,
+              "syscr": 1255,
+              "syscw": 0,
+              "wchar": 0,
+              "write_bytes": 0
+            },
+            "max_process_count_observed": 1,
+            "parent_wall_seconds": 0.2488579610362649,
+            "procfs_available": true,
+            "pss_peak_tree_sampled_bytes": 12280832,
+            "pss_sample_count": 12,
+            "repeat_index": 3,
+            "return_code": 0,
+            "rss_peak_tree_sampled_bytes": 20942848,
+            "rss_sample_count": 12,
+            "sample_interval_seconds": 0.02,
+            "stderr": "",
+            "timed_out": false,
+            "worker": {
+              "cpu_seconds": 0.167562952,
+              "rss_unit_note": "Linux ru_maxrss reported as bytes after KiB normalization",
+              "ru_maxrss_bytes": 38105088,
+              "system_cpu_seconds": 0.018039,
+              "user_cpu_seconds": 0.217477,
+              "wall_seconds": 0.16757545998552814
+            }
+          }
+        ],
+        "scenario": "few-large-8x8MiB",
+        "status": "MEASURED"
+      }
+    ],
+    "schema": "cw.content-inventory.measurement.v1",
+    "system_cache_flushed": false
+  }
+}

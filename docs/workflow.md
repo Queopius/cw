@@ -37,6 +37,10 @@ REVISION_REQUIRED (proven historical misclassification) → explicit review infr
 IN_PROGRESS | READY_FOR_REVIEW | REVISION_REQUIRED
   → governed artifact-only plan amendment → PLAN_PROPOSED
   → human plan approval → READY
+IN_PROGRESS | READY_FOR_REVIEW | REVISION_REQUIRED | eligible retryable ERROR
+  → SHA-bound active review-scope proposal
+  → exact human authorization and transactional apply → PLAN_PROPOSED
+  → separate human plan approval → READY
 APPROVED → IN_PROGRESS | COMPLETED
 ```
 
@@ -53,6 +57,15 @@ only incompatible current-phase evidence from the active namespace through
 append-only supersession, and cannot resume execution until a new human plan
 approval. It never changes criteria, commands, review paths, dependencies or
 the Completion Contract.
+
+An active review-scope amendment may add existing artifacts and review paths
+to the current ungated phase. It is first persisted as an immutable proposal
+and does not mutate plan or evidence. `ERROR` is eligible only when its latest
+diagnostic and history prove a retryable infrastructure failure for the same
+phase. Apply requires explicit human authorization bound to the exact proposal
+SHA-256 and CAS checks. It may supersede affected current-phase evidence but
+does not create readiness, approve the new plan, or issue a gate. Criteria,
+dependencies, security policy, and the Completion Contract remain unchanged.
 
 ## Planned completion and semantic completion
 
@@ -121,6 +134,16 @@ signatures and restores the effective attempt count. Retry records a fresh audit
 event, preserves the current phase and approved gates, and reuses valid readiness.
 Without readiness it validates completed work and may regenerate only the
 manifest; it does not blindly invoke the implementer.
+
+When a completed implementation run explicitly records project-change
+observation as unavailable, `cw repair --dispose-session` offers a narrowly
+scoped, digest-bound disposition. It preserves the original session, readiness,
+run record, event stream, and workflow history in a verified metadata backup.
+After exact human authorization, it removes only the stale runtime session and
+matching readiness file and records an append-only receipt. The workflow phase,
+review history, retries, gates, and Completion Contract remain unchanged. Core
+does not recreate the missing baseline; later artifact adoption must start from
+a fresh inventory and prove eligibility through its own contract.
 
 CW follows the official [Codex Stop hook contract](https://learn.chatgpt.com/docs/hooks):
 terminal review outcomes return `continue: false`, while `decision: block` is

@@ -23,6 +23,7 @@ stored diagnostic proves that retry is safe.
 | `SCHEMA_VALIDATION_ERROR` | A CW document does not match its schema/structural contract | No | Repair supported legacy data or restore valid metadata |
 | `SCHEMA_VERSION_ERROR` | Data uses an unsupported older/newer schema | No | Upgrade CW or run supported migration; never downgrade future data |
 | `LOCKED` | Another mutating operation/session owns the project | Context | Wait; inspect an interrupted run before repair |
+| `PREFLIGHT_BLOCKED` | A required declared prerequisite is blocked or could not be verified | No | Inspect `cw preflight --operation ...`; correct the trusted host environment or plan declaration before retrying |
 | `INTERNAL_ERROR` | An unexpected CW defect escaped normal classification | No | Preserve diagnostics and report the reproducible failure |
 
 ## Planning errors
@@ -120,7 +121,7 @@ with the expected structured result.
 | --- | --- | --- | --- |
 | `AUTHORIZATION_REQUIRED` | A high-consequence mutation lacks matching, current, explicit human authorization | New confirmation | Ask the operator to confirm the exact current proposal and action |
 | `OPERATION_CONFLICT` | An operation identifier was reused for a different request or another adapter holds the project lock | Context | Reuse the original request exactly, or wait and issue a new operation ID |
-| `PROJECT_SCOPE_VIOLATION` | A requested path or project handle is outside the adapter's authorized roots | No | Select an explicitly authorized CW repository |
+| `PROJECT_SCOPE_VIOLATION` | A requested path/project is outside authorized roots, or candidate work is outside the active phase's approved scope | No | Use `cw candidate diagnose-scope` to inspect exact discrepancies; only resolve them through a justified governed amendment or the matching protected-metadata/content-reference contract |
 | `PLAN_REBASELINE_REQUIRED` | Reviewed workflow correction requires the explicit rebaseline ceremony | Human boundary | Create and inspect an exact proposal with a reason, then authorize it |
 | `STALE_WORKFLOW_SHA` | The workflow changed after an amendment was prepared | New preview | Run `cw plan show --json` and prepare the amendment against the live hash |
 | `STALE_STATE_SHA` | Runtime state changed after an active amendment was prepared | New preview | Stop and prepare against the newly reported state hash |
@@ -128,7 +129,7 @@ with the expected structured result.
 | `FORBIDDEN_PLAN_CHANGE` | An active amendment would change more than additions to current `phase.artifacts` | No | Use the governed operation appropriate to the intended contract change |
 | `PLAN_REVISION_INVALID` | Active or historical plan revision identity/hash/contract is invalid | No | Stop; inspect revision evidence and recover from the verified backup |
 | `SUPERSESSION_INVALID` | Review supersession, its authorization, or its historical links are invalid | No | Stop; preserve evidence and investigate tampering or incomplete migration |
-| `TRANSACTION_RECOVERY_REQUIRED` | A rebaseline or plan-amend transaction awaits deterministic recovery | Operator | Do not edit state; resume the supported operation or restore its recorded backup |
+| `TRANSACTION_RECOVERY_REQUIRED` | A rebaseline, plan-amend, candidate-adoption, or protected-metadata/runtime-binding transaction awaits deterministic recovery | Operator | Do not edit state or protected files; resume the matching public recovery operation and preserve the recorded backup |
 | `PROJECT_COMPLETED` | A controlled action targeted a semantically completed project | No | Inspect completion evidence; do not reopen implicitly |
 | `PHASE_NOT_STARTABLE` | Current state/readiness/session does not permit phase start | Context | Inspect status and finish or reconcile the current operation |
 | `OPERATION_IN_PROGRESS` | A conflicting/running operation cannot be replaced or cancelled safely | Later | Poll the active operation; do not assume rollback |

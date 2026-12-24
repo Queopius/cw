@@ -58,7 +58,12 @@ cw doctor --processes
 ```
 
 Only timings CW measured are reported. Unavailable startup stages are omitted,
-not estimated.
+not estimated. Managed run summaries distinguish provider-reported input,
+cached input, output, and reasoning token counters. Reasoning is shown
+separately. Each event is retained; the UI shows the latest values and does not
+sum counters whose cumulative semantics are unknown. Subscription cost remains
+unavailable unless a reliable source reports it. Project-change evidence remains
+local and is sent only in the bounded review bundle.
 
 !!! note "Quiet is not dead"
     A live process with no recent events is reported as quiet or waiting. A live
@@ -81,6 +86,16 @@ An active run prevents another implementer from starting in the same project.
 If the CW supervisor crashes, status reports an interrupted run and explicit
 `cw repair` archives it before a safe restart; CW never launches a duplicate
 agent blindly.
+
+Before semantic review, CW supplements planned artifacts with a bounded
+inventory of Git-visible project changes and recorded Codex file-change events.
+The inventory fails closed when its status output exceeds 2 MiB, 20,000 paths,
+or the 256 MiB total file-hash budget; the event log is capped at 16 MiB,
+100,000 records, and 20,000 reported paths. Git excludes ignored files, and
+file-change events cannot guarantee discovery of writes made by every external
+subprocess. Treat this as supplemental review context, not a complete
+filesystem audit; declare required outputs in the phase contract and include
+them in `review_paths`.
 
 Use increasingly detailed views as needed:
 

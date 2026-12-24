@@ -1,0 +1,143 @@
+{
+  "id": "functional-prototype",
+  "name": "Functional Prototype",
+  "description": "Preparar CW Desktop Interactive como prototipo nativo funcional y trazable, con D1–D3 secuenciales, identidad CW Brand Identity v1.0 y evidencia lista para revisión humana.",
+  "target_type": "functional-prototype",
+  "requirements": [
+    {
+      "id": "REF-PROVENANCE",
+      "description": "Verificar procedencia e integridad de los paquetes de marca y UX, y distinguir las fuentes visuales, funcionales e históricas.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Verificación de MANIFEST.json, SHA256SUMS y README en docs/ux/branding, incluido el SHA-256 ee3f3b9643c36a05059b9b88bf76ed36397ecfb7d01cdbdd369d2fabf2bd4e8f del styleboard.",
+        "Verificación de MANIFEST.json, SHA256SUMS y README en docs/ux/reference-packet, con registro separado de los hashes de v0.3 y nota de que el commit 2f2caab3aa629bab2e162ce9d033377ccfdf58af es declarado, no un checkout Git verificado.",
+        "Registro de que los nueve PNG del manifiesto de marca son recortes raster derivados, no originales vectoriales; el styleboard es la fuente de identidad vigente.",
+        "Registro de precedencia: branding histórico solo como referencia; Master UX v1.1 conserva navegación, comportamiento y estructura; v0.4.3 es referencia principal de layout e interacción excluyendo la identidad sustituida; v0.3 es referencia funcional histórica.",
+        "Cotejo del SHA-256 de workflow declarado 1c2c8e69b95bd04559cf701e8ef521305890fcec28967d14c685ebe7d481c672 y la revisión de plan declarada pr-2c6b3b9ea8bffcf4687d38f23c8f742d461c0389c7d31a7e838c1a88c02bd593 con evidencia CW, sin inferir aprobación de una discrepancia."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "DESIGN-SYSTEM",
+      "description": "Aplicar CW Brand Identity v1.0 como autoridad de identidad gráfica y documentar sus recursos de producción con trazabilidad; preservar la autoridad UX sobre estructura y comportamiento.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Monograma C/W entrelazado fiel, con geometría, proporciones, pliegues, degradados y colores conservados; lockup Codex Workflow sin CW repetido encima.",
+        "Eslogan exacto “Simple to install. Lightweight to run. Engineered for efficiency.” en el recurso de marca aprobado.",
+        "Variantes oscuras, claras y monocromáticas presentes; fuentes aprobadas en docs/ux/branding sin modificación.",
+        "Derivados raster transparentes con hash, dimensiones y tamaño; comparación visual con el styleboard. SVG solo si una transformación real y reproducible demuestra fidelidad; ningún PNG incrustado presentado como vector.",
+        "Configuraciones de iconos Tauri actualizadas para los tamaños definidos en tauri.conf.json; WEBP histórico fuera del runtime y conservado sin cambios en referencias."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "SHELL-NAV",
+      "description": "Entregar el dashboard y shell con identidad integrada y decisiones de navegación y comportamiento de UX-ADR-004–007.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Header con lockup sin duplicación, breadcrumbs y footer con marca y versión.",
+        "Configuración global antes de Ayuda, modales y cambio rápido Dark/Light; preferencias de tema y densidad.",
+        "Sidebar fijo de 52 px, sin expansor ni scroll permanente; proyectos y hasta seis favoritos configurables desde header; destinos y Más opciones definidos por UX.",
+        "Pruebas independientes de tooltips, menú, proyectos recientes, temporizaciones, geometría, tolerancia, teclado y borrado seguro."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "MULTI-PROJECT-CONTEXT",
+      "description": "Mantener separados el contexto por pestaña, el selector de proyectos y la bandeja global según Master UX.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Pruebas que restauran vista, selección, inspector, consola y scroll propios al cambiar de pestaña.",
+        "Pruebas de selector y bandeja global, aislamiento entre proyectos y ausencia de pestañas duplicadas al reabrir recientes."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "DEMO-VIEWS",
+      "description": "Entregar vistas deterministas de proyectos, workflows y fases, claramente identificadas como DEMO y sin autoridad sobre CW Core.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Fixtures explícitas y repetibles para proyectos, workflows, fases, estados y bloqueos.",
+        "Pruebas de navegación y contexto de las vistas.",
+        "Pruebas negativas que demuestran que los datos DEMO no simulan autorización real ni producen mutaciones de CW Core."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "ACCESSIBILITY",
+      "description": "Verificar navegación por teclado y accesibilidad del shell, sus menús y las vistas entregadas.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Pruebas de teclado, foco visible, apertura y cierre de menús, y retorno de foco.",
+        "Nombres accesibles y estados comprensibles sin depender solo del color.",
+        "Revisión proporcionada al riesgo frente a WCAG 2.2 AA, con límites pendientes declarados."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "SECURITY-OFFLINE-HONEST",
+      "description": "Conservar seguridad local, IPC mínimo tipado y allowlisted, separación DEMO y conectividad honesta.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Pruebas negativas de IPC y permisos; renderer sin acceso genérico a shell, filesystem o red.",
+        "Recursos empaquetados localmente y DEMO separado de cualquier resultado real.",
+        "Conectividad UNVERIFIED hasta evidencia efectiva de egress del sistema operativo para la aplicación y sus descendientes; CSP por sí sola no acredita OFFLINE ni AIR_GAPPED."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "DEPENDENCIES-LOCAL",
+      "description": "Aplicar preflight de dependencias offline y usar únicamente las dependencias locales autorizadas, sin descargas.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Registro de estado de node_modules, tarballs npm obligatorios y paquetes Rust fijados en recursos locales.",
+        "npm local en este checkout solo después de la aprobación formal del plan; Cargo locked/offline y pruebas sin descargas externas.",
+        "Sin actualizaciones, sudo, instalación global ni mutación de cachés de otros proyectos."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "NATIVE-DEB",
+      "description": "Generar y verificar el .deb obligatorio del prototipo y realizar una prueba de arranque acotada con rutas temporales.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        ".deb con SHA-256, tamaño y metadatos registrados; arranque acotado desde extracción temporal sin instalación global.",
+        "Evidencia de Cargo tests y build Tauri bajo dependencias locales, locked/offline donde corresponda.",
+        "AppImage no es obligatorio."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "VISUAL-HUMAN",
+      "description": "Preparar y obtener la aceptación visual final del fundador para las vistas nativas y temas entregados.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Paquete de comparación de las vistas y temas implementados frente a v0.4.3, con la identidad gráfica reemplazada excluida de esa referencia.",
+        "Registro de decisión del fundador, hallazgos y resolución o aceptación explícita; la validación histórica de Chrome no cuenta como aceptación nativa."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "QUALITY-TRACEABILITY",
+      "description": "Trazar Q-SEC, Q-PERF, Q-ECO, Q-RES y ENG-01–08 junto con Clean Code, SOLID proporcional, DRY, KISS, YAGNI y CLIENT-FIRST, sin afirmar resultados no demostrados.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "Matriz que vincula directrices con criterios, pruebas o evidencias de D1–D3.",
+        "Medir solo datos observables: empaquetado, estimación instalada, arranque, RSS/PSS del árbol, CPU en reposo, compilación y consumo de IA únicamente si es reproducible y proporcionado; usar N/D si faltan.",
+        "Separar Desktop, Core y herramientas externas; no fijar presupuestos ni declarar ahorros sin evidencia."
+      ],
+      "project_specific": true
+    },
+    {
+      "id": "SCOPE-GOVERNANCE",
+      "description": "Conservar exactamente D1 Design System, D2 Application Shell y D3 Projects and Workflows, sin microfases ni trabajo fuera de alcance.",
+      "severity": "blocking",
+      "evidence_expectations": [
+        "No implementar D4, editores, aprobaciones, recovery, Performance Center ni otras funciones fuera de D1–D3.",
+        "No modificar CW Core ni candidato 0.19.1, Desktop original, C1.6, FSA, Keopis o Corvo; no tocar Google Drive ni configuración global.",
+        "No transferir gates, sesiones ni evidencias entre raíces; no hacer push ni publicar; el .deb es aceptación local."
+      ],
+      "project_specific": true
+    }
+  ]
+}

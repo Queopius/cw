@@ -134,7 +134,7 @@ class CommandSecurityTests(unittest.TestCase):
             workflow = replace(repo.workflow, phases=(phase,))
             result = validate_phase(repo.root, workflow, phase)
             self.assertFalse(result.passed)
-            self.assertIn("could not start", result.errors[0])
+            self.assertIn("Verification executable is unavailable", result.errors[0])
         finally:
             repo.close()
 

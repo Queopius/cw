@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -9,10 +11,9 @@ from typing import Any
 from cw import __version__
 from cw.core.diagnostics import redact
 from cw.core.errors import CwError, ErrorCode
-from cw.core.utils import atomic_json, load_json, utc_now
+from cw.core.utils import atomic_json, atomic_json_new, load_json, sha256_file, utc_now
 
 from .events import ExecutionEvent, ExecutionEventType, ExecutionState, StartupProfile
-
 
 ACTIVE_RUN_FILE = ".cw/runtime/active-run.json"
 RUN_LOG_DIRECTORY = ".cw/logs/runs"
@@ -57,11 +58,17 @@ class RunRecorder:
         phase_id: str,
         role: str,
         session_id: str | None = None,
+        retry_id: str | None = None,
+        project_changes_before: dict[str, str] | None = None,
+        track_project_changes: bool = False,
     ) -> None:
         self.root = root
         self.run_id = run_id
         self.phase_id = phase_id
         self.role = role
+        self._activity_started: dict[str, float] = {}
+        self._activity_durations: dict[str, list[int]] = {}
+        self._usage_events: list[dict[str, Any]] = []
         self.path = active_run_path(root)
         self.events_path = run_log_directory(root) / f"{run_id}.jsonl"
         self.payload: dict[str, Any] = {
@@ -71,6 +78,7 @@ class RunRecorder:
             "role": role,
             "phase": phase_id,
             "session_id": session_id,
+            "retry_id": retry_id,
             "supervisor_pid": os.getpid(),
             "process_pid": None,
             "status": ExecutionState.STARTING.value,
@@ -78,9 +86,32 @@ class RunRecorder:
             "last_event_at": None,
             "finished_at": None,
             "profile": {},
-            "usage": {},
+            "usage": {
+                "status": "unavailable",
+                "provider": "codex",
+                "counter_scope": "provider_reported",
+                "values": {},
+                "events": [],
+                "aggregation": "not_summed",
+            },
+            "activity_durations_ms": {},
             "last_activity": "Starting Codex session",
         }
+        if track_project_changes:
+            observation: dict[str, Any] = {"status": "unavailable"}
+            if project_changes_before is not None:
+                baseline_path = run_log_directory(root) / f"{run_id}.changes.json"
+                atomic_json_new(baseline_path, {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "snapshot": project_changes_before,
+                })
+                observation = {
+                    "status": "tracking",
+                    "baseline_reference": baseline_path.relative_to(root).as_posix(),
+                    "baseline_sha256": sha256_file(baseline_path),
+                }
+            self.payload["project_change_observation"] = observation
         self.events_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_json(self.path, self.payload)
 
@@ -96,6 +127,7 @@ class RunRecorder:
         # redact again at the persistence boundary as defence in depth.
         serialized = redact(json.dumps(record, ensure_ascii=False, sort_keys=True)) or "{}"
         self._append(serialized)
+        self._record_activity_duration(event)
         self.payload["status"] = state.value
         self.payload["last_event_at"] = event.timestamp
         if event.process_id is not None:
@@ -117,8 +149,64 @@ class RunRecorder:
         elif event.type is ExecutionEventType.TURN_COMPLETED:
             self.payload["last_activity"] = "Codex turn completed"
         if event.usage:
-            self.payload["usage"] = event.usage
+            self._usage_events.append({
+                "source_event": event.source_type,
+                "recorded_at": event.timestamp,
+                "values": event.usage,
+            })
+            self.payload["usage"] = {
+                "status": "measured",
+                "provider": "codex",
+                "counter_scope": "provider_reported",
+                "source_event": event.source_type,
+                "recorded_at": event.timestamp,
+                "values": event.usage,
+                "event_count": len(self._usage_events),
+                "aggregation": "not_summed",
+                "reasoning_output_tokens_are_not_added_to_output_tokens": True,
+            }
         atomic_json(self.path, self.payload)
+
+    def set_project_changes_after(self, snapshot: dict[str, str] | None) -> None:
+        observation = self.payload.get("project_change_observation")
+        if not isinstance(observation, dict):
+            return
+        if observation.get("status") != "tracking" or snapshot is None:
+            observation["status"] = "unavailable"
+        else:
+            observation["status"] = "complete"
+        atomic_json(self.path, self.payload)
+
+    def _record_activity_duration(self, event: ExecutionEvent) -> None:
+        activity_events = {
+            ExecutionEventType.VALIDATION_STARTED: ("validation", True),
+            ExecutionEventType.VALIDATION_COMPLETED: ("validation", False),
+            ExecutionEventType.REVIEW_STARTED: ("review", True),
+            ExecutionEventType.REVIEW_COMPLETED: ("review", False),
+        }
+        selected = activity_events.get(event.type)
+        if selected is None:
+            if event.type is ExecutionEventType.COMMAND_COMPLETED and event.duration_ms is not None:
+                category = _command_activity(event.command or "", event.source_type)
+                self._activity_durations.setdefault(category, []).append(event.duration_ms)
+                self.payload["activity_durations_ms"] = {
+                    **self._activity_durations,
+                }
+            return
+        category, started = selected
+        now = time.monotonic()
+        if started:
+            self._activity_started[category] = now
+            return
+        start = self._activity_started.pop(category, None)
+        if start is not None:
+            self._activity_durations.setdefault(category, []).append(
+                max(0, round((now - start) * 1000))
+            )
+            self.payload["activity_durations_ms"] = {
+                **self._activity_durations,
+            }
+
 
     def profile(self, profile: StartupProfile) -> None:
         current = self.payload.get("profile") if isinstance(self.payload.get("profile"), dict) else {}
@@ -126,6 +214,9 @@ class RunRecorder:
         atomic_json(self.path, self.payload)
 
     def finish(self, *, status: ExecutionState, elapsed_seconds: float) -> None:
+        usage = self.payload.get("usage")
+        if isinstance(usage, dict) and self._usage_events:
+            usage["events"] = list(self._usage_events)
         self.payload.update({
             "status": status.value,
             "finished_at": utc_now(),
@@ -155,8 +246,37 @@ class RunRecorder:
         )
         for path in summaries[count:]:
             events = path.with_suffix(".jsonl")
+            changes = path.with_suffix(".changes.json")
             path.unlink(missing_ok=True)
             events.unlink(missing_ok=True)
+            changes.unlink(missing_ok=True)
+
+
+def _command_activity(command: str, source_type: str | None) -> str:
+    if source_type == "cw.verification.command":
+        return "verification_commands"
+    try:
+        parts = [part.lower() for part in shlex.split(command)]
+    except ValueError:
+        return "agent_commands"
+    if not parts:
+        return "agent_commands"
+    executable = Path(parts[0]).name
+    arguments = parts[1:]
+    if executable in {"pytest", "tox", "nox", "jest", "vitest", "mocha"}:
+        return "agent_tests"
+    if executable == "cargo" and arguments and arguments[0] == "test":
+        return "agent_tests"
+    if executable in {"npm", "pnpm", "yarn"} and (
+        arguments[:1] == ["test"] or arguments[:2] == ["run", "test"]
+    ):
+        return "agent_tests"
+    is_build = executable in {
+        "cargo", "go", "rustc", "tsc", "cmake", "make", "ninja", "gradle", "mvn", "dotnet",
+    } or executable in {"npm", "pnpm", "yarn"} and (
+        arguments[:1] == ["build"] or arguments[:2] == ["run", "build"]
+    )
+    return "agent_builds" if is_build else "agent_commands"
 
 
 def latest_run(root: Path) -> dict[str, Any] | None:

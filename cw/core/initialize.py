@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
+from stat import S_IMODE, S_ISDIR
 
 from cw import __version__
 from cw.core.build import controller_command_prefix, controller_hook_command
@@ -28,6 +30,7 @@ from .state import initial_state
 from .utils import (
     atomic_json,
     atomic_write,
+    atomic_write_bytes,
     load_json,
     sha256_bytes,
     sha256_file,
@@ -52,20 +55,15 @@ def template_root() -> Path:
     return Path(__file__).resolve().parents[1] / "templates"
 
 
-def _copy_static(root: Path) -> None:
+def managed_codex_assets() -> dict[str, bytes]:
+    """Return the exact static and controller-rendered assets owned by this Core build."""
     template = template_root()
-    codex = root / ".codex"
-    for directory in ("hooks", "schemas", "prompts"):
-        target = codex / directory
-        target.mkdir(parents=True, exist_ok=True)
-        for source in (template / ".codex" / directory).iterdir():
-            if source.is_file():
-                safe_file(target / source.name, f".codex/{directory}/{source.name}")
-                shutil.copy2(source, target / source.name)
-    safe_file(codex / "hooks.json", ".codex/hooks.json")
-    shutil.copy2(template / ".codex" / "hooks.json", codex / "hooks.json")
-    hooks_path = codex / "hooks.json"
-    hooks = load_json(hooks_path)
+    assets = {
+        ".codex/prompts/reviewer.md": (template / ".codex/prompts/reviewer.md").read_bytes(),
+        ".codex/schemas/phase-review.schema.json": (template / ".codex/schemas/phase-review.schema.json").read_bytes(),
+        ".codex/schemas/ready-for-review.schema.json": (template / ".codex/schemas/ready-for-review.schema.json").read_bytes(),
+    }
+    hooks = load_json(template / ".codex/hooks.json")
     configured = False
     stop_groups = hooks.get("hooks", {}).get("Stop", []) if isinstance(hooks, dict) else []
     if isinstance(stop_groups, list):
@@ -82,9 +80,9 @@ def _copy_static(root: Path) -> None:
                     configured = True
     if not configured:
         raise CwError("CW Stop hook template is invalid", ErrorCode.INTEGRITY_ERROR)
-    atomic_json(hooks_path, hooks)
-    hook_script = codex / "hooks" / "phase_gate.py"
-    script_source = hook_script.read_text(encoding="utf-8")
+    assets[".codex/hooks.json"] = (json.dumps(hooks, indent=2, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8")
+    hook_source_path = template / ".codex/hooks/phase_gate.py"
+    script_source = hook_source_path.read_text(encoding="utf-8")
     controller_marker = "CONTROLLER_COMMAND: list[str] = []"
     if script_source.count(controller_marker) != 1:
         raise CwError("CW phase hook template is invalid", ErrorCode.INTEGRITY_ERROR)
@@ -92,7 +90,22 @@ def _copy_static(root: Path) -> None:
         controller_marker,
         f"CONTROLLER_COMMAND: list[str] = {json.dumps(controller_command_prefix(), ensure_ascii=False)}",
     )
-    atomic_write(hook_script, script_source)
+    assets[".codex/hooks/phase_gate.py"] = script_source.encode("utf-8")
+    return assets
+
+
+def _copy_static(root: Path) -> None:
+    template = template_root()
+    codex = root / ".codex"
+    assets = managed_codex_assets()
+    for relative, content in assets.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        safe_file(target, relative)
+        atomic_write_bytes(target, content)
+        source_relative = relative.removeprefix(".codex/")
+        source = template / ".codex" / source_relative
+        os.chmod(target, S_IMODE(source.stat().st_mode))
     (codex / "workflow").mkdir(parents=True, exist_ok=True)
 
 
@@ -410,13 +423,15 @@ def initialize(root: Path) -> tuple[Project, bool]:
     return project, created
 
 
-def backup_metadata(root: Path) -> Path:
+def backup_metadata(root: Path, *, _destination_parent_fd: int | None = None) -> Path:
     validate_project_layout(root)
     relatives = (
         "project.json", "state.json", "config.toml", "runtime", "reviews", "gates",
-        "completion", "validation", "plan-revisions", "plan-proposals",
-        "supersessions", "evidence-supersessions", "plan-amendments", "repair-receipts",
-        "rebaseline-recoveries", "logs", "locks",
+        "completion", "validation", "plan-revisions", "plan-proposals", "plan-approvals",
+        "supersessions", "evidence-supersessions", "plan-amendments", "adoption-proposals", "adoptions",
+        "session-disposition-proposals", "session-dispositions", "repair-receipts",
+        "protected-metadata-proposals", "protected-metadata-reconciliations",
+        "rebaseline-recoveries", "retry-reconciliations", "logs", "locks",
     )
     for relative in relatives:
         source = root / ".cw" / relative
@@ -429,32 +444,126 @@ def backup_metadata(root: Path) -> Path:
             raise CwError(f"Legacy metadata cannot be a symlink: {source.name}", ErrorCode.SCHEMA_VALIDATION_ERROR)
         if source.is_dir():
             validate_tree(source, f"Legacy {source.relative_to(root).as_posix()}")
+    protected_codex_files = (
+        ".codex/hooks.json",
+        ".codex/hooks/phase_gate.py",
+        ".codex/prompts/reviewer.md",
+        ".codex/schemas/phase-review.schema.json",
+        ".codex/schemas/ready-for-review.schema.json",
+        ".codex/workflow/phases.yaml",
+    )
+    for relative in protected_codex_files:
+        path = root / relative
+        if path.exists() or path.is_symlink():
+            safe_file(path, relative)
+    destination_parent = root / ".cw" / "backups"
+    if _destination_parent_fd is not None:
+        try:
+            pinned = os.fstat(_destination_parent_fd)
+        except OSError as exc:
+            raise CwError("Metadata backup destination descriptor is unavailable", ErrorCode.INTEGRITY_ERROR) from exc
+        if not S_ISDIR(pinned.st_mode):
+            raise CwError("Metadata backup destination descriptor is not a directory", ErrorCode.INTEGRITY_ERROR)
+        destination_parent = _directory_descriptor_path(_destination_parent_fd, pinned)
     stamp = utc_now().replace("-", "").replace(":", "")
-    destination = root / ".cw" / "backups" / stamp
-    counter = 0
-    while destination.exists() or destination.is_symlink():
-        counter += 1
-        destination = destination.with_name(f"{stamp}-{counter:02d}")
-    destination.mkdir(parents=True)
-    for relative in relatives:
-        source = root / ".cw" / relative
-        target = destination / relative
-        if source.is_dir():
-            shutil.copytree(source, target)
-        elif source.is_file():
-            shutil.copy2(source, target)
-    plan = root / ".codex" / "workflow" / "phases.yaml"
-    if plan.is_file():
-        shutil.copy2(plan, destination / "phases.yaml")
-    legacy_destination = destination / "legacy-codex"
-    for source in legacy_paths:
-        if source.is_dir():
-            legacy_destination.mkdir(exist_ok=True)
-            shutil.copytree(source, legacy_destination / source.name)
-        elif source.is_file():
-            legacy_destination.mkdir(exist_ok=True)
-            shutil.copy2(source, legacy_destination / "state.json")
-    return destination
+    destination_descriptor: int | None = None
+    destination_name: str | None = None
+    if _destination_parent_fd is None:
+        destination = destination_parent / stamp
+        counter = 0
+        while destination.exists() or destination.is_symlink():
+            counter += 1
+            destination = destination.with_name(f"{stamp}-{counter:02d}")
+        destination.mkdir(parents=True)
+    else:
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        counter = 0
+        while True:
+            destination_name = stamp if counter == 0 else f"{stamp}-{counter:02d}"
+            try:
+                os.mkdir(destination_name, 0o700, dir_fd=_destination_parent_fd)
+                os.fsync(_destination_parent_fd)
+                break
+            except FileExistsError:
+                counter += 1
+                if counter > 9999:
+                    raise CwError("Metadata backup destination could not be allocated safely", ErrorCode.OPERATION_CONFLICT)
+        destination_descriptor = os.open(
+            destination_name, directory_flags, dir_fd=_destination_parent_fd,
+        )
+        opened_destination = os.fstat(destination_descriptor)
+        destination_entry = os.stat(destination_name, dir_fd=_destination_parent_fd, follow_symlinks=False)
+        if (
+            not S_ISDIR(opened_destination.st_mode)
+            or not S_ISDIR(destination_entry.st_mode)
+            or (destination_entry.st_dev, destination_entry.st_ino)
+            != (opened_destination.st_dev, opened_destination.st_ino)
+        ):
+            os.close(destination_descriptor)
+            raise CwError("Metadata backup destination changed during creation", ErrorCode.INTEGRITY_ERROR)
+        destination = _directory_descriptor_path(destination_descriptor, opened_destination)
+    try:
+        for relative in relatives:
+            source = root / ".cw" / relative
+            target = destination / relative
+            if source.is_dir():
+                shutil.copytree(source, target)
+            elif source.is_file():
+                shutil.copy2(source, target)
+        plan = root / ".codex" / "workflow" / "phases.yaml"
+        if plan.is_file():
+            shutil.copy2(plan, destination / "phases.yaml")
+        legacy_destination = destination / "legacy-codex"
+        for source in legacy_paths:
+            if source.is_dir():
+                legacy_destination.mkdir(exist_ok=True)
+                shutil.copytree(source, legacy_destination / source.name)
+            elif source.is_file():
+                legacy_destination.mkdir(exist_ok=True)
+                shutil.copy2(source, legacy_destination / "state.json")
+        for relative in protected_codex_files:
+            source = root / relative
+            if source.is_file():
+                destination_path = destination / "protected-codex" / relative.removeprefix(".codex/")
+                destination_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination_path)
+        if _destination_parent_fd is not None and destination_descriptor is not None and destination_name is not None:
+            current_entry = os.stat(destination_name, dir_fd=_destination_parent_fd, follow_symlinks=False)
+            opened_destination = os.fstat(destination_descriptor)
+            if (
+                not S_ISDIR(current_entry.st_mode)
+                or (current_entry.st_dev, current_entry.st_ino)
+                != (opened_destination.st_dev, opened_destination.st_ino)
+            ):
+                raise CwError("Metadata backup destination changed during copy", ErrorCode.OPERATION_CONFLICT)
+            return destination_parent / destination_name
+        return destination
+    finally:
+        if destination_descriptor is not None:
+            os.close(destination_descriptor)
+
+
+def _directory_descriptor_path(descriptor: int, expected: os.stat_result | None = None) -> Path:
+    try:
+        pinned = os.fstat(descriptor)
+    except OSError as exc:
+        raise CwError("Metadata backup directory descriptor is unavailable", ErrorCode.INTEGRITY_ERROR) from exc
+    if not S_ISDIR(pinned.st_mode) or (
+        expected is not None and (pinned.st_dev, pinned.st_ino) != (expected.st_dev, expected.st_ino)
+    ):
+        raise CwError("Metadata backup directory descriptor is not stable", ErrorCode.INTEGRITY_ERROR)
+    path = next(
+        (
+            candidate for prefix in ("/dev/fd", "/proc/self/fd")
+            if (candidate := Path(prefix) / str(descriptor)).is_dir()
+            and (metadata := candidate.stat()).st_dev == pinned.st_dev
+            and metadata.st_ino == pinned.st_ino
+        ),
+        None,
+    )
+    if path is None:
+        raise CwError("Metadata backup directory cannot be addressed through its pinned descriptor", ErrorCode.INTEGRITY_ERROR)
+    return path
 
 
 LEGACY_COMPLETION_MIGRATION = "legacy-completion-evidence-v1"
@@ -528,8 +637,49 @@ def _migrate_legacy_completion_evidence(root: Path, backup: Path) -> list[dict[s
     return records
 
 
+def _assert_repair_has_no_live_execution(root: Path) -> None:
+    """Keep repair from detaching an implementer or managed child process."""
+    from .platform import process_is_alive
+    from .session import session_path
+
+    session_file = session_path(root)
+    if session_file.is_symlink() or (session_file.exists() and not session_file.is_file()):
+        raise CwError(
+            "Cannot safely determine whether the implementer session is active",
+            ErrorCode.INVALID_STATE,
+            "Preserve the project and inspect the session metadata before repair.",
+        )
+    if session_file.is_file():
+        session = load_json(session_file)
+        owner = session.get("owner_pid") if isinstance(session, dict) else None
+        if isinstance(owner, int) and not isinstance(owner, bool) and owner > 0 and process_is_alive(owner):
+            raise CwError(
+                "Cannot repair while an implementer session is active",
+                ErrorCode.LOCKED,
+                "Wait for the implementation process to finish, then run: cw status",
+            )
+
+    from cw.execution.processes import ProcessInspector
+    from cw.execution.runs import load_active_run
+
+    active_run = load_active_run(root)
+    if active_run is None:
+        return
+    inspector = ProcessInspector()
+    if any(
+        inspector.inspect(active_run.get(key)).alive
+        for key in ("supervisor_pid", "process_pid")
+    ):
+        raise CwError(
+            "Cannot repair while a managed execution is active",
+            ErrorCode.LOCKED,
+            "Wait for the managed run to finish, then run: cw status",
+        )
+
+
 def repair(root: Path, *, report: dict | None = None) -> Path:
     validate_project_layout(root, create=True)
+    _assert_repair_has_no_live_execution(root)
     (root / ".cw" / "backups").mkdir(parents=True, exist_ok=True)
     backup = backup_metadata(root)
     if report is not None:
@@ -691,6 +841,7 @@ def repair(root: Path, *, report: dict | None = None) -> Path:
     from .session import load_session, process_is_alive, readiness_path, session_path
     phase_id = state.get("current_phase")
     valid_readiness = False
+    stale_session_removed = False
     if phase_id in {phase.id for phase in workflow.phases}:
         valid_readiness = readiness_is_valid(root, workflow, workflow.phase(str(phase_id)))
     if session_path(root).exists() and phase_id in {phase.id for phase in workflow.phases}:
@@ -699,12 +850,15 @@ def repair(root: Path, *, report: dict | None = None) -> Path:
             owner = session.get("owner_pid") if session else None
             if not readiness_path(root).exists() and (not isinstance(owner, int) or not process_is_alive(owner)):
                 session_path(root).unlink(missing_ok=True)
+                stale_session_removed = True
             elif readiness_path(root).exists() and not valid_readiness:
                 session_path(root).unlink(missing_ok=True)
                 readiness_path(root).unlink(missing_ok=True)
+                stale_session_removed = True
         except CwError:
             session_path(root).unlink(missing_ok=True)
             readiness_path(root).unlink(missing_ok=True)
+            stale_session_removed = True
     elif session_path(root).exists():
         session_path(root).unlink(missing_ok=True)
         readiness_path(root).unlink(missing_ok=True)
@@ -730,6 +884,28 @@ def repair(root: Path, *, report: dict | None = None) -> Path:
         atomic_json(state_path, state)
     elif recovered_revision:
         state["status"] = "READY_FOR_REVIEW"
+        atomic_json(state_path, state)
+    elif state.get("status") == "IN_PROGRESS" and stale_session_removed and not valid_readiness:
+        from .diagnostics import state_error
+        from .recovery import mark_infrastructure_error
+
+        failure = CwError(
+            "Implementation ended without valid readiness; existing work was preserved",
+            ErrorCode.IMPLEMENTER_PROCESS_ERROR,
+            "Run: cw retry",
+        )
+        state["last_error"] = state_error(failure)
+        metadata = mark_infrastructure_error(
+            state, failure, operation="implementation", phase=str(phase_id),
+        )
+        state.setdefault("history", []).append({
+            "timestamp": metadata["occurred_at"],
+            "phase": phase_id,
+            "action": "infrastructure_error",
+            "operation": "implementation",
+            "error_code": metadata["error_code"],
+        })
+        state["status"] = "ERROR"
         atomic_json(state_path, state)
     if report is not None:
         from .integrity import snapshot_protected_paths
