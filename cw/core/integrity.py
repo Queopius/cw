@@ -24,7 +24,7 @@ class ProtectedSnapshot:
 
 
 def _phase_contract_payload(workflow: Workflow, phase: Phase) -> dict[str, Any]:
-    return {
+    payload = {
         "workflow": workflow.id,
         "workflow_version": workflow.version,
         "phase": {
@@ -55,6 +55,9 @@ def _phase_contract_payload(workflow: Workflow, phase: Phase) -> dict[str, Any]:
             "human_gate_categories": list(workflow.human_gate_categories),
         },
     }
+    if phase.review_content_policy is not None:
+        payload["phase"]["review_content_policy"] = phase.review_content_policy
+    return payload
 
 
 def _phase_component_hashes(workflow: Workflow, phase: Phase) -> tuple[tuple[str, str], ...]:

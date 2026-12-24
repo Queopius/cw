@@ -2,10 +2,11 @@
 
 ## Governed plan amendment
 
-`cw plan amend` has two mutually exclusive modes. It can replace a complete,
-unapproved `PLAN_PROPOSED` document as described below, or it can add existing
-declarative artifacts to the current started phase without rerunning the
-planner or editing `.cw`.
+`cw plan amend` has three mutually exclusive modes: replace a complete,
+unapproved `PLAN_PROPOSED` document; add artifact declarations to an active
+phase using the legacy artifact-only flow; or propose a governed addition to
+the active phase's artifacts and review paths. The governed flow is described
+below.
 
 Inspect both public CAS values first:
 
@@ -79,6 +80,170 @@ amendment creates missing directories only after CAS, backup, exclusive
 locking, and transaction journaling; rollback restores their original absence.
 Do not create these directories as a manual workaround.
 
+### Governed active review-scope amendment
+
+This CLI addition belongs to the local Core `0.19.1` candidate; its presence
+in candidate documentation does not indicate a published release.
+
+Use this flow when a started phase legitimately omitted an existing file from
+its artifacts or review scope. It creates a SHA-bound proposal without
+changing the active plan, state, evidence, or gates. It does not invoke an
+agent, reviewer, build, or validation command.
+
+Inspect the current public CAS values, then preview and persist the proposal:
+
+```bash
+cw plan show --json
+cw plan amend \
+  --phase 01-example \
+  --add-artifact docs/security-contract.md \
+  --add-review-path docs/security-contract.md \
+  --justification 'docs/security-contract.md=This existing file defines the security behavior being reviewed' \
+  --expected-workflow-sha256 sha256:<workflow-hash> \
+  --expected-state-sha256 sha256:<state-hash> \
+  --reason 'Include the omitted security contract in this phase review' \
+  --dry-run --json
+
+cw plan amend \
+  --phase 01-example \
+  --add-artifact docs/security-contract.md \
+  --add-review-path docs/security-contract.md \
+  --justification 'docs/security-contract.md=This existing file defines the security behavior being reviewed' \
+  --expected-workflow-sha256 sha256:<workflow-hash> \
+  --expected-state-sha256 sha256:<state-hash> \
+  --reason 'Include the omitted security contract in this phase review' \
+  --propose --json
+```
+
+The persisted proposal reports its workflow and phase identity, expected
+workflow/state hashes, active plan revision, per-path hashes and reasons,
+semantic additions, affected evidence, Completion Contract hash, impact, and
+proposal SHA-256. `cw plan amend --proposal-id pa-... --json` is read-only and
+reports `PENDING` or `STALE`, including the current CAS hashes and stale
+reasons. `--dry-run` is read-only; `--propose` writes only the immutable
+proposal record under `.cw/plan-amendment-proposals/`.
+
+After reviewing that exact proposal, authorize its exact digest interactively:
+
+```bash
+cw plan amend --proposal-id pa-... --proposal-sha256 sha256:<proposal-hash> --apply --authorize
+```
+
+CW asks the operator to type the full proposal digest. Non-interactive use
+requires both `--authorize` and `--yes`. CW records the short-lived
+authorization receipt only in the private operation journal; it is omitted
+from command output. The trust boundary is the locally trusted CW CLI and the
+operator's explicit invocation or typed digest. This is not a cryptographic
+identity proof against another process already running with the same OS user
+permissions.
+
+The proposal is eligible only for the current ungated phase, with no active or
+unrecovered managed operation. `ERROR` is eligible only when CW can verify a
+retryable infrastructure failure for that same phase and operation from
+current state and history. `ERROR` alone grants no authority. Added paths must
+be exact existing regular files inside the project, without symlink ancestors,
+hard links, traversal, wildcard paths, or protected metadata targets; every
+path has an individual non-empty justification. Proposed additions cannot
+remove or weaken criteria, commands, dependencies, security restrictions,
+required evidence, or the Completion Contract.
+
+An approved legacy plan can load even when a phase artifact is not covered by
+that phase's `review_paths`; the global coverage check applies when a plan is
+`PROPOSED`. This asymmetry also exists in v0.19.0, so it is not a regression
+introduced by v0.19.1. It means a historically approved plan may be unable to
+return to `PROPOSED` until every phase's declared artifacts have review
+coverage. The active amendment path previously had a second limitation: a
+later-phase review addition could name only an artifact owned by that same
+target phase.
+
+The repeatable `--cover-future-artifact PHASE PATH JUSTIFICATION` entries now
+support a review-only reference in the active phase to an artifact owned by an
+earlier phase, as well as additions for later phases. A cross-phase reference
+is accepted only when the exact path has one case-unambiguous artifact
+producer, the producer is earlier than the target, and the target phase
+declares a direct or transitive dependency on that producer. Missing,
+ambiguous, unrelated, later, or case-mismatched producers fail closed. The
+exact `review_paths` entry is added to the target phase; no artifact ownership
+or write permission moves. An active-phase reference can target only a
+predecessor-owned artifact; references to the active phase's own artifacts
+continue to use the ordinary active-phase review-scope additions.
+
+An active producer can add its own missing coverage with `--add-review-path`
+even when a dependent phase already reviews that exact artifact. CW verifies
+the unique producer and the dependency of each existing exact reference;
+case collisions and duplicate coverage within the target phase remain invalid.
+The dependent phase and artifact ownership are unchanged. Each added path
+still requires its own `--justification PATH=REASON`, both CAS hashes, and an
+exact proposal authorization before application. Existing files are required
+for this ordinary review-scope operation.
+
+Rejected `plan amend --dry-run` previews return their structured error without
+persisting local or global diagnostic logs. `plan rebuild --dry-run` remains
+unsupported and is rejected without persistent writes. This does not make
+`rebuild` an alternative to governed amendment of a historical active plan.
+Rebuild rejects an existing active recorded plan revision before invoking the
+planner or resetting state. Its legacy backup is not a general revision
+restoration mechanism.
+
+Each entry must identify an exact declared artifact and cannot use a glob.
+Later target phases remain ineligible when they have review, validation,
+readiness, or gate evidence. Evidence for the active phase is included in the
+existing active-amendment supersession transaction and preserved in its
+verified backup. CW records the producer phase and exact observed file hash,
+or absence for a not-yet-built declared output. It rechecks producer relation
+and file state under workflow/state CAS before apply. The producer binding is
+covered by proposal schema v3 and its digest; schema v1 and v2 proposals remain
+auditable under their original contract. Audit verifies the exact proposed
+review references and rejects unrelated edits. This can repair previously
+approved plans with incomplete historical coverage; it does not approve the
+resulting plan, transfer write scope, or satisfy completion requirements.
+
+For example, add the current phase paths as usual, then include exact later
+phase entries in the persisted proposal:
+
+```bash
+cw plan amend \
+  --phase 01-example \
+  --add-review-path src/current-security-test.rs \
+  --justification 'src/current-security-test.rs=Required F1 security evidence' \
+  --cover-future-artifact 02-package artifacts/package.deb 'Declared output is reviewed by F2' \
+  --expected-workflow-sha256 sha256:<workflow-hash> \
+  --expected-state-sha256 sha256:<state-hash> \
+  --reason 'Restore declared artifact coverage before proposing the full plan' \
+  --propose --json
+```
+
+Quality traceability for this contract change:
+
+| Requirement | Evidence |
+|---|---|
+| Q-SEC / SEC-01, SEC-02, SEC-03 | Exact proposal digest, workflow/state CAS, unique producer and dependency checks, protected-path rejection, stale-content rejection, and no gate creation in `tests/test_plan_amendment.py`. |
+| Q-PERF / PERF-01, PERF-02 | Producer/dependency validation occurs before proposal persistence; the existing amendment transaction and evidence supersession path are reused. Focused test durations are recorded with the phase result; no performance gain is claimed without a comparable benchmark. |
+| Q-ECO / ECO-01, ECO-02 | No new agent, adapter, or inventory pass is introduced. Provider tokens and cost are unavailable for this local code/test work and are not reported as zero. |
+| Q-RES / RES-02, RES-03, RES-04 | Existing backup, rollback, idempotency, CAS, and append-only evidence lifecycle remain in use; interruption, stale CAS, concurrent file changes, history preservation, and untouched evidence are covered by amendment regressions. |
+| ENG-01–03 | Names distinguish producer, target, ownership, and review reference; the change is limited to the active amendment path and its existing regression fixture. |
+| ENG-04–06 | The contract is technology-independent and validates exact paths, unique ownership, dependency order, and protected metadata without changing authorization or validation policy. |
+| ENG-07–08 | Review references do not grant writes or gates; positive, negative, lifecycle, concurrency, and audit cases are linked to `tests/test_plan_amendment.py` and `tests/test_contractual_governance_recovery.py`. |
+
+Apply uses the project lock and CAS over workflow, state, active revision and
+proposal digest. It rechecks each file, backs up the old workflow/state and
+affected evidence, records an append-only operation receipt, creates immutable
+plan revision snapshots, and supersedes only affected current-phase evidence.
+An interrupted operation is recovered from the verified transaction backup;
+an inconsistent transaction fails closed. Earlier-phase gates and the
+Completion Contract are preserved. No gate or readiness is created, and no
+gate transfers to the new revision. Apply returns the workflow to
+`PLAN_PROPOSED`; the operator must separately inspect and approve the revised
+plan with `cw plan approve` before work resumes.
+
+The public `plan.amend` projection includes the proposal identity, exact
+semantic diff, affected-evidence list, impact summary, authorization-required
+flag, and next action. These fields do not reveal the private authorization
+nonce or alter the existing `cw.output.v1` envelope. A public
+`authorization_sha256` commits the private receipt to the append-only state
+event; audit recomputes that digest and checks the authorized actor matches
+the operation's recorded operator.
+
 This public CLI addition is released as Core `0.15.0` under SemVer. It changes
 neither Plugin `0.1.0` nor `cw.remote.v1` and remains unavailable through MCP
 and Remote.
@@ -111,11 +276,15 @@ workflow and state byte-for-byte; a process interruption leaves a journal that
 the same command recovers before retrying.
 
 Successful amendment retains `PLAN_PROPOSED`, zero approved phases and the
-existing completion cycle. It appends only a `plan_amended` history event with
-old/new workflow hashes, input hash, Contract hash and backup path. It does not
-run a planner, implementer or reviewer and cannot create a revision, review,
-gate, readiness manifest or authorization. `cw plan approve` remains a
-separate human decision.
+existing completion cycle. It appends a `plan_amended` history event with
+old/new workflow hashes, input hash, Contract hash and backup path. Legacy
+plans without an explicit plan revision retain their existing behavior. When
+revision state is explicit, `cw plan amend --file` also persists a child
+revision and advances the active revision in the same recovery transaction;
+the old revision remains in the superseded revision set and an activation
+event links it to its parent. It does not run a planner, implementer or
+reviewer and cannot create a review, gate, readiness manifest or authorization.
+`cw plan approve` remains a separate human decision.
 
 Artifact-only amendment is also distinct from rebaseline. Rebaseline permits a
 review-driven phase-contract correction after `REVISE`; active amendment only

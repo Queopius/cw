@@ -2,6 +2,27 @@
   "schema_version": 1,
   "releases": [
     {
+      "version": "0.20.0",
+      "changes": [
+        "Added exact CAS-bound active plan amendments and explicit cross-phase review references without transferring artifact ownership or write access.",
+        "Preserved historical evidence and invalidated only evidence incompatible with the active contractual revision.",
+        "Added transactional runtime binding with pinned persistence, backups, receipts, recovery, and fail-closed host capability checks.",
+        "Added read-only project-scope diagnostics that do not grant authorization or adoption.",
+        "Kept CW Plugin 0.1.0, cw.remote.v1, cw.output.v1, and existing project and governance schema versions unchanged."
+      ]
+    },
+    {
+      "version": "0.19.1",
+      "changes": [
+        "Derived readiness metadata from the approved phase contract and preserved completed work during safe recovery from missing readiness.",
+        "Recorded immutable proposal snapshots, linked proposed and approved plan revisions, and required a human CLI actor in the audit history.",
+        "Preflighted required verification executables before costly repository snapshots, resolved relative PATH entries against the project execution directory, and executed the exact resolved binary.",
+        "Bounded project-change and run-event evidence inventories, failing closed when their documented resource limits are exceeded.",
+        "Recorded activity durations and provider-reported token observations without double-counting cumulative events or estimating cost.",
+        "Added guarded recovery for stale implementation sessions and adopted the permanent Q-SEC, Q-PERF, Q-ECO, and Q-RES engineering policy."
+      ]
+    },
+    {
       "version": "0.19.0",
       "changes": [
         "Rejected unsupported dry-run combinations before mutating workflow state, approval gates, or human authorization records.",

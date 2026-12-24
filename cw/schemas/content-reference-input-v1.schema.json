@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cwcli.dev/schemas/cw.content-reference-input.v1.json",
+  "title": "CW content reference input v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "reference", "expected_entries"],
+  "properties": {
+    "schema": {"const": "cw.content-reference-input.v1"},
+    "source_claim": {"type": ["string", "null"], "minLength": 1, "maxLength": 1024},
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "reference_id", "manifest_path", "manifest_sha256", "lock_path", "lock_sha256",
+        "config_path", "config_sha256", "vendor_path", "vendor_root_sha256", "vendor_manifest_sha256", "packages"
+      ],
+      "properties": {
+        "schema": {"const": "cw.cargo-vendor-reference.v1"},
+        "reference_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "reference_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "manifest_path": {
+          "type": "string", "minLength": 1, "maxLength": 4096,
+          "description": "Explicit canonical project-relative path ending in Cargo.toml. Nested single-package manifests are supported when the lockfile is in the same directory."
+        },
+        "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "lock_path": {
+          "type": "string", "minLength": 1, "maxLength": 4096,
+          "description": "Explicit canonical project-relative path ending in Cargo.lock and co-located with manifest_path."
+        },
+        "lock_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "config_path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "config_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "vendor_path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "vendor_root_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "vendor_manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "packages": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version", "source", "checksum"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1, "maxLength": 128},
+              "version": {"type": "string", "minLength": 1, "maxLength": 128},
+              "source": {"const": "registry+https://github.com/rust-lang/crates.io-index"},
+              "checksum": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
+          }
+        }
+      }
+    },
+    "expected_entries": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "kind", "node_sha256", "mode", "size_bytes", "entry_count", "file_count", "directory_count"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+          "kind": {"enum": ["file", "directory"]},
+          "node_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "mode": {"type": "integer", "minimum": 0, "maximum": 4095},
+          "size_bytes": {"type": "integer", "minimum": 0},
+          "entry_count": {"type": "integer", "minimum": 1},
+          "file_count": {"type": "integer", "minimum": 0},
+          "directory_count": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  }
+}

@@ -74,24 +74,6 @@
       "positionals": []
     },
     {
-      "name": "retry",
-      "options": [
-        "--all",
-        "--cursor",
-        "--debug",
-        "--expand",
-        "--fields",
-        "--json",
-        "--limit",
-        "--llm",
-        "--no-color",
-        "--output",
-        "--quiet",
-        "--verbose"
-      ],
-      "positionals": []
-    },
-    {
       "name": "version",
       "options": [
         "--all",
@@ -182,12 +164,48 @@
       "positionals": []
     },
     {
-      "name": "plan",
+      "name": "retry",
       "options": [
-        "--add-artifact",
         "--all",
         "--apply",
         "--authorize",
+        "--cursor",
+        "--debug",
+        "--dry-run",
+        "--expand",
+        "--expected-state-sha256",
+        "--expected-workflow-sha256",
+        "--fields",
+        "--json",
+        "--limit",
+        "--llm",
+        "--no-color",
+        "--output",
+        "--proposal-sha256",
+        "--quiet",
+        "--reason",
+        "--retry-id",
+        "--verbose"
+      ],
+      "positionals": [
+        {
+          "name": "action",
+          "choices": [
+            "reconcile"
+          ],
+          "required": false
+        }
+      ]
+    },
+    {
+      "name": "plan",
+      "options": [
+        "--add-artifact",
+        "--add-review-path",
+        "--all",
+        "--apply",
+        "--authorize",
+        "--cover-future-artifact",
         "--cursor",
         "--debug",
         "--dry-run",
@@ -201,6 +219,7 @@
         "--file",
         "--goal",
         "--json",
+        "--justification",
         "--limit",
         "--llm",
         "--no-color",
@@ -210,6 +229,9 @@
         "--output",
         "--phase",
         "--proposal",
+        "--proposal-id",
+        "--proposal-sha256",
+        "--propose",
         "--quiet",
         "--reason",
         "--review-ref",
@@ -349,6 +371,108 @@
       "positionals": []
     },
     {
+      "name": "preflight",
+      "options": [
+        "--all",
+        "--cursor",
+        "--debug",
+        "--expand",
+        "--fields",
+        "--json",
+        "--limit",
+        "--llm",
+        "--no-color",
+        "--operation",
+        "--output",
+        "--phase",
+        "--quiet",
+        "--verbose"
+      ],
+      "positionals": []
+    },
+    {
+      "name": "candidate",
+      "options": [
+        "--all",
+        "--apply",
+        "--authorize",
+        "--content-reference-id",
+        "--cursor",
+        "--debug",
+        "--dry-run",
+        "--expand",
+        "--fields",
+        "--json",
+        "--limit",
+        "--llm",
+        "--no-color",
+        "--non-interactive",
+        "--output",
+        "--phase",
+        "--proposal-id",
+        "--proposal-sha256",
+        "--propose",
+        "--protected-metadata-reconciliation-id",
+        "--quiet",
+        "--reason",
+        "--rollback-receipt-id",
+        "--verbose",
+        "--yes"
+      ],
+      "positionals": [
+        {
+          "name": "action",
+          "choices": [
+            "adopt",
+            "recover",
+            "runtime-bind",
+            "diagnose-scope"
+          ],
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "content-reference",
+      "options": [
+        "--all",
+        "--apply",
+        "--authorize",
+        "--cursor",
+        "--debug",
+        "--dry-run",
+        "--expand",
+        "--fields",
+        "--file",
+        "--json",
+        "--limit",
+        "--llm",
+        "--no-color",
+        "--non-interactive",
+        "--output",
+        "--phase",
+        "--proposal-id",
+        "--proposal-sha256",
+        "--quiet",
+        "--reason",
+        "--reference-id",
+        "--verbose",
+        "--yes"
+      ],
+      "positionals": [
+        {
+          "name": "action",
+          "choices": [
+            "propose",
+            "show",
+            "apply",
+            "recover"
+          ],
+          "required": true
+        }
+      ]
+    },
+    {
       "name": "error",
       "options": [
         "--all",
@@ -371,18 +495,30 @@
       "name": "repair",
       "options": [
         "--all",
+        "--apply",
+        "--authorize",
         "--cursor",
         "--debug",
+        "--dispose-session",
+        "--dry-run",
         "--expand",
         "--fields",
         "--json",
         "--limit",
         "--llm",
         "--no-color",
+        "--non-interactive",
         "--output",
+        "--proposal-id",
+        "--proposal-sha256",
+        "--propose",
         "--quiet",
+        "--reason",
+        "--reconcile-protected-metadata",
+        "--recover",
         "--reopen",
-        "--verbose"
+        "--verbose",
+        "--yes"
       ],
       "positionals": []
     },
@@ -603,7 +739,16 @@
         {
           "name": "schema_name",
           "choices": [
-            "cw.output.v1"
+            "cw.output.v1",
+            "cw.preflight.policy.v1",
+            "cw.preflight.v1",
+            "cw.content-reference-input.v1",
+            "cw.content-reference-proposal.v1",
+            "cw.governed-content-reference.v1",
+            "cw.content-reference-receipt.v1",
+            "cw.review-content-policy.v1",
+            "cw.protected-metadata-reconciliation-proposal.v1",
+            "cw.protected-metadata-reconciliation-receipt.v1"
           ],
           "required": true
         }

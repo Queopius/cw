@@ -300,23 +300,28 @@ class OperationSupervisor:
                     self._futures.pop(key, None)
 
     def status(self, project: ResolvedProject, operation_id: str) -> OperationResult:
-        record = self._load(project, operation_id)
-        if record["status"] in {OperationStatus.QUEUED.value, OperationStatus.RUNNING.value}:
-            owner = record.get("supervisor_pid")
-            if isinstance(owner, int) and not process_is_alive(owner):
-                record.update({
-                    "status": OperationStatus.BLOCKED.value,
-                    "stage": "recovery_required",
-                    "finished_at": utc_now(),
-                    "error": {
-                        "code": ApplicationErrorCode.INFRASTRUCTURE_FAILURE.value,
-                        "message": "The operation supervisor stopped; reconcile CW state before retrying",
-                        "retryable": True,
-                        "details": {},
-                    },
-                })
-                self._write(project, record)
-        return self._result(record)
+        # Serialize reads with the supervisor's atomic record replacements.
+        # On Windows, another thread opening the JSON while os.replace updates
+        # it can cause a sharing violation and leave the operation apparently
+        # RUNNING or expose a failed status poll instead of its terminal state.
+        with self._guard:
+            record = self._load(project, operation_id)
+            if record["status"] in {OperationStatus.QUEUED.value, OperationStatus.RUNNING.value}:
+                owner = record.get("supervisor_pid")
+                if isinstance(owner, int) and not process_is_alive(owner):
+                    record.update({
+                        "status": OperationStatus.BLOCKED.value,
+                        "stage": "recovery_required",
+                        "finished_at": utc_now(),
+                        "error": {
+                            "code": ApplicationErrorCode.INFRASTRUCTURE_FAILURE.value,
+                            "message": "The operation supervisor stopped; reconcile CW state before retrying",
+                            "retryable": True,
+                            "details": {},
+                        },
+                    })
+                    self._write(project, record)
+            return self._result(record)
 
     def cancel(self, project: ResolvedProject, operation_id: str) -> OperationResult:
         key = (project.handle.repository_id, operation_id)

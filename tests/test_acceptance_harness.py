@@ -21,6 +21,7 @@ from scripts.run_acceptance import (
     _fixture_evidence,
     _install_fake_codex,
     _interrupt,
+    _interrupt_harness_failure,
     _InvocationKind,
     _json_object,
     _managed_child_is_running,
@@ -953,6 +954,24 @@ class AcceptanceHarnessTests(unittest.TestCase):
                 self.assertRegex(failure.stage, r"^interrupt\.[a-z_]+$")
                 self.assertNotIn("STDOUT_PRIVATE_CANARY", str(failure))
                 self.assertNotIn("STDERR_PRIVATE_CANARY", str(failure))
+
+    def test_interrupt_harness_failure_binds_diagnostic_to_initialized_fixture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "fixture"
+            (root / ".cw/runtime").mkdir(parents=True)
+            failure = _interrupt_harness_failure(
+                "safe process observation",
+                stage="interrupt.child_cleanup",
+                cw=Path(temporary) / "venv/bin/cw",
+                root=root,
+                environment={},
+            )
+            captured = _capture_cw_diagnostic(failure)
+
+        self.assertTrue(captured["canonical_root_available"])
+        self.assertTrue(captured["project_metadata_present"])
+        self.assertEqual("envelope_missing", captured["binding_failure_reason"])
+        self.assertEqual("interrupt", failure.command_name)
 
     def test_posix_zombie_child_is_not_reported_as_running(self):
         with tempfile.TemporaryDirectory() as temporary:

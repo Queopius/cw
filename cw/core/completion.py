@@ -543,7 +543,7 @@ def _validate_extension_phases(root: Path, workflow: Workflow, phases: Any, requ
     normalized: list[dict[str, Any]] = []
     prior_number = max(int(phase.id.split("-", 1)[0]) for phase in workflow.phases)
     for offset, raw in enumerate(phases, start=1):
-        if not isinstance(raw, dict) or set(raw) != PHASE_FIELDS:
+        if not isinstance(raw, dict) or set(raw) not in (PHASE_FIELDS, PHASE_FIELDS | {"review_content_policy"}):
             raise CwError("Extension planner phase fields are invalid", ErrorCode.PLANNER_SCHEMA_ERROR)
         try:
             phase_number = int(str(raw.get("id", "0")).split("-", 1)[0])

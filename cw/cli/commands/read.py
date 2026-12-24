@@ -269,12 +269,18 @@ def doctor_checks(
             "detail": f"active for {session_phase}" if owner_active else f"detached; review ready for {session_phase}" if session else "none",
         })
         if readiness.exists():
-            if phase is None or session is None:
-                raise CwError("Readiness manifest has no active implementer session", ErrorCode.INVALID_STATE, "Run: cw repair")
+            if phase is None:
+                raise CwError("Readiness manifest has no active phase", ErrorCode.INVALID_STATE, "Run: cw status")
             manifest = load_readiness(root, phase)
-            if manifest["session_id"] != session["session_id"]:
-                raise CwError("Readiness manifest does not belong to the active implementer session", ErrorCode.INVALID_STATE, "Run: cw repair")
-            checks.append({"section": "Security", "name": "Readiness session", "status": "pass", "detail": phase.id})
+            if manifest["schema_version"] == 1:
+                if session is None or manifest["session_id"] != session["session_id"]:
+                    raise CwError("Readiness manifest does not belong to the active implementer session", ErrorCode.INVALID_STATE, "Run: cw repair")
+                owner_name = "Readiness session"
+                owner_detail = phase.id
+            else:
+                owner_name = "Readiness candidate"
+                owner_detail = manifest["candidate_context"]["adoption_id"]
+            checks.append({"section": "Security", "name": owner_name, "status": "pass", "detail": owner_detail})
         else:
             checks.append({"section": "Security", "name": "Readiness session", "status": "neutral", "detail": "none"})
         checks.append({"section": "Security", "name": ".codex runtime writes", "status": "neutral", "detail": "not required"})

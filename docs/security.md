@@ -51,6 +51,22 @@ hostile or accidental repository layout from redirecting CW writes outside the
 Git worktree. Repair backups preflight every included metadata tree and refuse
 nested symlinks before creating the backup destination.
 
+Active review-scope additions use immutable SHA-256-bound proposals. Proposal
+inspection is read-only; apply requires the exact proposal digest, an explicit
+human CLI authorization, and compare-and-swap checks over workflow, state, and
+plan revision. The proposal can add existing artifacts and review paths only;
+it cannot remove criteria, change dependencies, relax security restrictions,
+or change the Completion Contract. Paths are canonical project-relative files
+with symlinks, hard links, traversal, wildcard paths, and CW metadata excluded.
+Apply backs up affected metadata and evidence before committing the new plan
+revision, and it records incompatible current-phase evidence as append-only
+supersessions. It does not create readiness, approve a plan, or issue a gate.
+An `ERROR` state qualifies only when CW verifies a matching retryable
+infrastructure error for the active phase; an error state is not itself
+authorization. The human-authorization boundary is the locally trusted CW
+process plus explicit operator invocation or typed digest, not a cryptographic
+proof against a process with the same OS-user permissions.
+
 Before each implementer session, CW snapshots mandatory workflow metadata and
 all configured `protected_paths`. After Codex exits, existing protected content
 must be unchanged. The only accepted additions are one current-phase review and,

@@ -201,6 +201,7 @@ def error_summary(code: str, message: str) -> tuple[str, str]:
         "INTERNAL_ERROR": ("CW encountered an internal error", "The operation stopped safely. Run: cw error"),
         "PLAN_UNCLEAR": ("Project goal is unclear", message),
         "PLAN_REQUIRED": ("Development plan required", "Create a development plan before starting implementation."),
+        "PREFLIGHT_BLOCKED": ("Preflight blocked", "A required project or toolchain precondition failed or could not be verified."),
         "NOTHING_TO_VALIDATE": ("Nothing to validate", "Create a development plan first."),
         "UPDATE_CHECK_ERROR": ("Update check unavailable", "CW could not read release metadata. Normal workflow use is unaffected."),
         "UPDATE_DOWNLOAD_ERROR": ("Update download failed", "The existing CW installation remains active."),
