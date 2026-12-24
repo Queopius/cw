@@ -1,0 +1,40 @@
+name: Adaptive CI Shadow Pilot
+
+on:
+  push:
+    branches: [feat/adaptive-ci-cd]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adaptive-ci-shadow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shadow-fixtures:
+    name: Experimental shadow fixtures (non-blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: Install YAML parser for workflow contract tests
+        run: python -m pip install PyYAML==6.0.3
+      - name: Verify experimental checkout identity
+        shell: bash
+        run: |
+          test "$GITHUB_REF" = refs/heads/feat/adaptive-ci-cd
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Run isolated CI policy and benchmark regressions
+        run: python -m unittest discover -s tests -p 'test_ci_*.py' -v
+      - name: Record scope of result
+        shell: bash
+        run: |
+          printf '%s\n' '## Experimental shadow pilot' 'Fixture regressions only. No official acceptance, no trusted gate, no skips authorized. All 14 official controls remain unchanged.' >> "$GITHUB_STEP_SUMMARY"

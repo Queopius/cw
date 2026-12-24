@@ -181,3 +181,16 @@ minutes or end-to-end wall time. See .github/ci-benchmark/README.md for
 source IDs, sample limitations and future controlled comparison. The
 combined isolated suite now passes 59 tests; no new GitHub acceptance
 has been run and no actual optimization saving has yet been measured.
+
+### Experimental hosted validation
+
+An isolated push workflow, Adaptive CI Shadow Pilot, is restricted to
+feat/adaptive-ci-cd. It uses one Ubuntu runner, read-only repository
+permissions, pinned actions, no persisted checkout credentials, no secrets,
+and a ten-minute execution limit. It does not run on the four promotion
+branches or any PR, and it cannot publish or grant an official check.
+The targeted tests include 20 synthetic two-parent Git merge scenarios
+(10 editorial combinations and 10 material/mixed cases). These are fixtures,
+not the 20 representative real PR observations required for activation.
+The branch workflow exercises the focused CI policy suite on GitHub if
+scheduled; it is not native platform or full repository acceptance.
