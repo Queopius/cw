@@ -55,20 +55,19 @@ jobs:
           python -m build
           python scripts/build_release.py --output dist --channel stable --component core
           python scripts/validate_release_assets.py --directory dist --component core
+      - name: Restore/save verified historical fixtures (opt-in dev PR benchmark)
+        continue-on-error: true
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev' && vars.CW_CI_PUBLIC_FIXTURE_CACHE == 'true'
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ runner.temp }}/cw-public-0.17.0
+          key: cw-public-fixtures-v1-${{ runner.os }}-${{ hashFiles('scripts/ci_public_fixtures.py') }}
       - name: Verify stable updater and immutable public Plugin compatibility
         run: |
           python -m pip install --force-reinstall dist/*.whl
           public_dir="$RUNNER_TEMP/cw-public-0.17.0"
           mkdir -p "$public_dir"
-          curl --proto '=https' --tlsv1.2 --location --fail --silent --show-error \
-            --output "$public_dir/codex_workflow-0.17.0-py3-none-any.whl" \
-            https://github.com/Queopius/cw/releases/download/v0.17.0/codex_workflow-0.17.0-py3-none-any.whl
-          curl --proto '=https' --tlsv1.2 --location --fail --silent --show-error \
-            --output "$public_dir/cw-0.17.0-linux-x86_64.tar.gz" \
-            https://github.com/Queopius/cw/releases/download/v0.17.0/cw-0.17.0-linux-x86_64.tar.gz
-          curl --proto '=https' --tlsv1.2 --location --fail --silent --show-error \
-            --output "$public_dir/cw-plugin-0.1.0.zip" \
-            https://github.com/Queopius/cw/releases/download/v0.14.1/cw-plugin-0.1.0.zip
+          python scripts/ci_public_fixtures.py --directory "$public_dir"
           python scripts/validate_public_plugin_compatibility.py \
             --archive "$public_dir/cw-plugin-0.1.0.zip" \
             --sha256 b59275bb7e7a32e58c1d48202c9cf489874a6d21ce15fad3ef4cd6f202512021 \

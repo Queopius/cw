@@ -60,6 +60,9 @@ class QualityGateTests(unittest.TestCase):
         self.assertFalse(r["authorizes_merge"])
         self.assertFalse(r["authorizes_omission"])
         self.assertEqual(r["recommendation"], "editorial-candidate")
+        self.assertEqual(len(r["hypothetical_omissions"]), 13)
+        self.assertEqual(r["required_jobs"], 14)
+        self.assertFalse(any(x["name"] == "Documentation" for x in r["hypothetical_omissions"]))
 
     def test_editorial_missing_platform_is_still_blocked(self):
         d = fixture()

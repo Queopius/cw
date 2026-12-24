@@ -44,16 +44,37 @@ jobs:
         run: npm install --global @openai/codex@0.148.0
       - name: Run native platform and fake-Codex contract tests
         run: python -m unittest tests.test_platform tests.test_fake_codex
-      - name: Run platform-neutral MCP stdio and controlled-action contract tests
+      - name: Install remote contract dependencies
+        shell: bash
+        env:
+          CW_TEST_GIT_MARKETPLACE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python -m pip install ".[remote]"
+      - name: MCP and Plugin contract coverage
         shell: bash
         env:
           CW_TEST_GIT_MARKETPLACE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python -m pip install ".[remote]"
           python -m unittest tests.test_mcp_runtime tests.test_mcp_actions tests.test_plugin_candidate tests.test_plugin_installation tests.test_plugin_hardening tests.test_chatgpt_development tests.test_plugin_production_readiness
-          python -m unittest tests.test_remote_gateway
-          python -m unittest tests.test_plan_amendment tests.test_plan_revisions
-          python -m unittest tests.test_staging_bootstrap
+      - name: Remote gateway contract coverage
+        shell: bash
+        env:
+          CW_TEST_GIT_MARKETPLACE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python -m unittest tests.test_remote_gateway
+      - name: Plan amendment and revision coverage
+        shell: bash
+        env:
+          CW_TEST_GIT_MARKETPLACE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python -m unittest tests.test_plan_amendment tests.test_plan_revisions
+      - name: Staging bootstrap contract coverage
+        shell: bash
+        env:
+          CW_TEST_GIT_MARKETPLACE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python -m unittest tests.test_staging_bootstrap
+      - name: Validate MCP and candidate contracts
+        shell: bash
+        env:
+          CW_TEST_GIT_MARKETPLACE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
           python scripts/run_mcp_acceptance.py
           python scripts/validate_plugin_candidate.py
           python scripts/validate_plugin_production_readiness.py

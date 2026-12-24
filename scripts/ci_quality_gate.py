@@ -79,6 +79,7 @@ def evaluate(document: Any) -> dict:
         "authorizes_omission": False, "status": "BLOCKED",
         "recommendation": "full", "required_jobs": len(EXPECTED),
         "observed_successes": 0, "issues": [],
+        "hypothetical_omissions": [],
     }
     issues = result["issues"]
     if not _exact(document, {"schema", "identity", "impact", "runs", "jobs"}):
@@ -89,6 +90,13 @@ def evaluate(document: Any) -> dict:
         return result
     identity = document["identity"]
     result["recommendation"] = _plan(document["impact"], identity)
+    if result["recommendation"] == "editorial-candidate":
+        # Planning-only output for benchmark and review. Execution remains
+        # the full 14-job inventory until external enforcement is proven.
+        result["hypothetical_omissions"] = [
+            {"workflow": workflow, "name": name}
+            for workflow, name in sorted(EXPECTED - {(CI, "Documentation")})
+        ]
     runs = document["runs"]
     if (type(runs) is not dict or set(runs) != set(JOBS)
             or not all(_exact(r, RUN_FIELDS) and _positive(r["id"])

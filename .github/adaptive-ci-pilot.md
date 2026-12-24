@@ -59,3 +59,110 @@ Next: validate the trusted collection and enforcement architecture, collect
 actual checkout/runner/toolchain identities from native jobs, test adversarial
 and stale evidence in a sandbox, and independently review policy/required-check
 migration. Never activate documentation-only routing before these steps.
+
+## Completion candidate — safe optimizations and explicit activation boundary
+
+### Implemented on this branch
+
+- P0 classification and gate: shadow only; hypothetical editorial route leaves
+  Documentation and proposes 13 omissions from the *existing* 14 jobs (a
+  production solution also needs classification and an independent required
+  gate, so goal is 3 jobs total). No omissions have been authorized.
+- P1 dev PRs: links, source-link policy and navigation checks now run once in
+  the dedicated Documentation job instead of six times. The five matrix
+  suites and contract/version checks remain. Fifteen direct command invocations
+  avoided per dev PR when this candidate is integrated. Full promotion commands
+  still run with identical inventory. No measured runner-minute saving yet.
+- Secure fixture cache: cache only three public historical blobs in dev PRs,
+  opt-in only via CW_CI_PUBLIC_FIXTURE_CACHE=true after a benchmark, no
+  restore-key fallback, no publish cache and no secrets. Every byte stream
+  is SHA-256 verified before use. Corruption or cache service failure falls
+  back to secure downloads; a bad download fails instead of passing. Original
+  compatibility validators remain. Warm hit avoids up to three downloads;
+  total fixture transfer 1,154,998 bytes from GitHub release metadata,
+  so cache overhead may outweigh savings; real hit rates/timing N/D. No claim of locked transitive dependencies;
+  general pip/npm/Docker caching remains deferred until hashed/locked inputs
+  and a comparable cold/warm experiment justify it (cache is not evidence).
+- Native matrix: split its costly combined block into six named steps with
+  unchanged shell, environment, commands and order. All four native platforms,
+  installed-wheel, installers and recovery coverage remain. This is profiling,
+  not a claim that tests are independent of OS; remove repetitions only after
+  test-ID inventory and positive/negative coverage mapping show equivalence.
+- Read the Docs and manual Real Codex inputs: use environment variables and
+  validate the version/project format; Codex accepts an exact stable numeric
+  version. No invocation of real Codex. Release remains read-only except the
+  existing publish job. RTD sync is a separate job after verify, while publish
+  needs both verify and RTD success. This adds one Linux job per release but
+  supports retry after RTD failure without rebuilding when verified artifact
+  is still available; expired/missing artifacts require full verification.
+  Publication ordering and asset allowlist unchanged.
+- Read-only snapshot tool: python -m scripts.ci_github_snapshot --pr NUMBER
+  --ci-run RUN_ID --platform-run RUN_ID. One GET per PR/run/job list, no
+  polling. GitHub run metadata is not actual checkout attestation, so tool
+  reports BLOCKED even with 14 observed successes. It never writes checks.
+- Reuse policy: compare complete job input identity and successful source
+  status, including exact base/head/merge/tree, policy and workflow digests,
+  runner, tools, dependency, test and environment digests. Compatibility is
+  advisory; identical tree alone cannot authorize reuse, e.g. marketplace
+  test uses PR head. No cross-promotion evidence is accepted by this code.
+
+### Mandatory activation sequence (not performed)
+
+1. Verify current required-check names and branch/ruleset policy with a
+   maintainer-admin read. On a personal repository, do not assume organization
+   required-workflow rulesets are available. Decide a genuinely independent
+   trusted required check (supported ruleset-controlled workflow or separately
+   controlled GitHub App). A check name alone or a contributor-editable caller
+   is not a trusted boundary. No pull_request_target execution of proposed code.
+2. Review dependencies of the four editorial candidate paths and the exact
+   changed content. Preserve README/package/version, contracts, governance,
+   security documents, workflow, manifests, symlinks, unknowns as full. Record
+   human scope approval for changes that affect normative instructions.
+3. Run shadow observations on representative PRs (10 editorial and 10
+   material/mixed as initial sample). Use actual tested merge tree, checked-out
+   identity and verified workflow provenance. Authenticate each job observation
+   via an independently controlled evidence collector. Verify artifact digests
+   against authenticated run, workflow, effective attempt and conclusion.
+   No secrets or write-token in untrusted jobs. Derive expected policy and
+   fingerprints independently, never accept them solely from PR JSON.
+4. Only after independent review and maintainer acceptance, migrate required
+   checks to the independent gate. Gate runs on every relevant change, checks
+   exact PR head/base and provenance, and fails closed on missing/stale,
+   unexpected, failed, cancelled or skipped required jobs. A deliberately
+   not-required operation is recorded as NOT_REQUIRED, never PASS. Enforce
+   safe rollback by re-establishing the old required checks before disabling
+   the new gate. Keep all 14 official controls until migration is validated.
+5. Activate docs-only routing in dev first; evaluate post-merge pushes with
+   independently verified before/after inputs, not merely previous PR status.
+   Promotions remain full until an explicit, approved policy for equivalent
+   evidence is validated. Preserve SHA-bound human authorization and
+   fresh base/head snapshot in every promotion. For future cross-promotion
+   reuse, prove test-specific input equivalence rather than dropping context
+   fields; attest exact tree, policy, workflow, OS, toolchain, dependencies,
+   test IDs, context-dependent inputs and source trust.
+6. Measure runner-active vs queue time, cold/warm cache, canceled/retried jobs,
+   docs-only vs material PRs, quality and recovery on comparable candidates.
+   Baseline 28.4 runner-min per full 14-job cycle from the earlier four-run
+   sample. 30–45% overall reduction and 14→3 jobs on editorial changes
+   are objectives, not measured results. Record cost and token data N/D where
+   unavailable. No agent polling. Rollback by reviewed revert once safe.
+
+The branch candidate is not a release, not deployed and not authorization
+to skip checks. Final integration readiness remains PARTIAL until the
+release freeze ends, independent review and full GitHub acceptance complete,
+and the trusted enforcement and policy migration are proven. No change to
+existing publication or four branch tips is authorized by this document.
+
+### Candidate acceptance record (local, 24 December 2026)
+
+52 pilot regressions passed on an isolated Python 3.12 fixture containing
+the exact changed scripts/Makefile/workflows; four existing release hygiene
+checks also passed against the candidate (56 focused tests total).
+All five workflow YAML files and applicable Bash scripts parsed; PowerShell
+execution, real network cache hit/miss and full repository suite not run.
+The GitHub API reported the three immutable fixture digests matching the
+pinned values. The one-shot PR #140 observation reported 13/14 successes,
+ARM64 not successful, and provenance/trusted-policy not attested. No polling.
+Protection endpoint returned 403; accessible repository ruleset list was
+empty. This does not establish absence of branch protection. No branch
+settings changed. No acceptance or actual measured wall-time/cost claim.

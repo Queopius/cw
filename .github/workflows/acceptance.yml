@@ -49,8 +49,13 @@ jobs:
           node-version: "22"
       - name: Install exact Codex and current CW
         shell: pwsh
+        env:
+          CW_CODEX_VERSION: ${{ inputs.codex-version }}
         run: |
-          npm install --global "@openai/codex@${{ inputs.codex-version }}"
+          if ($env:CW_CODEX_VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "An exact stable Codex version is required."
+          }
+          npm install --global "@openai/codex@$env:CW_CODEX_VERSION"
           python -m pip install --no-deps .
           codex --version
           cw version --json
