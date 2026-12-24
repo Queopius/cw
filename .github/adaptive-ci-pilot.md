@@ -26,3 +26,36 @@ Do not open or merge the PR while 0.20.0 promotion remains active. Before
 any documentation-only job omission, implement and approve a trusted gate,
 validated impact policy and fail-closed evidence; never authorize from PR
 controlled data or a skipped status alone.
+
+## Phase 3 — offline Quality Gate, shadow contract
+
+The inventory is exactly 10 CI and 4 Platform Acceptance jobs. The evaluator
+in scripts/ci_quality_gate.py receives a normalized evidence envelope. It
+binds each observation to a repository, event, target, base/head and actual
+checked-out merge/tree identities, policy digest, workflow digest, run/attempt
+and unique job identity. No unknown, missing, duplicate, skipped, neutral,
+queued, cancelled or non-successful job can complete the observation. Older
+successful attempts may be represented only by a future authenticated
+effective-job adapter, not by accepting untrusted historical JSON.
+The impact recommendation is advisory; even editorial candidates require
+all 14 observations today. COMPLETE_OBSERVATION is not a gate grant; both
+authorization flags are always false. A malformed or unavailable input
+returns BLOCKED. No workflow integration, GitHub permissions or protected
+checks change in this phase.
+
+Q-SEC / SEC-02/03 and ENG-06/07/08: reject mismatched identities and closed
+schemas; the offline module cannot authenticate the input, derive the expected
+policy from a trusted source, validate actual checkout provenance, or verify
+the effective latest job view. A production gate must perform those
+operations outside the PR author's control. A contributor-editable script,
+an Actions success status for a skipped job or a manifest supplied by a PR
+must never be used to approve omissions. Use an independently controlled,
+required workflow/check integration after inspecting actual branch settings.
+No secret or write-enabled execution of PR code. Q-PERF/ECO: the evaluator is
+deterministic and makes no network or AI calls; no runner savings claimed.
+Q-RES: all unknowns fail closed, keep promotion certification unchanged.
+
+Next: validate the trusted collection and enforcement architecture, collect
+actual checkout/runner/toolchain identities from native jobs, test adversarial
+and stale evidence in a sandbox, and independently review policy/required-check
+migration. Never activate documentation-only routing before these steps.
