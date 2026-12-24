@@ -1,0 +1,378 @@
+{
+  "schema": "cw.ci-acceptance-checkpoint.v1",
+  "date": "2026-12-24",
+  "candidate": "b6d863a962ed2d3b28c00db9c2ac02ea5105564d",
+  "hosted": {
+    "run": 51576172968,
+    "job": 159406609655,
+    "conclusion": "success",
+    "targeted_tests": 83,
+    "test_seconds": 2.574,
+    "runner_active_seconds": 12
+  },
+  "protections": {
+    "source": "GET /repos/Queopius/cw/branches/{branch}",
+    "branches": [
+      {
+        "branch": "dev",
+        "sha": "2d2650e00d03a4d6ad6ed62990ea4441dc3bd202",
+        "protected": true,
+        "protection": {
+          "enabled": true,
+          "required_status_checks": {
+            "enforcement_level": "everyone",
+            "contexts": [
+              "Python 3.10",
+              "Python 3.11",
+              "Python 3.12",
+              "Python 3.13",
+              "Python 3.14",
+              "Build distribution",
+              "MCP governed protocol and actions",
+              "Remote gateway, OAuth, and agent contracts",
+              "Plugin candidate contracts",
+              "Documentation",
+              "Linux x86_64",
+              "Windows x86_64",
+              "macOS arm64",
+              "macOS Intel"
+            ],
+            "checks": [
+              {
+                "context": "Python 3.10",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.11",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.12",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.13",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.14",
+                "app_id": 15368
+              },
+              {
+                "context": "Build distribution",
+                "app_id": 15368
+              },
+              {
+                "context": "MCP governed protocol and actions",
+                "app_id": 15368
+              },
+              {
+                "context": "Remote gateway, OAuth, and agent contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Plugin candidate contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Documentation",
+                "app_id": 15368
+              },
+              {
+                "context": "Linux x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "Windows x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS arm64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS Intel",
+                "app_id": 15368
+              }
+            ]
+          }
+        }
+      },
+      {
+        "branch": "prod",
+        "sha": "6fc62cfecf486701a832b156e2dd060afb7bc95d",
+        "protected": true,
+        "protection": {
+          "enabled": true,
+          "required_status_checks": {
+            "enforcement_level": "non_admins",
+            "contexts": [
+              "Python 3.10",
+              "Python 3.11",
+              "Python 3.12",
+              "Python 3.13",
+              "Python 3.14",
+              "Build distribution",
+              "MCP governed protocol and actions",
+              "Remote gateway, OAuth, and agent contracts",
+              "Plugin candidate contracts",
+              "Documentation",
+              "Linux x86_64",
+              "Windows x86_64",
+              "macOS arm64",
+              "macOS Intel"
+            ],
+            "checks": [
+              {
+                "context": "Python 3.10",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.11",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.12",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.13",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.14",
+                "app_id": 15368
+              },
+              {
+                "context": "Build distribution",
+                "app_id": 15368
+              },
+              {
+                "context": "MCP governed protocol and actions",
+                "app_id": 15368
+              },
+              {
+                "context": "Remote gateway, OAuth, and agent contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Plugin candidate contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Documentation",
+                "app_id": 15368
+              },
+              {
+                "context": "Linux x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "Windows x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS arm64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS Intel",
+                "app_id": 15368
+              }
+            ]
+          }
+        }
+      },
+      {
+        "branch": "release",
+        "sha": "061701187577c07ea2f3e5263cce3ee2208f436f",
+        "protected": true,
+        "protection": {
+          "enabled": true,
+          "required_status_checks": {
+            "enforcement_level": "non_admins",
+            "contexts": [
+              "Python 3.10",
+              "Python 3.11",
+              "Python 3.12",
+              "Python 3.13",
+              "Python 3.14",
+              "Build distribution",
+              "MCP governed protocol and actions",
+              "Remote gateway, OAuth, and agent contracts",
+              "Plugin candidate contracts",
+              "Documentation",
+              "Linux x86_64",
+              "Windows x86_64",
+              "macOS arm64",
+              "macOS Intel"
+            ],
+            "checks": [
+              {
+                "context": "Python 3.10",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.11",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.12",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.13",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.14",
+                "app_id": 15368
+              },
+              {
+                "context": "Build distribution",
+                "app_id": 15368
+              },
+              {
+                "context": "MCP governed protocol and actions",
+                "app_id": 15368
+              },
+              {
+                "context": "Remote gateway, OAuth, and agent contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Plugin candidate contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Documentation",
+                "app_id": 15368
+              },
+              {
+                "context": "Linux x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "Windows x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS arm64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS Intel",
+                "app_id": 15368
+              }
+            ]
+          }
+        }
+      },
+      {
+        "branch": "staging",
+        "sha": "6ebecb7e07164c56299c90cab13e75528580fcf9",
+        "protected": true,
+        "protection": {
+          "enabled": true,
+          "required_status_checks": {
+            "enforcement_level": "non_admins",
+            "contexts": [
+              "Python 3.10",
+              "Python 3.11",
+              "Python 3.12",
+              "Python 3.13",
+              "Python 3.14",
+              "Build distribution",
+              "MCP governed protocol and actions",
+              "Remote gateway, OAuth, and agent contracts",
+              "Plugin candidate contracts",
+              "Documentation",
+              "Linux x86_64",
+              "Windows x86_64",
+              "macOS arm64",
+              "macOS Intel"
+            ],
+            "checks": [
+              {
+                "context": "Python 3.10",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.11",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.12",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.13",
+                "app_id": 15368
+              },
+              {
+                "context": "Python 3.14",
+                "app_id": 15368
+              },
+              {
+                "context": "Build distribution",
+                "app_id": 15368
+              },
+              {
+                "context": "MCP governed protocol and actions",
+                "app_id": 15368
+              },
+              {
+                "context": "Remote gateway, OAuth, and agent contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Plugin candidate contracts",
+                "app_id": 15368
+              },
+              {
+                "context": "Documentation",
+                "app_id": 15368
+              },
+              {
+                "context": "Linux x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "Windows x86_64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS arm64",
+                "app_id": 15368
+              },
+              {
+                "context": "macOS Intel",
+                "app_id": 15368
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "full_admin_endpoint": "403",
+    "rulesets_visible": [],
+    "strict_up_to_date": "NOT_VERIFIED",
+    "direct_push_and_bypass": "NOT_VERIFIED"
+  },
+  "historical_screen": {
+    "pr_count": 39,
+    "editorial_allowlist_matches": 0,
+    "real_positive_cohort": "NOT_MET"
+  },
+  "independent_app": "DEFERRED_BY_MAINTAINER",
+  "release_freeze": {
+    "release": "v0.20.0",
+    "release_tag_http": 404,
+    "pr": 140,
+    "status": "open"
+  },
+  "acceptance": "PARTIAL",
+  "activation": "BLOCKED",
+  "authorizes_omission": false,
+  "authorizes_reuse": false
+}

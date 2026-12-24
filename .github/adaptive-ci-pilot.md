@@ -240,3 +240,28 @@ implemented; 83 focused tests passed locally in an isolated candidate.
 No actual App, check publisher, authenticated evidence collector or durable
 delivery ledger is deployed. The existing official inventory remains full.
 See [ADR](adaptive-ci-governance.md) for precise limits.
+
+### Acceptance checkpoint (24 December 2026)
+
+The exact prototype candidate b6d863a962ed2d3b28c00db9c2ac02ea5105564d
+passed hosted run [51576172968](https://github.com/Queopius/cw/actions/runs/51576172968).
+Job 159406609655 logged 83 targeted tests in 2.574 seconds (12 seconds
+runner-active). Local and remote targeted suites pass; no full repository
+or multiplatform acceptance ran on this experimental revision.
+
+Branch metadata now confirms all four branches are protected and advertise
+the same 14 required check contexts, source app_id 15368. dev reports
+enforcement_level everyone; staging, release and prod report non_admins.
+The direct admin protection endpoint still returned 403; strict base
+freshness, direct-push restrictions, and other bypass settings are not
+verified. Empty exposed ruleset list does not imply absent protection.
+See .github/ci-benchmark/acceptance-checkpoint.json for normalized evidence.
+
+Founder decision: defer the independent GitHub App. Keep its offline
+prototype; do not install or deploy a service. Acceptance and activation
+remain the current phase, before cross-promotion reuse. The historical
+screen found zero eligible editorial cases among 39 closed dev PRs; no
+new actual PR against protected branches is authorized during release
+freeze. Full 14 controls remain mandatory. No automatic editorial omission
+or cross-promotion reuse may be activated on this record. The release tag
+lookup is 404 and PR #140 is still open; do not make protection changes.

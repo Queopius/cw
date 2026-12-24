@@ -210,3 +210,12 @@ skipped jobs, cross-PR mismatch, selective retries, invalid signatures,
 scope, payload bounds and duplicate/conflicting deliveries. This is not the
 16-case live App acceptance. The branch-only hosted workflow will execute
 these regressions if scheduled; no official platform tests are affected.
+
+## Maintainer decision: defer deployment
+
+The maintainer explicitly postponed the independent GitHub App pending a
+demonstrated need and economical operation. Preserve the ADR and offline
+prototype as alternatives, not prerequisites to all CI optimization. The
+existing 14 required check contexts are visible on every principal branch.
+No automatic omission/attestation shortcut is authorized; an alternative
+must demonstrate independent trust or retain existing full controls.
