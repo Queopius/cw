@@ -32,7 +32,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install runtime dependencies and deterministic benchmark tokenizer
         run: python -m pip install ".[test]" "tiktoken==0.14.0"
-      - name: Compile and test
+      - name: Compile and test (dev pull request)
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+        run: make ci-runtime-check
+      - name: Compile and test (full)
+        if: github.event_name != 'pull_request' || github.base_ref != 'dev'
         run: make check
 
   package:
