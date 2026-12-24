@@ -194,3 +194,33 @@ The targeted tests include 20 synthetic two-parent Git merge scenarios
 not the 20 representative real PR observations required for activation.
 The branch workflow exercises the focused CI policy suite on GitHub if
 scheduled; it is not native platform or full repository acceptance.
+
+### Hosted result and historical PR screen (24 December 2026)
+
+[Run 51567033579](https://github.com/Queopius/cw/actions/runs/51567033579)
+completed successfully at 986e07216aa463d72dfef4c13c69253dade61863.
+Job 159376128524 logged 62 passing targeted tests in 1.850 s, including
+the two synthetic ten-scenario groups. The job timestamps show nine
+seconds of assigned runner activity and three seconds of known queue
+time. These are pilot-only timings, not results from an optimized full
+CI cycle and not a comparable savings measurement.
+
+Read-only retrospective: the closed PR list targeting dev returned 39
+records (38 merged, one closed unmerged). All changed-file pages were
+retrieved, including page two for #136. The normalized path/status
+inventory is in .github/ci-benchmark/history-dev-pr-screen.json.
+35 PRs changed paths outside docs/, one (#73) changed only
+docs/early-adopter-program.md, and three (#123, #75, #69) had empty
+file lists. None matches the current four-path editorial allowlist.
+All 39 must retain full controls under this screening. This is path
+screening, not a reconstruction of actual tested merge trees, file
+modes, or authenticated historical job evidence. No real positive
+editorial cohort was found; do not broaden the allowlist based on file
+extensions alone. The 10+10 real-PR activation sample remains unmet.
+
+Next: after release freeze, maintainer-admin must verify required-check
+policy and identify an independent enforcement mechanism. Collect real
+editorial cases without changing protected-branch checks; review exact
+document dependencies and content. Until then the pilot remains shadow,
+including promotions and documentation; no skips, merges or reuse are
+authorized by this result.

@@ -1,0 +1,5107 @@
+{
+  "schema": "cw.ci-shadow-history-screen.v1",
+  "repository": "Queopius/cw",
+  "query": "pulls?state=closed&base=dev&per_page=50",
+  "observed_on": "2026-12-24",
+  "policy_commit": "986e07216aa463d72dfef4c13c69253dade61863",
+  "scope": "Changed-path screening only; not checkout, modes, merge ancestry, job evidence or skip authority.",
+  "source_run": {
+    "id": 51567033579,
+    "job_id": 159376128524,
+    "head": "986e07216aa463d72dfef4c13c69253dade61863",
+    "conclusion": "success",
+    "tests": 62,
+    "test_seconds": 1.85,
+    "runner_active_seconds": 9,
+    "known_queue_seconds": 3
+  },
+  "pull_requests": [
+    {
+      "number": 138,
+      "head": "5fb22d588777d5e48911750249f26f5465bf5223",
+      "merged": "2026-12-24T07:48:39Z",
+      "complete": true,
+      "file_count": 16,
+      "files": [
+        {
+          "path": "cw/cli/commands/lifecycle.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/runner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/artifact_adoption.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/build.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/protected_metadata_reconciliation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/plan-amend/producer-completion.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_build_diagnostics.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governed_content_references.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_producer_review_coverage.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_protected_metadata_reconciliation.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 137,
+      "head": "5bc4589717633334b54adf52460d811232eaadda",
+      "merged": "2026-12-23T07:36:03Z",
+      "complete": true,
+      "file_count": 39,
+      "files": [
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/artifact_adoption.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/build.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/initialize.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/locking.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/protected_metadata_reconciliation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/project-layout.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/capabilities.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/contractual-governance/legacy-approved-plan.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_artifact_adoption.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_build_diagnostics.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_cli.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_contractual_governance_integrated_acceptance.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_contractual_governance_recovery.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_production_deployment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_protected_metadata_reconciliation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 136,
+      "head": "f933fc381cd787957d574e8de89975c141fee374",
+      "merged": "2026-12-23T06:05:52Z",
+      "complete": true,
+      "file_count": 150,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "AGENTS.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CONTRIBUTING.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "benchmarks/content-inventory-b2-linux-cpython310.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "benchmarks/content-inventory-b3-linux-cpython310.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/agents/reviewer.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/context.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/operations.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/status.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/cargo_vendor_inventory.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/deterministic.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/review_evidence.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/verification.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/candidate.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/content_reference.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/execution.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/lifecycle.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/preflight.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/read.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/main.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/artifact_adoption.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/commands.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/completion.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/content_inventory.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/errors.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/governed_content_references.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/initialize.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/integrity.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/layout.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/models.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_import.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/preflight.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/protected_metadata_reconciliation.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/rebaseline_recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/retry_reconciliation.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/review_content_policy.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/session_disposition.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/state.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/utils.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/workflow.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/execution/changes.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/execution/events.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/execution/runs.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/output_protocol.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/planning/planner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/preflight/__init__.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/preflight/adapters/__init__.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/preflight/adapters/executable.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/codex/extension-plan-output.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/codex/plan-output.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/content-reference-input-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/content-reference-proposal-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/content-reference-receipt-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/governed-content-reference-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/plan-proposal.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/preflight-policy-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/preflight-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/protected-metadata-reconciliation-proposal-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/protected-metadata-reconciliation-receipt-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/ready-for-review.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/review-content-policy-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/console.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/live.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/renderers.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture/content-inventory.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture/quality-attributes.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/completion-contracts.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/gates-and-reviews.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/live-execution.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/llm-output.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/operations-recovery/artifact-adoption.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/operations-recovery/governed-content-references.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/operations-recovery/index.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/operations/plan-rebaseline-recovery.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/performance/cw-0.19.0-baseline.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/planning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/preflight.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/project-layout.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/reviewer-infrastructure.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/workflow.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/capabilities.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "pyproject.toml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/benchmark_missing_tool_preflight.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/measure_content_inventory.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/docs-navigation.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/fake_codex/fake_codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/helpers.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_artifact_adoption.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_build_diagnostics.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_cargo_vendor_inventory.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_clean_init_planner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_cli.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_commands_and_config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_content_inventory.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_content_inventory_measurement.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_execution_changes.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_execution_preflight.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_fake_codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governed_content_references.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_legacy_recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_legacy_workflow_recovery_acceptance.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_live_execution.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_mcp_actions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_import.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_installation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_preflight_policy.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_production_deployment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_protected_metadata_reconciliation.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_rebaseline_recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_rebaseline_security_corrections.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_release_hygiene.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_retry_reconciliation.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_schema_and_audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_semantic_review_evidence.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_session_disposition.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_sessions_and_hooks.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_verification_cache_isolation.py",
+          "status": "added",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 132,
+      "head": "a947607026a3382829b5078506091c005f8281f4",
+      "merged": "2026-12-19T10:17:57Z",
+      "complete": true,
+      "file_count": 1,
+      "files": [
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 131,
+      "head": "4ab3e0d95e9ed5e52081ab81d8ff97abfff5865c",
+      "merged": "2026-12-19T09:43:47Z",
+      "complete": true,
+      "file_count": 2,
+      "files": [
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 129,
+      "head": "dc6345c90a45e7904c5567d150b05a8860da86a9",
+      "merged": "2026-12-19T08:54:09Z",
+      "complete": true,
+      "file_count": 87,
+      "files": [
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "MANIFEST.in",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "config/production-environment.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/structured_output.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/agents/reviewer.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/review_evidence.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/verification.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/execution.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/lifecycle.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/read.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/main.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/build.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/commands.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/completion.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/initialize.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/integrity.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_import.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/progress.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/reviews.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/state.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/workflow.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/output_protocol.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/planning/planner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/codex/plan-output.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/templates/.codex/hooks/phase_gate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/console.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/layout.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/renderers.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/operations-recovery/readiness-recovery.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/operations/production-eap.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/reviewer-infrastructure.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/testing/platform-support.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/workflow.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "engineering/CW-0.19.0-stabilization.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "maintenance/commercial-readiness.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/capabilities.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/install.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_production_deployment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/codex-0.177.4-reviewer-agent-message-sanitized.jsonl",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/docs-navigation.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_build_diagnostics.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_clean_init_planner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_cli.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_codex_adapter.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_commands_and_config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_commercial_readiness_demos.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_completion_contract.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_init_security.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_installer.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_legacy_recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_mcp_runtime.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_import.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_planner_backend.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_production_deployment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_protected_paths.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_evidence_normalization.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_revisions.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_semantic_review_evidence.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_sessions_and_hooks.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_ui_redesign.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 123,
+      "head": "c80c6d17a9dbcc8a80bf151d86dd0c2f73156fb6",
+      "merged": "2026-08-31T08:20:08Z",
+      "complete": true,
+      "file_count": 0,
+      "files": [],
+      "screen": "full-empty"
+    },
+    {
+      "number": 122,
+      "head": "3241a0308e8ca1f5d891d138defd5698d2744562",
+      "merged": "2026-08-30T22:32:07Z",
+      "complete": true,
+      "file_count": 11,
+      "files": [
+        {
+          "path": "config/staging-environment.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/acceptance/governance-exception-2026-08-30.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/operations/governance-exceptions.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/operations/staging-deploy.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "render.yaml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_production_deployment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_staging_bootstrap.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/docs-navigation.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_staging_bootstrap.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 114,
+      "head": "c99d904099e5168753e008e187b7ba59f1d084ac",
+      "merged": "2026-08-29T08:19:16Z",
+      "complete": true,
+      "file_count": 13,
+      "files": [
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 113,
+      "head": "b8af95b2508924b2509e6b95663fdb9c0bc86cd9",
+      "merged": "2026-08-29T08:02:16Z",
+      "complete": true,
+      "file_count": 13,
+      "files": [
+        {
+          "path": "cw/adapters/codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/agents/reviewer.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/review_evidence.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/errors.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/reviews.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/gates-and-reviews.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/reviewer-infrastructure.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/fake_codex/fake_codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_semantic_review_evidence.py",
+          "status": "added",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 109,
+      "head": "b413c96c922d3fbe682715cf23c28de27d591e93",
+      "merged": "2026-08-28T22:50:47Z",
+      "complete": true,
+      "file_count": 19,
+      "files": [
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/verification.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/reviewer-infrastructure.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/reviewer-infrastructure-sanitized.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_codex_adapter.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_commands_and_config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 105,
+      "head": "c7f9fedfb57c9d318d37ff46bbcbd1df8857ca77",
+      "merged": "2026-08-28T19:43:21Z",
+      "complete": true,
+      "file_count": 16,
+      "files": [
+        {
+          "path": ".github/workflows/release-check.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_public_version.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_public_version_sync.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_release_hygiene.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 101,
+      "head": "0e4d8fe8714713fba485eb093d763e58d77d059a",
+      "merged": "2026-08-28T17:09:29Z",
+      "complete": true,
+      "file_count": 1,
+      "files": [
+        {
+          "path": "tests/test_mcp_runtime.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 97,
+      "head": "e3e88ea87df69baf3ebe95995dadde26b1880e61",
+      "merged": "2026-08-28T15:32:00Z",
+      "complete": true,
+      "file_count": 5,
+      "files": [
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_public_version.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_public_version_sync.py",
+          "status": "added",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 93,
+      "head": "2e543c171447256911737ffc718ea38a6dbf2ef2",
+      "merged": "2026-08-28T12:28:31Z",
+      "complete": true,
+      "file_count": 6,
+      "files": [
+        {
+          "path": "cw/checks/verification.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/fake_codex/fake_codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_fake_codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 91,
+      "head": "b6eece4aa6ab50a861d3daf93b56bbe46e6dfb6f",
+      "merged": "2026-08-28T08:28:09Z",
+      "complete": true,
+      "file_count": 6,
+      "files": [
+        {
+          "path": "cw/cli/commands/execution.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/fake_codex/fake_codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_cli.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_fake_codex.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 89,
+      "head": "7fb36873db3861d66181e8d68f78f7af440287d4",
+      "merged": "2026-08-27T21:46:33Z",
+      "complete": true,
+      "file_count": 4,
+      "files": [
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/fake_codex/fake_codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_fake_codex.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 88,
+      "head": "c42260a14b355702e386676e2f847189c8d1f05c",
+      "merged": "2026-08-27T19:47:27Z",
+      "complete": true,
+      "file_count": 2,
+      "files": [
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 87,
+      "head": "9c06306b80e254827b3af7baf9a08f5812a5c8b3",
+      "merged": "2026-08-27T17:14:21Z",
+      "complete": true,
+      "file_count": 2,
+      "files": [
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 86,
+      "head": "900c8cb80d693cf4a34809e7efb5b6753da862f2",
+      "merged": "2026-08-27T15:54:55Z",
+      "complete": true,
+      "file_count": 64,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/invocation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/agents/reviewer.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/status.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/deterministic.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/verification.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/execution.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/read.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/main.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/runner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/diagnostics.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/errors.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/models.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/review_infrastructure_recovery.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/output_protocol.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/ready-for-review.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/verification-receipt.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/templates/.codex/schemas/ready-for-review.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/console.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/gates-and-reviews.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/reviewer-infrastructure.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/workflow.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/benchmark_reviewer_infrastructure.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_public_version.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_stable_update_path.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/docs-navigation.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/reviewer-infrastructure-sanitized.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_codex_adapter.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_commands_and_config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_diagnostics.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_mcp_actions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_output_protocol.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_release_hygiene.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_remote_gateway.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_stable_update_path.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_token_benchmark.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 85,
+      "head": "eb3c57ce6ee86f6566f29b05bbb45c57c33626f7",
+      "merged": null,
+      "complete": true,
+      "file_count": 59,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/invocation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/agents/reviewer.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/status.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/deterministic.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/verification.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/execution.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/read.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/runner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/errors.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/models.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/recovery.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/review_infrastructure_recovery.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/output_protocol.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/ready-for-review.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/verification-receipt.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/templates/.codex/schemas/ready-for-review.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/gates-and-reviews.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/reviewer-infrastructure.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/workflow.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/benchmark_reviewer_infrastructure.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_public_version.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_stable_update_path.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/docs-navigation.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/reviewer-infrastructure-sanitized.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_codex_adapter.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_commands_and_config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_mcp_actions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_release_hygiene.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_remote_gateway.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_reviewer_infrastructure_isolation.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_stable_update_path.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_token_benchmark.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 80,
+      "head": "8f2bbd0bc817fc4ec00d1ccac635671e53becebb",
+      "merged": "2026-08-25T18:26:52Z",
+      "complete": true,
+      "file_count": 15,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "Makefile",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/engineering-reference/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/operations-recovery/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/platform/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/project/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/releases/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/start-here/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/stylesheets/brand.css",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/using-cw/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/workflow-governance/index.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_docs_navigation.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/docs-navigation.snapshot.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_documentation_publishing.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 75,
+      "head": "356451046795931d9e90eeb6f0112b412cd6ac2a",
+      "merged": "2026-08-25T15:03:09Z",
+      "complete": true,
+      "file_count": 0,
+      "files": [],
+      "screen": "full-empty"
+    },
+    {
+      "number": 73,
+      "head": "5a10d7ba720d83d92216861f59f435060ea02a30",
+      "merged": "2026-08-25T14:56:01Z",
+      "complete": true,
+      "file_count": 1,
+      "files": [
+        {
+          "path": "docs/early-adopter-program.md",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 69,
+      "head": "7711343b81ee399556b7b6473f056279aaf993f8",
+      "merged": "2026-08-25T13:36:09Z",
+      "complete": true,
+      "file_count": 0,
+      "files": [],
+      "screen": "full-empty"
+    },
+    {
+      "number": 64,
+      "head": "1237057c32b7dd0be6c3ae1e990c69c1b62ecbe8",
+      "merged": "2026-08-25T08:32:20Z",
+      "complete": true,
+      "file_count": 41,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/lifecycle.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/runner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/initialize.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/integrity.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/layout.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/rebaseline_recovery.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/output_protocol.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/llm-output.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/operations/plan-rebaseline-recovery.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/workflow.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/benchmark_rebaseline_recovery.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/reproduce_rebaseline_recovery_v0152.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_stable_update_path.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/rebaseline-recovery-sanitized.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/rebaseline-recovery-v0.15.2-baseline.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_output_protocol.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_protected_paths.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_rebaseline_recovery.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_rebaseline_security_corrections.py",
+          "status": "added",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 63,
+      "head": "ad1e22c6ca964400366df9f33c91ecd9953c5e8b",
+      "merged": "2026-08-25T11:59:24Z",
+      "complete": true,
+      "file_count": 5,
+      "files": [
+        {
+          "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": ".github/ISSUE_TEMPLATE/config.yml",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": ".github/ISSUE_TEMPLATE/feature_request.yml",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/early-adopter-program.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 59,
+      "head": "a807ef9d4f3d39f847e84c7fa0cfb3896dc69f5f",
+      "merged": "2026-08-24T09:19:30Z",
+      "complete": true,
+      "file_count": 41,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "benchmarks/core-0.15.2-output-baseline.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/main.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/runner.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/output_protocol.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/output-v1.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/update/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/configuration.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/llm-output.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-runtime.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-tool-contract.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-installation.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/releases/core-0.16.0.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-auth.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-privacy.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/benchmark_llm_output.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_cli_docs.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_stable_update_path.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_output_protocol.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_token_benchmark.py",
+          "status": "added",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 55,
+      "head": "d69b13b08ea4ca83f3e42dc748f2d617b031862d",
+      "merged": "2026-08-23T08:38:22Z",
+      "complete": true,
+      "file_count": 27,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-runtime.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-tool-contract.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-app-candidate.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-installation.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/releases/core-0.15.2.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-auth.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-privacy.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_stable_update_path.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 51,
+      "head": "b27a0535c53b533819b948cf6ea7dd8408b70f2f",
+      "merged": "2026-08-22T12:53:56Z",
+      "complete": true,
+      "file_count": 32,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-runtime.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-tool-contract.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-app-candidate.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-installation.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-production-readiness.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/releases/core-0.15.1.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-auth.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-privacy.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_stable_update_path.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_amendment.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_revisions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_sessions_and_hooks.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_update.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 47,
+      "head": "fe48ade2814272fd303bfd2908a8a13a48e1f405",
+      "merged": "2026-08-21T17:12:28Z",
+      "complete": true,
+      "file_count": 35,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/release-check.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-runtime.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-tool-contract.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-app-candidate.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-installation.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-production-readiness.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/releases/core-0.15.0.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-auth.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-privacy.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/build_release.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_public_version.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_public_plugin_compatibility.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_release_assets.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_release_provenance.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_stable_update_path.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_staging_bootstrap.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_core_release.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_release_hygiene.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 45,
+      "head": "28ad3e7ae1a4ebcef59e472c30f9b9b0a03d2904",
+      "merged": "2026-08-21T14:29:30Z",
+      "complete": true,
+      "file_count": 12,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "Makefile",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-app-candidate.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-installation.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/build_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/prepare_plugin_marketplace.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_installation.py",
+          "status": "added",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 44,
+      "head": "413955827756353482337f811bbf7a4dacac23ac",
+      "merged": "2026-08-21T13:40:19Z",
+      "complete": true,
+      "file_count": 19,
+      "files": [
+        {
+          "path": "README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-app-candidate.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-auth.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-deployment.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-listing-draft.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-privacy.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-production-readiness.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-submission.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-support.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/.codex-plugin/plugin.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/README.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "plugins/cw/capabilities.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_plugin_production_readiness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_documentation_publishing.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_production_readiness.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 43,
+      "head": "6d94819383858021f1b49f230b94cbc1c9644ec8",
+      "merged": "2026-08-21T11:05:51Z",
+      "complete": true,
+      "file_count": 31,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/mcp/compatibility.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/mcp/plugin-compatibility.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/mcp/runtime.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/mcp/server.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/operations.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/remote/agent.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/remote/server.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/release-manifest.schema.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/update/__init__.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/update/cache.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/update/models.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-runtime.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/mcp-tool-contract.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-app-candidate.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-deployment.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-production-readiness.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/plugin-support.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-auth.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-gateway.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/remote-privacy.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/updating.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "pyproject.toml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/build_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/build_release.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_hardening.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_remote_gateway.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 42,
+      "head": "0de9a09f73c6758da81a09ec5d1407ca64115bcc",
+      "merged": "2026-08-21T16:18:39Z",
+      "complete": true,
+      "file_count": 58,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/release-check.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "MANIFEST.in",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/agents/reviewer.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/actions.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/capabilities.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/capability-manifest.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/facade.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/application/status.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/completion.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/lifecycle.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/main.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/audit.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/authorization.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/completion.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/errors.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/gates.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/history.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/initialize.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/integrity.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/layout.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/plan_amendment.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/platform.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/progress.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/revisions.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/state.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/utils.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/workflow.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/ui/console.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/adr/0011-plan-revision-identity.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/adr/0012-review-supersession.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/configuration.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/errors.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/gates-and-reviews.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/operations/plan-rebaseline-recovery.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/plan-revisions.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/project-layout.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/security.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/workflow.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "pyproject.toml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/cw-dashboard-rebaseline.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/plan-amend/moloni-corrected.yaml",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/plan-amend/moloni-incomplete.yaml",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_completion_contract.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_persistence.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_amendment.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plan_revisions.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_production_readiness.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_release_hygiene.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_state_and_gates.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 38,
+      "head": "75274f11cfb04a107101edaf7d0cf7b0c7aab77b",
+      "merged": "2026-08-20T13:40:55Z",
+      "complete": true,
+      "file_count": 11,
+      "files": [
+        {
+          "path": "cw/adapters/github.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/governance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/configuration.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/governance.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 34,
+      "head": "bd56fcd3a7269068b47d7bb55f2378d53e0f1a37",
+      "merged": "2026-08-20T10:05:10Z",
+      "complete": true,
+      "file_count": 34,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/release-check.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/github.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/governance.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/main.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/parser.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/governance.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/layout.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "demo/hero/hero-demo.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/cli-reference.snapshot.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/configuration.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/getting-started.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/governance.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/versioning.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_public_version.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_staging_bootstrap.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_cli_version.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_governance.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_plugin_candidate.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_release_hygiene.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 29,
+      "head": "b0f6ebdac64b66d30067eea21c4e3de6720792fe",
+      "merged": "2026-08-14T19:21:22Z",
+      "complete": true,
+      "file_count": 5,
+      "files": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "Makefile",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/check_docs_policy.py",
+          "status": "added",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    },
+    {
+      "number": 28,
+      "head": "995c94575edd1e604bc71970a61e44a446df3e5f",
+      "merged": "2026-08-14T17:53:29Z",
+      "complete": true,
+      "file_count": 57,
+      "files": [
+        {
+          "path": ".github/workflows/acceptance.yml",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": ".github/workflows/cross-platform.yml",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": ".gitignore",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "Makefile",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "README.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "VERSION",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/adapters/codex.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/checks/deterministic.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/batch.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/read.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/commands/update.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/cli/main.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/build.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/diagnostics.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/gates.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/integrity.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/locking.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/platform.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/core/project.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/session.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/core/utils.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/execution/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/execution/processes.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/execution/session.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/integrations/manager.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/release_history.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/schemas/compatibility-report.schema.json",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "cw/templates/.codex/hooks.json",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/update/config.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/update/installation.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "cw/update/provider.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/architecture.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/getting-started.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/release-process.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "docs/testing/platform-support.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/testing/windows-vm-acceptance.md",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "docs/troubleshooting.md",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "install.ps1",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "mkdocs.yml",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/build_release.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/install.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "scripts/run_acceptance.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "scripts/validate_hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/fake_codex/fake_codex.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-active.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-completed.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-error.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/fixtures/ui/status-initialized.txt",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_acceptance_harness.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_codex_adapter.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_fake_codex.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_hero_demo.py",
+          "status": "modified",
+          "previous": null
+        },
+        {
+          "path": "tests/test_platform.py",
+          "status": "added",
+          "previous": null
+        },
+        {
+          "path": "tests/test_update.py",
+          "status": "modified",
+          "previous": null
+        }
+      ],
+      "screen": "full-non-allowlisted"
+    }
+  ]
+}
