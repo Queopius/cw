@@ -224,3 +224,11 @@ editorial cases without changing protected-branch checks; review exact
 document dependencies and content. Until then the pilot remains shadow,
 including promotions and documentation; no skips, merges or reuse are
 authorized by this result.
+
+### Independent governance decision proposal
+
+See [ADR: independent Adaptive CI governance](adaptive-ci-governance.md).
+The recommended candidate is a separately controlled GitHub App with a
+source-bound check; its deployment, trusted evidence, settings, economics
+and sandbox acceptance remain unverified. The ADR defines a 16-scenario
+acceptance matrix and rollback ordering. No checks are disabled.
