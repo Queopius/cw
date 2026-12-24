@@ -166,3 +166,18 @@ ARM64 not successful, and provenance/trusted-policy not attested. No polling.
 Protection endpoint returned 403; accessible repository ruleset list was
 empty. This does not establish absence of branch protection. No branch
 settings changed. No acceptance or actual measured wall-time/cost claim.
+
+### Reproducible baseline follow-up
+
+The benchmark computation is now executable in scripts/ci_run_metrics.py
+and the selected eight-workflow historical snapshot is in
+.github/ci-benchmark/baseline-0.20.0.json. The accounting deduplicates
+three carried job records despite GitHub creating new IDs on a selective
+retry; the canceled unassigned ARM64 record is preserved separately.
+Reproduction: 6,809 runner-active seconds over four complete pairs,
+2,113 seconds of known queue intervals summed across assigned jobs and
+902 seconds of elapsed unassigned cancellation. These are not billed
+minutes or end-to-end wall time. See .github/ci-benchmark/README.md for
+source IDs, sample limitations and future controlled comparison. The
+combined isolated suite now passes 59 tests; no new GitHub acceptance
+has been run and no actual optimization saving has yet been measured.
