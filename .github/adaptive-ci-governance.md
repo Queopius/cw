@@ -182,3 +182,31 @@ production settings are authorized in this ADR.
 - [Check runs API](https://docs.github.com/en/rest/checks/runs)
 - [Webhook validation](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 - [Untrusted PR security](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)
+
+## Offline decision prototype (implemented)
+
+scripts/ci_governance_preview.py supplies bounded webhook HMAC validation
+with closed JSON-key parsing, repository and installation binding, supported
+event/action screening and a delivery comparison helper. It does not expose
+an HTTP server or hold a real secret; receipt deduplication is a pure
+comparison, not a durable queue or replay store. Header event/delivery fields
+are signals; HMAC authenticates the body, not the headers. No signal is job
+evidence. The 256 kB body bound is intentionally conservative; real events
+outside it require safe handling instead of silent success.
+
+The preview accepts a separately supplied expected policy digest and workflow
+digests, compares two exact PR/merge/tree snapshots, binds evidence to the
+numeric repository and PR, requires all 14 jobs, and rejects unverified
+carried attempts. It uses the existing shadow evaluator for job completeness.
+A matching input remains a fixture; status COMPLETE_FIXTURE cannot authorize
+a check, a merge, an omission or deployment. Actual checkout/test attestation,
+policy registry, App, GitHub API adapter, secret storage, atomic replay ledger,
+independent runners, and source-bound required-check acceptance are not
+implemented. No network or GitHub mutation exists in this module.
+
+Local isolated run: 83 targeted tests passed (62 earlier + 21 new),
+including stale/mismatched context, policy/workflow changes, missing/failed/
+skipped jobs, cross-PR mismatch, selective retries, invalid signatures,
+scope, payload bounds and duplicate/conflicting deliveries. This is not the
+16-case live App acceptance. The branch-only hosted workflow will execute
+these regressions if scheduled; no official platform tests are affected.

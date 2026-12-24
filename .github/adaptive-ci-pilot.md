@@ -232,3 +232,11 @@ The recommended candidate is a separately controlled GitHub App with a
 source-bound check; its deployment, trusted evidence, settings, economics
 and sandbox acceptance remain unverified. The ADR defines a 16-scenario
 acceptance matrix and rollback ordering. No checks are disabled.
+
+### Offline governance building blocks
+
+The independent-governance preview and 21 new adversarial fixture tests are
+implemented; 83 focused tests passed locally in an isolated candidate.
+No actual App, check publisher, authenticated evidence collector or durable
+delivery ledger is deployed. The existing official inventory remains full.
+See [ADR](adaptive-ci-governance.md) for precise limits.
