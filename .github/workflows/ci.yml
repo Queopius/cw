@@ -162,23 +162,21 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.13"
+      - name: Observe PR change impact (no skipped checks)
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+        run: python scripts/ci_change_impact.py
       - name: Install documentation dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r docs/requirements.txt
-      - name: Build documentation
-        run: mkdocs build --strict
-      - name: Validate CLI reference
-        run: |
-          python scripts/check_cli_docs.py
-          python scripts/check_error_docs.py
-          python scripts/check_doc_links.py
-          python scripts/check_docs_policy.py
-          python scripts/check_docs_navigation.py
-          python scripts/check_public_version.py
+      - name: Validate documentation and build strictly
+        run: make docs-check
       - name: Validate committed real-workflow hero demo
         run: make demo-check
