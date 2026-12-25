@@ -113,9 +113,10 @@ class PluginRuntimeFailureTests(unittest.TestCase):
     def test_missing_core_command_fails_before_any_project_mutation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cw-plugin-missing-core-") as name:
             repository = Path(name)
+            missing_executable = repository / "cw-missing-command.exe"
             with self.assertRaises(FileNotFoundError):
                 subprocess.run(
-                    ["cw", "mcp", "serve", "--allowed-root", ".", "--project", "."],
+                    [str(missing_executable), "mcp", "serve", "--allowed-root", ".", "--project", "."],
                     cwd=repository, env={"PATH": ""}, check=False,
                 )
             self.assertFalse((repository / ".cw").exists())
@@ -169,9 +170,18 @@ class PluginZipExtractionTests(unittest.TestCase):
                 second_archive, second_marketplace,
                 expected_sha256=str(second["sha256"]), root=alternate,
             )
-            self.assertEqual("0.1.0", (first_marketplace / PLUGIN_RELATIVE / "VERSION").read_text().strip())
-            self.assertNotIn("fixture B", (first_marketplace / PLUGIN_RELATIVE / "README.md").read_text())
-            self.assertIn("fixture B", (second_marketplace / PLUGIN_RELATIVE / "README.md").read_text())
+            self.assertEqual(
+                "0.1.0",
+                (first_marketplace / PLUGIN_RELATIVE / "VERSION").read_text(encoding="utf-8").strip(),
+            )
+            self.assertNotIn(
+                "fixture B",
+                (first_marketplace / PLUGIN_RELATIVE / "README.md").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "fixture B",
+                (second_marketplace / PLUGIN_RELATIVE / "README.md").read_text(encoding="utf-8"),
+            )
 
     def test_hash_mismatch_and_existing_destination_preserve_state(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cw-plugin-atomic-") as name:
@@ -255,8 +265,9 @@ class PluginZipExtractionTests(unittest.TestCase):
 class CodexPluginInstallationTests(unittest.TestCase):
     def run_codex(self, codex_home: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
         environment = {**os.environ, "CODEX_HOME": str(codex_home)}
+        executable = shutil.which("codex") or "codex"
         return subprocess.run(
-            ["codex", *arguments], env=environment, stdin=subprocess.DEVNULL,
+            [executable, *arguments], env=environment, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
         )
 

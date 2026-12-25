@@ -53,27 +53,38 @@ def build_parser() -> argparse.ArgumentParser:
     root.add_argument("--version", action="version", version=f"CW {__version__}")
     subcommands = root.add_subparsers(dest="command")
     for name in (
-        "init", "start", "status", "validate", "retry", "version", "help", "changelog", "explain",
+        "init", "start", "status", "validate", "version", "help", "changelog", "explain",
         "capabilities",
     ):
         command = subcommands.add_parser(name, add_help=True)
         _common(command, suppress_defaults=True)
+    retry = subcommands.add_parser("retry", add_help=True)
+    _common(retry, suppress_defaults=True)
+    retry.add_argument("action", nargs="?", choices=("reconcile",))
+    retry.add_argument("--retry-id", help="Exact retry identity to reconcile")
+    retry.add_argument("--reason", help="Auditable reason for retry reconciliation")
+    retry.add_argument("--expected-state-sha256", help="Exact state CAS from the reconciliation preview")
+    retry.add_argument("--expected-workflow-sha256", help="Exact workflow CAS from the reconciliation preview")
+    retry.add_argument("--proposal-sha256", help="Exact reconciliation proposal SHA-256")
+    retry.add_argument("--dry-run", action="store_true", help="Inspect retry reconciliation without writes")
+    retry.add_argument("--apply", action="store_true", help="Apply the exact retry reconciliation")
+    retry.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact reconciliation")
     plan = subcommands.add_parser(
         "plan",
         add_help=True,
         description=(
             "Propose, inspect, amend, approve, rebuild, or rebaseline a plan. "
-            "Amend can replace a PLAN_PROPOSED document or add artifacts to an active ungated phase; "
+            "Amend can replace a PLAN_PROPOSED document or propose a governed addition to an active phase's review scope; "
             "it never approves execution."
         ),
         epilog=(
             "Amend example: cw plan amend --file corrected-phases.yaml "
             "--expected-workflow-sha256 sha256:<current-hash>. "
-            "Active example: cw plan amend --phase 01-example --add-artifact docs/example.md "
+            "Scope example: cw plan amend --phase 01-example --add-artifact docs/example.md "
+            "--add-review-path docs/example.md --justification docs/example.md='Why it is in scope' --propose "
             "--expected-workflow-sha256 sha256:<hash> --expected-state-sha256 sha256:<hash> "
-            "--reason 'Declare existing artifact' --dry-run. "
-            "It validates before writing, creates a backup, preserves the Completion Contract, "
-            "and still requires: cw plan approve."
+            "--reason 'Expand the active review scope'. Inspect with --proposal-id <id>; apply requires "
+            "--proposal-sha256 <hash> --apply --authorize and a human confirmation."
         ),
     )
     _common(plan, suppress_defaults=True)
@@ -89,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument(
         "--expected-workflow-sha256",
-        help="Required optimistic-concurrency SHA-256 for plan amend",
+        help="CAS for plan amend, or exact plan identity for bounded-review approval",
     )
     plan.add_argument("--expected-state-sha256", help="Required state CAS for active plan amend")
     plan.add_argument("--expected-prior-gate-ref", help="Externally authorized canonical prior gate reference for recovery")
@@ -99,6 +110,19 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--expected-review-sha256", help="Required SHA-256 of the selected REVISE review")
     plan.add_argument("--phase", help="Current phase for an artifact-only active amendment")
     plan.add_argument("--add-artifact", action="append", help="Existing artifact to add; repeatable")
+    plan.add_argument("--add-review-path", action="append", help="Existing exact file to add to the current phase review scope; repeatable")
+    plan.add_argument(
+        "--cover-future-artifact", action="append", nargs=3,
+        metavar=("PHASE", "PATH", "JUSTIFICATION"),
+        help=(
+            "Add an exact artifact owned by the target phase or its transitive prerequisite "
+            "to the active or a later phase's review scope; ownership and write scope do not change"
+        ),
+    )
+    plan.add_argument("--justification", action="append", metavar="PATH=REASON", help="Per-path reason for an active review-scope addition; repeatable")
+    plan.add_argument("--propose", action="store_true", help="Persist an immutable active review-scope proposal without changing the plan")
+    plan.add_argument("--proposal-id", help="Inspect or apply an immutable active review-scope proposal")
+    plan.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human-authorized apply")
     plan.add_argument("--dry-run", action="store_true", help="Validate and show an amendment without writes")
     plan.add_argument("--yes", action="store_true", help="Confirm the exact active amendment")
     plan.add_argument("--non-interactive", action="store_true", help="Disable confirmation prompts")
@@ -142,12 +166,72 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--codex", action="store_true", help="Show the latest sanitized managed Codex invocation")
     doctor.add_argument("--performance", action="store_true", help="Show measured managed Codex startup timings")
     doctor.add_argument("--processes", action="store_true", help="Show CW-managed process state")
+    preflight = subcommands.add_parser(
+        "preflight", add_help=True,
+        description="Read-only checks of declared project and phase prerequisites; does not authorize workflow progress.",
+    )
+    _common(preflight, suppress_defaults=True)
+    preflight.add_argument("--operation", required=True, choices=("start", "validate", "review"))
+    preflight.add_argument("--phase", help="Evaluate phase-scoped checks for this exact phase (defaults to the current phase)")
+    candidate = subcommands.add_parser(
+        "candidate",
+        add_help=True,
+        description=(
+            "Adopt eligible existing work, bind a project controller to an exact CW runtime, "
+            "diagnose project scope, or recover a candidate operation."
+        ),
+    )
+    _common(candidate, suppress_defaults=True)
+    candidate.add_argument("action", choices=("adopt", "recover", "runtime-bind", "diagnose-scope"))
+    candidate.add_argument("--phase", help="Exact active phase for candidate adoption")
+    candidate.add_argument("--reason", help="Auditable reason for proposing this candidate")
+    candidate.add_argument("--content-reference-id", help="Exact previously authorized hierarchical content reference for the candidate inventory")
+    candidate.add_argument("--protected-metadata-reconciliation-id", help="Exact applied protected metadata reconciliation included in the candidate inventory")
+    candidate.add_argument("--rollback-receipt-id", help="Exact applied runtime-binding receipt to reverse through an authorized rollback proposal")
+    candidate.add_argument("--proposal-id", help="Inspect or apply an immutable candidate proposal")
+    candidate.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
+    candidate.add_argument("--dry-run", action="store_true", help="Build a read-only candidate proposal preview")
+    candidate.add_argument("--propose", action="store_true", help="Persist an immutable candidate adoption proposal")
+    candidate.add_argument("--apply", action="store_true", help="Apply the exact human-authorized candidate proposal")
+    candidate.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact proposal SHA-256")
+    candidate.add_argument("--yes", action="store_true", help="Confirm the exact proposal in non-interactive mode")
+    candidate.add_argument("--non-interactive", action="store_true", help="Disable interactive authorization prompts")
+    content_reference = subcommands.add_parser(
+        "content-reference",
+        add_help=True,
+        description="Propose, inspect, or explicitly authorize an immutable external content reference.",
+    )
+    _common(content_reference, suppress_defaults=True)
+    content_reference.add_argument("action", choices=("propose", "show", "apply", "recover"))
+    content_reference.add_argument("--phase", help="Exact active phase to which the reference is bound")
+    content_reference.add_argument("--file", metavar="ABSOLUTE_PATH", help="External JSON reference bundle outside the project tree")
+    content_reference.add_argument("--reason", help="Auditable reason for authorizing this comparison reference")
+    content_reference.add_argument("--proposal-id", help="Immutable reference proposal ID")
+    content_reference.add_argument("--reference-id", help="Authorized governed content reference ID")
+    content_reference.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
+    content_reference.add_argument("--dry-run", action="store_true", help="Build a read-only proposal preview")
+    content_reference.add_argument("--apply", action="store_true", help="Apply the exact human-authorized reference proposal")
+    content_reference.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact proposal SHA-256")
+    content_reference.add_argument("--yes", action="store_true", help="Confirm the exact proposal in non-interactive mode")
+    content_reference.add_argument("--non-interactive", action="store_true", help="Disable interactive authorization prompts")
     error = subcommands.add_parser("error", add_help=True)
     _common(error, suppress_defaults=True)
     error.add_argument("--raw", action="store_true")
     repair = subcommands.add_parser("repair", add_help=True)
     _common(repair, suppress_defaults=True)
     repair.add_argument("--reopen", metavar="PHASE", help="Back up gates and explicitly reopen a phase")
+    repair.add_argument("--dispose-session", action="store_true", help="Use the governed disposition for a completed session with unavailable change observation")
+    repair.add_argument("--reconcile-protected-metadata", action="store_true", help="Reconcile exact Core-managed protected metadata through an immutable human-authorized proposal")
+    repair.add_argument("--reason", help="Auditable reason for a protected metadata reconciliation")
+    repair.add_argument("--dry-run", action="store_true", help="Preview a selected repair proposal without writing")
+    repair.add_argument("--propose", action="store_true", help="Persist an immutable repair proposal")
+    repair.add_argument("--proposal-id", help="Inspect or apply an immutable repair proposal")
+    repair.add_argument("--proposal-sha256", help="Exact proposal SHA-256 required for human authorization")
+    repair.add_argument("--apply", action="store_true", help="Apply the exact human-authorized repair proposal")
+    repair.add_argument("--authorize", action="store_true", help="Explicitly authorize this exact proposal SHA-256")
+    repair.add_argument("--yes", action="store_true", help="Confirm the exact proposal in non-interactive mode")
+    repair.add_argument("--non-interactive", action="store_true", help="Disable interactive authorization prompts")
+    repair.add_argument("--recover", action="store_true", help="Recover the selected interrupted repair transaction")
     config = subcommands.add_parser("config", add_help=True)
     _common(config, suppress_defaults=True)
     config.add_argument("action", nargs="?", choices=("set",))
@@ -192,7 +276,14 @@ def build_parser() -> argparse.ArgumentParser:
     schema = subcommands.add_parser("schema", add_help=True)
     _common(schema, suppress_defaults=True)
     schema.add_argument("action", choices=("show",))
-    schema.add_argument("schema_name", choices=("cw.output.v1",))
+    schema.add_argument("schema_name", choices=(
+        "cw.output.v1", "cw.preflight.policy.v1", "cw.preflight.v1",
+        "cw.content-reference-input.v1", "cw.content-reference-proposal.v1",
+        "cw.governed-content-reference.v1", "cw.content-reference-receipt.v1",
+        "cw.review-content-policy.v1",
+        "cw.protected-metadata-reconciliation-proposal.v1",
+        "cw.protected-metadata-reconciliation-receipt.v1",
+    ))
     mcp = subcommands.add_parser("mcp", add_help=True)
     _common(mcp, suppress_defaults=True)
     mcp.add_argument(

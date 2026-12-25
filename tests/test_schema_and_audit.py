@@ -138,6 +138,48 @@ class HistoricalAuditTests(unittest.TestCase):
             self.audit()
         self.assertEqual(ErrorCode.INVALID_STATE, caught.exception.code)
 
+    def test_retry_failure_audit_rejects_boolean_counters_and_retryability_mismatch(self):
+        retry_id = "rt-" + "a" * 32
+        start = {
+            "timestamp": "2026-12-19T00:00:00Z",
+            "phase": "01-phase-1",
+            "action": "retry_started",
+            "operation": "review",
+            "retry_id": retry_id,
+            "retry_attempt": 1,
+            "semantic_attempt": 1,
+            "revision_attempt": 0,
+        }
+        failure = {
+            "timestamp": "2026-12-19T00:00:01Z",
+            "phase": "01-phase-1",
+            "action": "retry_failed",
+            "retry_id": retry_id,
+            "retry_attempt": 1,
+            "started_operation": "review",
+            "operation": "verification",
+            "semantic_attempt": 1,
+            "revision_attempt": 0,
+            "error_code": ErrorCode.VERIFICATION_INFRASTRUCTURE_ERROR.value,
+            "retryable": True,
+            "error": "VERIFICATION_INFRASTRUCTURE_ERROR: verification failed",
+        }
+
+        for field, value in (
+            ("retry_attempt", True),
+            ("semantic_attempt", True),
+            ("revision_attempt", False),
+            ("retryable", False),
+            ("operation", ["verification"]),
+            ("operation", {"name": "verification"}),
+        ):
+            with self.subTest(field=field):
+                state = load_state(self.repo.root)
+                state["history"] = [start, {**failure, field: value}]
+                with self.assertRaises(CwError) as caught:
+                    audit_history(self.repo.root, self.repo.workflow, state)
+                self.assertEqual(ErrorCode.INVALID_STATE, caught.exception.code)
+
 
 if __name__ == "__main__":
     unittest.main()

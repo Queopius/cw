@@ -35,6 +35,7 @@ returns `3`; and an interrupted foreground operation returns `130`.
 | `cw` / `cw start` | Start or resume the canonical current phase. |
 | `cw init` | Initialize CW in the current Git repository. |
 | `cw plan` | Propose, inspect, approve, or rebuild a development plan. |
+| `cw candidate` | Propose and authorize adoption of exact existing work, or recover an interrupted adoption transaction. |
 | `cw completion` | Inspect/review the Completion Contract or authorize an extension. |
 | `cw status` | Show canonical progress derived from validated evidence. |
 | `cw run` | Execute a bounded multi-phase batch. |
@@ -45,6 +46,7 @@ returns `3`; and an interrupted foreground operation returns `130`.
 | `cw inspect` / `cw logs` | Inspect managed executions and structured events. |
 | `cw mcp` | Serve the optional governed local MCP adapter over stdio. |
 | `cw doctor` / `cw error` | Diagnose the environment or the latest failure. |
+| `cw preflight` | Read-only checks of bounded, declared tool prerequisites. |
 | `cw repair` | Reconcile CW metadata from validated evidence. |
 | `cw config` / `cw integrations` | Inspect policy and integration state. |
 | `cw governance` | Configure and validate release review governance. |
@@ -93,7 +95,7 @@ not silently launch a mutating agent.
 
 ## cw plan
 
-**Syntax:** `cw plan [show|approve|rebuild|rebaseline [recover]|amend] [--goal TEXT] [--file PATH] [--phase ID] [--review-ref PATH] [--expected-review-sha256 SHA256] [--add-artifact PATH] [--expected-workflow-sha256 SHA256] [--expected-state-sha256 SHA256] [--expected-prior-gate-ref PATH] [--expected-prior-gate-sha256 SHA256] [--no-prior-gate] [--reason TEXT] [--dry-run|--apply [ID]] [--yes] [--non-interactive] [--proposal PATH] [--authorize] [--operation-id ID]`
+**Syntax:** `cw plan [show|approve|rebuild|rebaseline [recover]|amend] [--goal TEXT] [--file PATH] [--phase ID] [--review-ref PATH] [--expected-review-sha256 SHA256] [--add-artifact PATH] [--add-review-path PATH] [--cover-future-artifact PHASE PATH JUSTIFICATION] [--justification PATH=REASON] [--propose] [--proposal-id ID] [--proposal-sha256 SHA256] [--expected-workflow-sha256 SHA256] [--expected-state-sha256 SHA256] [--expected-prior-gate-ref PATH] [--expected-prior-gate-sha256 SHA256] [--no-prior-gate] [--reason TEXT] [--dry-run|--apply [ID]] [--yes] [--non-interactive] [--proposal PATH] [--authorize] [--operation-id ID]`
 
 - `--goal TEXT` supplies an explicit planning goal.
 - `--file PATH` supplies the repository-relative corrected proposal for `amend`.
@@ -104,6 +106,12 @@ not silently launch a mutating agent.
   canonical REVISE review for `rebaseline recover`; CW never substitutes a
   different review.
 - `--phase ID` selects the current phase; `--add-artifact PATH` adds one explicit existing file and is repeatable.
+- `--add-review-path PATH` adds one exact existing file to the active phase review scope; it is repeatable.
+- `--cover-future-artifact PHASE PATH JUSTIFICATION` adds one exact declared artifact to the active or a later phase's review scope. An active-phase target accepts only a uniquely owned artifact from an earlier dependency; later targets may reference their own or a predecessor's artifact. It is repeatable and covered by the same persisted proposal digest and authorization as other changes.
+- `--justification PATH=REASON` gives an individual reason for each governed review-scope addition; it is repeatable.
+- `--propose` persists an immutable active review-scope proposal without changing the plan or evidence.
+- `--proposal-id ID` inspects a proposal read-only, or selects it for apply when combined with `--proposal-sha256 SHA256 --apply --authorize`.
+- `--proposal-sha256 SHA256` binds apply to the exact reviewed proposal; interactive apply also requires typing the full digest, while non-interactive apply requires `--yes`.
 - `--dry-run` validates without writing. Bare `--apply` selects active amendment; `--apply ID` retains rebaseline apply.
 - `--yes` explicitly confirms the exact active amendment.
 - `--non-interactive` disables prompts and is valid for active apply only when paired with `--yes`.
@@ -116,8 +124,18 @@ not silently launch a mutating agent.
   --expected-state-sha256 SHA256 --reason TEXT --dry-run|--apply` permits only
   additions to the current started phase artifact manifest. Apply requires
   explicit confirmation and returns to `PLAN_PROPOSED`.
-- `rebuild` replaces only an unreviewed workflow proposal. Once review evidence
-  exists, CW requires the auditable `rebaseline` ceremony.
+- `amend --phase ID --add-artifact PATH --add-review-path PATH
+  --justification PATH=REASON ... --expected-workflow-sha256 SHA256
+  --expected-state-sha256 SHA256 --reason TEXT --dry-run|--propose` previews or
+  persists a SHA-bound addition-only proposal. The governed apply form is
+  `amend --proposal-id ID --proposal-sha256 SHA256 --apply --authorize` and
+  requires exact human confirmation. Only the current ungated phase is
+  eligible; `ERROR` is accepted only for a matching retryable infrastructure
+  failure. Apply preserves the Completion Contract, supersedes affected
+  current-phase evidence without deleting it, and returns to `PLAN_PROPOSED`.
+- `rebuild` replaces only an unreviewed workflow proposal without an active
+  recorded plan revision. Once a revision or review exists, use a governed
+  amendment or an eligible auditable `rebaseline` ceremony.
 - `rebaseline --goal ... --reason ...` asks the planner for a corrected proposal.
 - `rebaseline --proposal PATH --reason ...` validates a supplied repository-local proposal.
 - `rebaseline --apply ID --authorize` binds explicit human authority to the exact immutable proposal hash.
@@ -140,9 +158,10 @@ field selection allowlist (`changed`, `idempotent_replay`, `recovery_id`,
 `phase`, review/CAS fields, state result, evidence references and
 `next_action`); unknown or unavailable fields are rejected.
 
-The public options `--reason`, `--proposal`, `--apply`, `--authorize`, and
-`--operation-id` are valid only in the `rebaseline` combinations described
-above.
+`--proposal`, `--operation-id`, and the rebaseline-specific uses of
+`--reason`, `--apply`, and `--authorize` are valid only in the `rebaseline`
+combinations described above. `--reason`, `--apply`, and `--authorize` also
+have the documented active-plan-amendment forms.
 
 ```bash
 cw plan --goal "Add subscription billing"
@@ -161,6 +180,20 @@ Completion Contract requirements. For compatibility, `required_commands`
 remains an array of command strings; `required_command_details` additionally
 reports each command's configured timeout. These fields describe the approved
 plan and do not authorize execution outside the Verification Executor.
+
+When a proposed plan contains `governed-hierarchical` review content, the
+interactive `cw plan approve` flow displays each affected phase/path and states
+that individual file contents will be omitted from the Reviewer. The operator
+must type the exact workflow SHA-256 shown there. Structured or non-interactive
+approval requires both `--yes` and the current exact hash, for example:
+
+```bash
+cw plan show --json
+cw plan approve --yes --expected-workflow-sha256 sha256:<exact-workflow-hash>
+```
+
+This confirmation authorizes that plan's review representation. It does not
+establish dependency authenticity, provenance, trust, or offline closure.
 
 Planner infrastructure failures preserve the pending goal for `cw retry`; an
 invalid or partial plan is never installed. If planning is interrupted before
@@ -231,6 +264,188 @@ supersession, activates the corrected revision as `READY`, and still requires
 normal start, validation, independent review, and gate creation. It never uses
 `--human-approve` to overturn `REVISE`.
 
+## cw candidate
+
+**Syntax:** `cw candidate adopt --phase ID --reason TEXT [--content-reference-id ID] [--protected-metadata-reconciliation-id ID] (--dry-run | --propose) | cw candidate adopt --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]] | cw candidate recover`
+
+- `--dry-run` builds a read-only candidate inventory and proposal preview.
+- `--propose` persists an immutable proposal bound to project, phase, plan,
+  state, Completion Contract, inventory and the proposed continuation.
+- `--proposal-id` inspects an immutable proposal, or selects it for exact apply.
+- `--proposal-sha256` binds application to the complete proposal content.
+- `--rollback-receipt-id` is accepted only with `runtime-bind --reason` and
+  names the exact previously applied binding receipt to reverse.
+- `--apply` applies the exact inspected proposal. `--authorize` requires
+  explicit operator authorization. Interactive
+  use requires typing the full SHA-256. Non-interactive use additionally
+  requires `--yes` and `--non-interactive`.
+- `--phase` selects the exact active phase and `--reason` records why existing
+  work is being considered for adoption.
+- `--content-reference-id` explicitly selects one current, previously
+  human-authorized hierarchical Cargo vendor reference for this candidate.
+  The reference must match the exact project, phase, plan revision, policy,
+  Completion Contract and existing phase scope. It is included by digest in
+  the adoption inventory; it does not authorize or trust dependency content.
+- `--protected-metadata-reconciliation-id` includes the exact applied
+  protected metadata receipt in the inventory. It is separate from adoption
+  and only accounts for its six verified protected `.codex` paths.
+- `recover` resolves a pending candidate-adoption transaction from its durable
+  journal and exact before/after state.
+
+Adoption records an operator-authorized candidate identity; it is not an
+approval of quality and does not create readiness, a review or a gate. For a
+complete compatible candidate, continue with `cw validate` and the normal
+independent `cw review`. For a partial candidate, validation identifies missing
+declared artifacts; an explicit `cw start` may launch a real Implementer
+session focused on remaining work. See [Governed candidate adoption](operations-recovery/artifact-adoption.md)
+for inventory limits, recovery behavior and trust boundaries.
+
+```bash
+cw candidate adopt --phase 01-example --reason "Inspect existing phase work" --dry-run --json
+cw candidate adopt --phase 01-example --reason "Reuse compatible existing work" --content-reference-id gcr-<64-hex-digits> --propose --json
+cw candidate adopt --phase 01-example --reason "Include verified Core metadata" --protected-metadata-reconciliation-id pmr-<64-hex-digits> --propose --json
+cw candidate adopt --proposal-id ca-<64-hex-digits> --json
+cw candidate adopt --proposal-id ca-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
+cw candidate recover
+```
+
+The candidate inventory is bounded and fails closed on unsupported no-follow
+path checks, unsafe files, stale content, or changes outside the authorized
+scope. The CW project lock coordinates CW operations but cannot exclude
+uncooperative external writers; exact state, index and file hashes are checked
+at the proposal/application and validation/review boundaries.
+
+**Runtime binding:** `cw candidate runtime-bind --reason TEXT (--dry-run | --propose) [--rollback-receipt-id ID] | cw candidate runtime-bind --proposal-id ID [--proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive]]`
+
+Runtime binding inspects the active controller runtime and the project's Stop
+hook plus phase-gate controller command. The proposal records the exact runtime
+version, declared build provenance, executable and package hashes, project and
+plan identities, the host-local project-root device and inode, CAS, and byte
+diff for those two protected files. The bounded package fingerprint includes
+`__pycache__` bytecode because Python can execute it, and uses descriptor-
+relative no-follow inspection where available. Dry-run is read-only. On
+supported systems proposal persistence, the metadata backup destination,
+journal creation, controller writes, receipt creation, and transaction cleanup
+are anchored to opened directory descriptors and checked against the captured
+project identity. Runtime persistence also checks each nested parent identity
+and its ancestor change clocks around the atomic write. Apply and recovery
+recheck the transaction's attached path and file identity before protected
+writes and cleanup. A detached runtime parent fails closed; public recovery
+can resume after the original directory is restored. Concurrent changes to an
+ancestor may conservatively abort. The complete backup copy stays bound to its
+opened target directory; a temporary symlink at `.cw/backups` cannot redirect
+the copy, and an entry that remains replaced at the final identity check fails
+closed.
+Apply rechecks the runtime identity after changing the hooks and before
+recording its receipt; recovery restores the backup if runtime, state, or
+workflow CAS changed. Apply requires a fresh exact-digest human authorization
+and records a metadata backup and receipt. Rollback is a separate proposal
+bound to an applied receipt. The
+operation never runs `cw init`, changes the plan, creates readiness, or creates
+a gate. Runtime content hashes establish byte identity, not publisher
+authenticity. Persisting a binding or rollback proposal, applying it, and
+rolling it back all require descriptor-relative no-follow operations. If the
+runtime capability probe reports those primitives unavailable, these
+state-changing operations fail before writing proposal metadata; inspection
+and dry-run remain available when bounded metadata reads succeed. The command
+does not fall back to path-based proposal writes.
+
+| Host capability | Inspect and dry-run | Persist proposal | Apply or rollback |
+| --- | --- | --- | --- |
+| Linux x86_64 with required `dir_fd`, `O_NOFOLLOW`, and atomic link operations | Available after bounded identity checks | Available | Available with exact authorization, CAS, backup, and transaction recovery |
+| macOS Intel or ARM64 with the same capability probe passing | Available after bounded identity checks | Available | Available with exact authorization, CAS, backup, and transaction recovery; platform acceptance is still required for certification |
+| Windows x86_64 or another host where the probe fails | Available when bounded inspection succeeds | Rejected before persistence | Rejected |
+
+The probe, rather than the OS name, selects the path. Regression coverage is in
+`tests/test_build_diagnostics.py`,
+`tests/test_protected_metadata_reconciliation.py`,
+`tests/test_artifact_adoption.py`, and
+`tests/test_contractual_governance_integrated_acceptance.py`.
+
+```bash
+cw candidate runtime-bind --reason "Bind the project to this verified CW runtime" --dry-run --json
+cw candidate runtime-bind --reason "Bind the project to this verified CW runtime" --propose --json
+cw candidate runtime-bind --proposal-id rb-<64-hex-digits> --json
+cw candidate runtime-bind --proposal-id rb-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
+cw candidate runtime-bind --rollback-receipt-id rb-<64-hex-digits> --reason "Restore the recorded controller" --propose --json
+```
+
+**Read-only scope diagnostics:** `cw candidate diagnose-scope --phase ID [--content-reference-id ID] [--protected-metadata-reconciliation-id ID] [--json]`
+
+This command reports each changed non-ignored path outside the selected phase's
+artifact and review scope, subject to the existing bounded Git status limit. It
+reports the observed file kind and hash when safely readable, known artifact
+owners and verified gate hashes when present, the applicable scope rule, and a
+supported follow-up. It marks authorship as unverified. It writes no files and
+does not convert the output into a candidate inventory, receipt, gate, or
+acceptance evidence.
+
+These additions address Q-SEC SEC-01/02/03 and Q-RES RES-02/03 through exact
+identity, CAS, no-follow writes, rollback, and interruption tests. The bounded
+scan and reuse of the protected-metadata transaction avoid an unbounded or
+parallel mechanism (Q-PERF PERF-01/02, Q-ECO ECO-01). No benchmark, provider
+token count, or cost measurement was produced by this change; those metrics
+remain unavailable. ENG-01/02/03/06/07/08 are checked through the narrow module
+changes, existing public mechanisms, focused regressions, and the final review.
+ENG-04/05 remain framework-agnostic: scope diagnostics consume the existing
+path and content model, and runtime binding introduces no project technology
+profile or framework-specific rule.
+
+```bash
+cw candidate diagnose-scope --phase 01-example --json
+```
+
+## cw content-reference
+
+**Syntax:** `cw content-reference propose --phase ID --file ABSOLUTE_PATH --reason TEXT [--dry-run] | cw content-reference show (--proposal-id ID | --reference-id ID) | cw content-reference apply --proposal-id ID --proposal-sha256 SHA256 --apply --authorize [--yes --non-interactive] | cw content-reference recover`
+
+- `propose` accepts one bounded reference bundle from an absolute path outside
+  the inspected project. It supports the closed synthetic/static Cargo vendor
+  reference contract only; unsupported reference kinds fail closed. Cargo
+  manifest and lockfile paths are explicit project-relative paths and may be
+  nested only when both exact files share a directory; the adapter does not
+  discover a manifest or infer workspace membership.
+- Safe proposal input requires descriptor-relative, no-follow file opens.
+  Platforms without `openat`/`O_NOFOLLOW` support fail closed; native Windows
+  is currently unsupported for this command.
+- `--phase`, `--file` and `--reason` identify the existing phase, external
+  bundle and auditable reason for a proposal.
+- `--dry-run` builds a read-only proposal preview. Without it, the immutable
+  proposal is persisted under `.cw/` for inspection.
+- `--proposal-id` and `--reference-id` select exactly one proposal or
+  authorized reference for `show`.
+- A proposal is bound to the exact project, active phase, workflow and plan
+  revision, Completion Contract, existing approved scope, reference metadata,
+  policy, and state hash. It cannot expand the approved scope.
+- `show --proposal-id` reports whether that exact proposal remains current.
+  `show --reference-id` checks the durable receipt and reports whether its
+  governing workflow context remains current.
+- `apply` requires the full proposal SHA-256 and explicit human authorization.
+  Interactive use requires typing the full digest. Non-interactive use also
+  requires `--yes --non-interactive`. The application uses the existing
+  operation lock, state CAS, metadata backup, durable transaction and receipt.
+- `--proposal-sha256`, `--apply` and `--authorize` are mandatory for apply;
+  `--yes` and `--non-interactive` are required together when prompts are not
+  available.
+- `recover` completes only an exact already-authorized pending reference
+  transaction. It fails closed if proposal, backup, context, or receipt data
+  do not match.
+
+An authorized reference identifies comparison content only. Its local source
+claim is operator-declared; authenticity, provenance, dependency closure and
+offline availability are not established. Reference authorization does not
+authorize candidate adoption, create readiness, approve code, run a reviewer,
+or create a gate. See [Governed content references](operations-recovery/governed-content-references.md).
+
+```bash
+cw content-reference propose --phase 01-example --file /absolute/path/reference.json --reason "Bind the reviewed vendor baseline" --dry-run --json
+cw content-reference propose --phase 01-example --file /absolute/path/reference.json --reason "Bind the reviewed vendor baseline" --json
+cw content-reference show --proposal-id gcrp-<64-hex-digits> --json
+cw content-reference apply --proposal-id gcrp-<64-hex-digits> --proposal-sha256 sha256:<64-hex-digits> --apply --authorize
+cw content-reference show --reference-id gcr-<64-hex-digits> --json
+cw content-reference recover
+```
+
 ## cw completion
 
 **Syntax:** `cw completion [show|review|approve|reject|adopt] [--target TYPE]`
@@ -272,6 +487,16 @@ cw status --json
 This read operation explains inconsistent evidence and directs the user to
 `cw repair` without silently mutating it.
 
+In legacy JSON, `ready` means only that the readiness marker exists. The
+additive `readiness` object reports `marker_present`, semantic `validity`
+(`ABSENT`, `UNKNOWN`, `VALID`, `STALE`, or `INCOMPATIBLE`), whether validity
+was checked, and a stable `reason_code`. Status reads local metadata and may
+hash declared artifacts to confirm receipt freshness, but never runs workflow
+commands, builds, reviewers, or AI. Consumers must not treat `ready=true` as
+proof of validated readiness. If artifact storage is temporarily unreadable,
+readiness remains `UNKNOWN` with `READINESS_EVIDENCE_UNAVAILABLE`; a missing
+declared artifact is `STALE`.
+
 See [Agent output protocol](llm-output.md) for versioned envelopes, fields,
 pagination, redaction, exit codes, and LLM examples.
 
@@ -284,9 +509,12 @@ capabilities without reading or modifying a project.
 
 ## cw schema
 
-**Syntax:** `cw schema show cw.output.v1 [--output=json|jsonl] [--llm] [--fields LIST]`
+**Syntax:** `cw schema show NAME [--output=json|jsonl] [--llm] [--fields LIST]`
 
-Returns the closed JSON Schema for the selected public output contract.
+Returns the closed JSON Schema for a supported contract, including
+`cw.output.v1`, `cw.preflight.policy.v1`, `cw.preflight.v1`,
+`cw.content-reference-input.v1`, `cw.content-reference-proposal.v1`,
+`cw.governed-content-reference.v1`, and `cw.content-reference-receipt.v1`.
 
 ## cw run
 
@@ -322,6 +550,21 @@ cw validate --verbose
 ```
 
 Returns human-action exit `3` when there is nothing ready to validate.
+
+## cw preflight
+
+**Syntax:** `cw preflight --operation OPERATION [--phase ID]`
+
+`--operation` is required and `OPERATION` is `start`, `validate`, or `review`.
+`--phase` selects an explicit plan phase for the read-only inspection.
+
+Evaluates only closed prerequisites declared in the approved workflow for the
+selected operation and phase. Omitting `--phase` uses the current phase; for
+`start` after an approval, it selects the next phase that `cw start` would
+begin. Output is read-only and uses the `cw.preflight.v1` result inside the
+unchanged `cw.output.v1` envelope in structured modes. Required `BLOCKED` or
+`UNKNOWN` checks exit `3`. This diagnostic result is not cached or reusable
+authority. See [Declarative preflight](preflight.md).
 
 ## cw review
 
@@ -387,10 +630,44 @@ cw review authorize-retry \
 
 **Syntax:** `cw retry`
 
+Interrupted retry reconciliation is a separate, human-authorized action:
+
+```bash
+cw retry reconcile --dry-run --json
+cw retry reconcile --retry-id rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --reason "Explain why reconciliation is needed" --dry-run --json
+cw retry reconcile --retry-id rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --reason "Explain why reconciliation is needed" \
+  --expected-state-sha256 sha256:STATE_HASH \
+  --expected-workflow-sha256 sha256:WORKFLOW_HASH \
+  --proposal-sha256 sha256:PROPOSAL_HASH --apply --authorize --json
+```
+
 Retries the classified planning, implementation, verification, or review
 operation. Review recovery regenerates verification evidence deterministically
 before semantic review; it does not automatically reuse historical receipts.
 A review retry never invokes the implementer.
+
+`retry reconcile --dry-run` lists unresolved operations without writing. A
+targeted preview is eligible only when one identified retry remains open, its
+durable state and history agree, the recorded retry supervisor is absent, and
+CW finds no active operation lock, managed run, or live matching session owner.
+New review and implementation retries are correlated with a managed run so CW
+can inspect the child process as well. A verification retry without a durable
+managed-run record remains indeterminate because a validator child may outlive
+its supervisor. Legacy starts and operations without sufficient process
+tracking evidence remain indeterminate. Apply
+uses `--retry-id`, `--reason`, `--expected-state-sha256`,
+`--expected-workflow-sha256`, `--proposal-sha256`, `--apply`, and
+`--authorize`; `--dry-run` is the read-only preview mode. Apply requires the
+exact state SHA, workflow SHA, proposal SHA, and reason. With
+`--authorize`, CW checks the proposal again, requires an interactive terminal,
+and asks the operator to type the full proposal SHA-256. The resulting local
+human authorization is bound to the proposal and retry ID and is recorded in
+the receipt. CW takes a backup and appends a reconciliation event; it preserves
+the original `retry_started` event and error, creates no gate, and does not
+claim the interrupted operation succeeded. A reconciled retry can then be
+retried as a new operation. Repeating the exact apply is idempotent. This is a
+local CLI authorization record, not a cryptographic identity assertion.
 
 ```bash
 cw error
@@ -548,19 +825,83 @@ cw error --raw
 
 ## cw repair
 
-**Syntax:** `cw repair [--reopen PHASE]`
+**Syntax:**
+
+```text
+cw repair [--reopen PHASE]
+cw repair --dispose-session (--dry-run | --propose)
+cw repair --dispose-session --proposal-id ID [--apply --proposal-sha256 SHA --authorize]
+cw repair --dispose-session --recover
+cw repair --reconcile-protected-metadata --reason TEXT (--dry-run | --propose)
+cw repair --reconcile-protected-metadata --proposal-id ID [--apply --proposal-sha256 SHA --authorize]
+cw repair --reconcile-protected-metadata --recover
+```
 
 Backs up and atomically reconciles CW metadata from validated evidence.
 `--reopen PHASE` explicitly invalidates dependent gates after backup.
 
+`--dispose-session` is a separate, exact-authorization recovery for an
+implementer session whose matching run is complete and recorded
+`project_change_observation.status` as `unavailable`. It verifies project and
+plan identity, current state, process absence, the session, readiness, and run
+records. The proposal binds the preserved review history and exact effects.
+Apply makes a complete metadata backup, removes only the stale session and its
+matching readiness manifest, and appends an audit receipt. It does not rebuild
+the missing baseline, validate or adopt artifacts, change a gate, or grant
+readiness or completion. A later adoption flow must build a new inventory.
+Its mode flags are `--dry-run`, `--propose`, `--proposal-id`, `--proposal-sha256`,
+`--apply`, `--authorize`, `--yes`, `--non-interactive`, and `--recover`.
+
+`--reconcile-protected-metadata` separately records exact content provenance
+for the six protected Core `.codex` files. It requires an explicit active plan
+revision, valid project identity, a quiescent workflow, exact current Core
+generator bytes for hooks/prompts/schemas, and the current workflow's audited
+revision/history. The five template-equivalent files do not attest their
+historical writer. Exact application backs up all six files, binds their hashes
+to the human-authorized proposal digest, and records an audit receipt without
+changing `.codex`, granting readiness, or creating a gate. Unknown or modified
+content blocks proposal creation. An applied receipt may be supplied separately
+to `cw candidate adopt --protected-metadata-reconciliation-id ID`; Core checks
+its identity, revision and file hashes again. The reconciliation flags are
+`--reason`, `--dry-run`, `--propose`, `--proposal-id`, `--proposal-sha256`,
+`--apply`, `--authorize`, `--yes`, `--non-interactive`, and `--recover`.
+
 ```bash
 cw explain
 cw repair
+cw repair --dispose-session --dry-run
+cw repair --dispose-session --propose
+cw repair --dispose-session --proposal-id <proposal-id>
+cw repair --dispose-session --proposal-id <proposal-id> --apply \
+  --proposal-sha256 sha256:<exact-digest> --authorize
+cw repair --dispose-session --recover
+cw repair --reconcile-protected-metadata --reason "Record verified managed metadata" --dry-run --json
+cw repair --reconcile-protected-metadata --reason "Record verified managed metadata" --propose --json
+cw repair --reconcile-protected-metadata --proposal-id <proposal-id>
+cw repair --reconcile-protected-metadata --proposal-id <proposal-id> --apply \
+  --proposal-sha256 sha256:<exact-digest> --authorize
+cw repair --reconcile-protected-metadata --recover
+cw repair --dry-run --dispose-session
+cw repair --propose --dispose-session
+cw repair --proposal-id <proposal-id> --dispose-session
+cw repair --apply --proposal-id <proposal-id> --dispose-session \
+  --proposal-sha256 sha256:<exact-digest>
+cw repair --authorize --proposal-id <proposal-id> --dispose-session
+cw repair --proposal-sha256 sha256:<exact-digest> --dispose-session
+cw repair --recover --dispose-session
+cw repair --yes --non-interactive --apply --proposal-id <proposal-id> \
+  --proposal-sha256 sha256:<exact-digest> --authorize --dispose-session
 ```
 
 !!! warning
     Do not run `cw repair --reopen PHASE` as a generic retry. Normal repair does
     not fabricate approvals or modify application code.
+
+!!! warning
+    Session disposition requires explicit confirmation of the exact proposal
+    digest. In non-interactive use, add both `--non-interactive --yes`. If an
+    interrupted transaction exists, other workflow operations fail closed until
+    `cw repair --dispose-session --recover` completes it.
 
 ## cw config
 

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cwcli.dev/schemas/cw.governed-content-reference.v1.json",
+  "title": "CW governed content reference v1",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "authorization": {
+      "type": "object", "additionalProperties": false,
+      "required": ["action", "resource_id", "operation_id", "actor_id", "actor_origin", "issued_at", "expires_at", "authorization_nonce"],
+      "properties": {
+        "action": {"const": "content.reference.apply"},
+        "resource_id": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "operation_id": {"type": "string", "pattern": "^gcrp-[0-9a-f]{64}$"},
+        "actor_id": {"type": "string", "minLength": 1},
+        "actor_origin": {"enum": ["human_cli", "chatgpt_app", "codex_plugin"]},
+        "issued_at": {"type": "string", "format": "date-time"},
+        "expires_at": {"type": "string", "format": "date-time"},
+        "authorization_nonce": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+      }
+    },
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "source_claim", "source_file_sha256", "source_locator_sha256", "source_bytes", "authenticity", "provenance"],
+      "properties": {
+        "kind": {"const": "operator_supplied_external_file"},
+        "source_claim": {"type": ["string", "null"], "minLength": 1, "maxLength": 1024},
+        "source_file_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "source_locator_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "source_bytes": {"type": "integer", "minimum": 1, "maximum": 16777216},
+        "authenticity": {"const": "NOT_ASSESSED"},
+        "provenance": {"const": "OPERATOR_DECLARED_ONLY"}
+      }
+    },
+    "receipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "reference_id", "proposal_id", "proposal_sha256", "reference_sha256", "context_sha256", "policy_sha256", "record_sha256", "authorization", "backup", "backup_state_sha256", "previous_state_sha256", "applied_at", "authority_effect", "receipt_sha256"],
+      "properties": {
+        "schema": {"const": "cw.content-reference-receipt.v1"},
+        "reference_id": {"type": "string", "pattern": "^gcr-[0-9a-f]{64}$"},
+        "proposal_id": {"type": "string", "pattern": "^gcrp-[0-9a-f]{64}$"},
+        "proposal_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "reference_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "context_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "policy_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "record_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "authorization": {"$ref": "#/$defs/authorization"},
+        "backup": {"type": "string", "pattern": "^\\.cw/backups/[A-Za-z0-9._-]+$"},
+        "backup_state_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "previous_state_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "applied_at": {"type": "string", "format": "date-time"},
+        "authority_effect": {"const": "none"},
+        "receipt_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    }
+  },
+  "required": [
+    "schema", "reference_id", "reference_kind", "proposal_id", "proposal_sha256", "project_id", "phase_id", "reference_document",
+    "reference_sha256", "expected_entries", "source", "context", "authorized_at", "authorization",
+    "record_sha256", "receipt"
+  ],
+  "properties": {
+    "schema": {"const": "cw.governed-content-reference.v1"},
+    "reference_id": {"type": "string", "pattern": "^gcr-[0-9a-f]{64}$"},
+    "reference_kind": {"const": "cargo-vendor"},
+    "proposal_id": {"type": "string", "pattern": "^gcrp-[0-9a-f]{64}$"},
+    "proposal_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "project_id": {"type": "string", "minLength": 1},
+    "phase_id": {"type": "string", "minLength": 1},
+    "reference_document": {"type": "object"},
+    "reference_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "expected_entries": {"type": "array", "maxItems": 100000, "items": {"type": "object"}},
+    "source": {"$ref": "#/$defs/source"},
+    "context": {
+      "type": "object", "additionalProperties": false,
+      "required": ["project_id", "workflow_sha256", "phase_id", "plan_revision_id", "plan_revision_sha256", "completion_contract_sha256", "scope", "scope_sha256", "reference_paths", "policy_id", "policy_sha256"],
+      "properties": {
+        "project_id": {"type": "string", "minLength": 1},
+        "workflow_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "phase_id": {"type": "string", "minLength": 1},
+        "plan_revision_id": {"type": "string", "minLength": 1},
+        "plan_revision_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "completion_contract_sha256": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+        "scope": {"type": "object"},
+        "scope_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "reference_paths": {"type": "array", "items": {"type": "string"}},
+        "policy_id": {"type": "string", "minLength": 1},
+        "policy_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "authorized_at": {"type": "string", "format": "date-time"},
+    "authorization": {"$ref": "#/$defs/authorization"},
+    "record_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "receipt": {"$ref": "#/$defs/receipt"}
+  }
+}

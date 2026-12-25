@@ -21,13 +21,21 @@ from cw.planning.planner import Planner
 
 
 class CleanRepository:
-    def __init__(self, name: str = "clean-project", readme: str = "# Demo project\n") -> None:
+    def __init__(
+        self, name: str = "clean-project", readme: str = "# Demo project\n"
+    ) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="cw-clean-")
         self.root = Path(self.temporary.name) / name
         self.root.mkdir()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        subprocess.run(["git", "config", "user.email", "tests@example.test"], cwd=self.root, check=True)
-        subprocess.run(["git", "config", "user.name", "CW Tests"], cwd=self.root, check=True)
+        subprocess.run(
+            ["git", "config", "user.email", "tests@example.test"],
+            cwd=self.root,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "CW Tests"], cwd=self.root, check=True
+        )
         (self.root / "README.md").write_text(readme, encoding="utf-8")
         subprocess.run(["git", "add", "README.md"], cwd=self.root, check=True)
         subprocess.run(["git", "commit", "-qm", "Initial"], cwd=self.root, check=True)
@@ -78,7 +86,14 @@ class CleanInitializationTests(unittest.TestCase):
         self.assertIn("○ INITIALIZED", output)
         self.assertIn("No development plan exists yet.", output)
         self.assertIn("cw plan", output)
-        for forbidden in ("Progress", "0 / 0", "Gate", "Readiness", "cw validate", "Continue development"):
+        for forbidden in (
+            "Progress",
+            "0 / 0",
+            "Gate",
+            "Readiness",
+            "cw validate",
+            "Continue development",
+        ):
             self.assertNotIn(forbidden, output)
 
     def test_no_plan_json_reports_initialized_without_phase(self) -> None:
@@ -125,7 +140,9 @@ class CleanInitializationTests(unittest.TestCase):
         proposal = Planner().propose_plan(self.repo.root, "clean-project", goal)
         with patch(
             "cw.cli.main.CodexAdapter.run_planner",
-            return_value=CodexResult({"phases": proposal["phases"]}, "MCP startup warning"),
+            return_value=CodexResult(
+                {"phases": proposal["phases"]}, "MCP startup warning"
+            ),
         ):
             code, output = self.repo.invoke("plan", "--goal", goal)
         self.assertEqual(0, code)
@@ -135,13 +152,17 @@ class CleanInitializationTests(unittest.TestCase):
         self.assertEqual("PROPOSED", workflow.status)
         self.assertEqual(goal, workflow.goal)
 
-    def test_verbose_plan_exposes_captured_stderr_without_affecting_success(self) -> None:
+    def test_verbose_plan_exposes_captured_stderr_without_affecting_success(
+        self,
+    ) -> None:
         self.repo.invoke("init")
         goal = "Build an inventory API"
         proposal = Planner().propose_plan(self.repo.root, "clean-project", goal)
         with patch(
             "cw.cli.main.CodexAdapter.run_planner",
-            return_value=CodexResult({"phases": proposal["phases"]}, "MCP startup warning", "event stream"),
+            return_value=CodexResult(
+                {"phases": proposal["phases"]}, "MCP startup warning", "event stream"
+            ),
         ):
             code, output = self.repo.invoke("plan", "--goal", goal, "--verbose")
         self.assertEqual(0, code)
@@ -151,18 +172,166 @@ class CleanInitializationTests(unittest.TestCase):
 
 class StructuredOutputCompatibilityTests(unittest.TestCase):
     def test_all_codex_facing_schemas_fit_the_strict_output_subset(self) -> None:
-        for path in sorted(codex_schema("plan-output.schema.json").parent.glob("*.json")):
+        for path in sorted(
+            codex_schema("plan-output.schema.json").parent.glob("*.json")
+        ):
             name = path.name
             self.assertNotIn("uniqueItems", path.read_text(encoding="utf-8"))
-            validate_codex_output_schema(path, role="planner" if name.startswith(("plan", "extension")) else "reviewer")
+            validate_codex_output_schema(
+                path,
+                role="planner"
+                if name.startswith(("plan", "extension"))
+                else "reviewer",
+            )
 
     def test_plan_schema_preserves_optional_timeout_semantics(self) -> None:
-        schema = json.loads(codex_schema("plan-output.schema.json").read_text(encoding="utf-8"))
+        schema = json.loads(
+            codex_schema("plan-output.schema.json").read_text(encoding="utf-8")
+        )
         phase = schema["properties"]["phases"]["items"]
         command = phase["properties"]["required_commands"]["items"]
         self.assertIn("completion_requirements", phase["required"])
         self.assertIn("timeout_seconds", command["required"])
-        self.assertEqual(["integer", "null"], command["properties"]["timeout_seconds"]["type"])
+        self.assertEqual(
+            ["integer", "null"], command["properties"]["timeout_seconds"]["type"]
+        )
+
+    def test_planner_normalizes_null_optional_preflight_version_bound(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-preflight-plan-") as temporary:
+            root = Path(temporary)
+            objective = "Build an inventory API"
+            base = Planner().propose_plan(root, "preflight-plan", objective)
+            payload = {
+                "completion_target": base["completion_target"],
+                "phases": base["phases"],
+                "preflight": {
+                    "schema": "cw.preflight.policy.v1",
+                    "requirements": [
+                        {
+                            "id": "node-version",
+                            "target": {"scope": "project"},
+                            "operations": ["start"],
+                            "enforcement": "required",
+                            "probe": {
+                                "type": "executable.version",
+                                "tool": "node",
+                                "minimum": "22.0.0",
+                                "maximum_exclusive": None,
+                            },
+                        }
+                    ],
+                },
+            }
+
+            class Backend:
+                def run_planner(self, *_args):
+                    return CodexResult(payload, "")
+
+            planned = Planner(backend=Backend()).propose_plan(
+                root, "preflight-plan", objective
+            )
+        self.assertEqual(
+            "22.0.0", planned["preflight"]["requirements"][0]["probe"]["minimum"]
+        )
+        self.assertNotIn(
+            "maximum_exclusive", planned["preflight"]["requirements"][0]["probe"]
+        )
+
+    def test_planner_normalizes_null_optional_review_content_policy(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-review-policy-plan-") as temporary:
+            root = Path(temporary)
+            objective = "Build an inventory API"
+            base = Planner().propose_plan(root, "review-policy-plan", objective)
+            payload = {
+                "completion_target": base["completion_target"],
+                "phases": [
+                    {**phase, "review_content_policy": None}
+                    for phase in base["phases"]
+                ],
+            }
+
+            class Backend:
+                def run_planner(self, *_args):
+                    return CodexResult(payload, "")
+
+            planned = Planner(backend=Backend()).propose_plan(
+                root, "review-policy-plan", objective
+            )
+        self.assertTrue(planned["phases"])
+        self.assertTrue(all("review_content_policy" not in phase for phase in planned["phases"]))
+
+    def test_planner_rejects_version_probe_without_any_bound(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-preflight-plan-") as temporary:
+            root = Path(temporary)
+            objective = "Build an inventory API"
+            base = Planner().propose_plan(root, "preflight-plan", objective)
+            payload = {
+                "completion_target": base["completion_target"],
+                "phases": base["phases"],
+                "preflight": {
+                    "schema": "cw.preflight.policy.v1",
+                    "requirements": [
+                        {
+                            "id": "node-version",
+                            "target": {"scope": "project"},
+                            "operations": ["start"],
+                            "enforcement": "required",
+                            "probe": {
+                                "type": "executable.version",
+                                "tool": "node",
+                                "minimum": None,
+                                "maximum_exclusive": None,
+                            },
+                        }
+                    ],
+                },
+            }
+
+            class Backend:
+                def run_planner(self, *_args):
+                    return CodexResult(payload, "")
+
+            with self.assertRaises(CwError) as raised:
+                Planner(backend=Backend()).propose_plan(
+                    root, "preflight-plan", objective
+                )
+        self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
+        self.assertIn("version bound", (raised.exception.details or "").lower())
+
+    def test_planner_rejects_duplicate_preflight_operations_after_generation(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="cw-preflight-plan-") as temporary:
+            root = Path(temporary)
+            objective = "Build an inventory API"
+            base = Planner().propose_plan(root, "preflight-plan", objective)
+            payload = {
+                "completion_target": base["completion_target"],
+                "phases": base["phases"],
+                "preflight": {
+                    "schema": "cw.preflight.policy.v1",
+                    "requirements": [
+                        {
+                            "id": "node-present",
+                            "target": {"scope": "project"},
+                            "operations": ["start", "start"],
+                            "enforcement": "required",
+                            "probe": {"type": "executable.present", "tool": "node"},
+                        }
+                    ],
+                },
+            }
+
+            class Backend:
+                def run_planner(self, *_args):
+                    return CodexResult(payload, "")
+
+            with self.assertRaises(CwError) as raised:
+                Planner(backend=Backend()).propose_plan(
+                    root, "preflight-plan", objective
+                )
+        self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
+        self.assertIn("operations", (raised.exception.details or "").lower())
 
     def test_internal_schema_retains_stronger_uniqueness_contract(self) -> None:
         internal = Path(__file__).parents[1] / "cw/schemas/plan-proposal.schema.json"
@@ -172,7 +341,9 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="cw-duplicate-")
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
-        payload = Planner().propose_plan(root, "duplicate-project", "Build an inventory API")
+        payload = Planner().propose_plan(
+            root, "duplicate-project", "Build an inventory API"
+        )
         if key == "depends_on":
             payload["phases"][1][key] = [payload["phases"][0]["id"]] * 2
         elif key == "acceptance_criteria":
@@ -209,10 +380,16 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
             def fake_run(command, **kwargs):
                 output = Path(command[command.index("--output-last-message") + 1])
                 output.write_text('{"phases": []}', encoding="utf-8")
-                return subprocess.CompletedProcess(command, 0, "valid stdout", "ERROR MCP HTTP 500")
+                return subprocess.CompletedProcess(
+                    command, 0, "valid stdout", "ERROR MCP HTTP 500"
+                )
 
-            with patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"), patch(
-                "cw.adapters.codex.subprocess.run", side_effect=fake_run,
+            with (
+                patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"),
+                patch(
+                    "cw.adapters.codex.subprocess.run",
+                    side_effect=fake_run,
+                ),
             ):
                 result = CodexAdapter().run_planner(root, "plan", schema, 10)
         self.assertEqual([], result.payload["phases"])
@@ -229,13 +406,22 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             failure = subprocess.CompletedProcess(
-                [], 1, "",
+                [],
+                1,
+                "",
                 'MCP HTTP 500\n{"code":"invalid_json_schema","status":400}',
             )
-            with patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"), patch(
-                "cw.adapters.codex.subprocess.run", return_value=failure,
-            ), self.assertRaises(CwError) as raised:
-                CodexAdapter().run_planner(root, "plan", codex_schema("plan-output.schema.json"), 10)
+            with (
+                patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"),
+                patch(
+                    "cw.adapters.codex.subprocess.run",
+                    return_value=failure,
+                ),
+                self.assertRaises(CwError) as raised,
+            ):
+                CodexAdapter().run_planner(
+                    root, "plan", codex_schema("plan-output.schema.json"), 10
+                )
         self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
         self.assertEqual("Run: cw error", raised.exception.hint)
         self.assertIn("STDERR", raised.exception.details or "")
@@ -245,14 +431,20 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
             root = Path(temporary)
             schema = root / "bad.schema.json"
             schema.write_text('{"type":"array","uniqueItems":true}', encoding="utf-8")
-            with patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"), patch(
-                "cw.adapters.codex.subprocess.run",
-            ) as process, self.assertRaises(CwError) as raised:
+            with (
+                patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"),
+                patch(
+                    "cw.adapters.codex.subprocess.run",
+                ) as process,
+                self.assertRaises(CwError) as raised,
+            ):
                 CodexAdapter().run_planner(root, "plan", schema, 10)
         self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
         process.assert_not_called()
 
-    def test_non_strict_optional_schema_property_is_rejected_before_process(self) -> None:
+    def test_non_strict_optional_schema_property_is_rejected_before_process(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             schema = root / "bad.schema.json"
@@ -261,9 +453,13 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
                 '"properties":{"optional":{"type":"string"}},"required":[]}',
                 encoding="utf-8",
             )
-            with patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"), patch(
-                "cw.adapters.codex.subprocess.run",
-            ) as process, self.assertRaises(CwError) as raised:
+            with (
+                patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"),
+                patch(
+                    "cw.adapters.codex.subprocess.run",
+                ) as process,
+                self.assertRaises(CwError) as raised,
+            ):
                 CodexAdapter().run_planner(root, "plan", schema, 10)
         self.assertEqual(ErrorCode.PLANNER_SCHEMA_ERROR, raised.exception.code)
         self.assertIn("missing properties: optional", raised.exception.details or "")
@@ -272,7 +468,9 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
     def test_nonzero_unknown_exit_is_process_failure(self) -> None:
         self.assertEqual(
             ErrorCode.PLANNER_PROCESS_ERROR,
-            CodexAdapter.classify_process_error("planner process crashed", role="planner"),
+            CodexAdapter.classify_process_error(
+                "planner process crashed", role="planner"
+            ),
         )
 
     def test_schema_error_is_not_retryable(self) -> None:
@@ -280,8 +478,10 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         try:
             repo.invoke("init")
             failure = CwError(
-                "Codex planner unavailable", ErrorCode.PLANNER_SCHEMA_ERROR,
-                "Run: cw error", details="invalid_json_schema",
+                "Codex planner unavailable",
+                ErrorCode.PLANNER_SCHEMA_ERROR,
+                "Run: cw error",
+                details="invalid_json_schema",
             )
             with patch("cw.cli.main.CodexAdapter.run_planner", side_effect=failure):
                 code, output = repo.invoke("plan", "--goal", "Build inventory API")
@@ -299,8 +499,10 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         try:
             repo.invoke("init")
             failure = CwError(
-                "Planner transport failed", ErrorCode.PLANNER_TRANSPORT_ERROR,
-                "Run: cw retry", details="websocket closed",
+                "Planner transport failed",
+                ErrorCode.PLANNER_TRANSPORT_ERROR,
+                "Run: cw retry",
+                details="websocket closed",
             )
             with patch("cw.cli.main.CodexAdapter.run_planner", side_effect=failure):
                 code, output = repo.invoke("plan", "--goal", "Build inventory API")
@@ -318,12 +520,16 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         try:
             repo.invoke("init")
             goal = "Build inventory API"
-            with patch("cw.cli.main.CodexAdapter.run_planner", side_effect=KeyboardInterrupt):
+            with patch(
+                "cw.cli.main.CodexAdapter.run_planner", side_effect=KeyboardInterrupt
+            ):
                 code, _ = repo.invoke("plan", "--goal", goal)
             self.assertEqual(130, code)
             failed = load_state(repo.root)
             self.assertEqual("ERROR", failed["status"])
-            self.assertEqual("PLANNER_TRANSPORT_ERROR", failed["infrastructure_error"]["error_code"])
+            self.assertEqual(
+                "PLANNER_TRANSPORT_ERROR", failed["infrastructure_error"]["error_code"]
+            )
             self.assertEqual("planning", failed["infrastructure_error"]["operation"])
             self.assertEqual(goal, failed["pending_goal"])
             self.assertEqual("planning_failed", failed["history"][-1]["action"])
@@ -383,7 +589,9 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
         finally:
             repo.close()
 
-    def test_malformed_planner_output_returns_to_initialized_and_can_be_planned_again(self) -> None:
+    def test_malformed_planner_output_returns_to_initialized_and_can_be_planned_again(
+        self,
+    ) -> None:
         repo = CleanRepository()
         try:
             repo.invoke("init")
@@ -418,10 +626,14 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
                     repo.invoke("init")
                     goal = "Build inventory API"
                     failure = CwError(
-                        "Planner failed", error_code, "Run: cw retry",
+                        "Planner failed",
+                        error_code,
+                        "Run: cw retry",
                         details="provider=codex mode=stdin retry_safe=true",
                     )
-                    with patch("cw.cli.main.CodexAdapter.run_planner", side_effect=failure):
+                    with patch(
+                        "cw.cli.main.CodexAdapter.run_planner", side_effect=failure
+                    ):
                         first_code, _ = repo.invoke("plan", "--goal", goal)
                     self.assertEqual(1, first_code)
                     self.assertEqual("ERROR", load_state(repo.root)["status"])
@@ -435,6 +647,7 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
                     self.assertEqual("PLAN_PROPOSED", load_state(repo.root)["status"])
                 finally:
                     repo.close()
+
     def test_planner_is_external_read_only_child_and_not_a_hook(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -442,28 +655,44 @@ class StructuredOutputCompatibilityTests(unittest.TestCase):
             def fake_run(command, **kwargs):
                 self.assertIn("exec", command)
                 self.assertIn("read-only", command)
-                disable_pairs = [command[index:index + 2] for index in range(len(command) - 1)]
+                disable_pairs = [
+                    command[index : index + 2] for index in range(len(command) - 1)
+                ]
                 self.assertNotIn(["--disable", "plugins"], disable_pairs)
                 self.assertIn(["--disable", "hooks"], disable_pairs)
                 self.assertFalse(any("mcp_servers." in value for value in command))
                 self.assertNotIn("phase_gate.py", " ".join(command))
                 self.assertEqual("1", kwargs["env"]["CW_PLANNER_ACTIVE"])
                 self.assertNotIn("CW_IMPLEMENTER_ACTIVE", kwargs["env"])
-                self.assertEqual(os.environ.get("CODEX_HOME"), kwargs["env"].get("CODEX_HOME"))
+                self.assertEqual(
+                    os.environ.get("CODEX_HOME"), kwargs["env"].get("CODEX_HOME")
+                )
                 output = Path(command[command.index("--output-last-message") + 1])
                 output.write_text('{"phases": []}', encoding="utf-8")
                 return subprocess.CompletedProcess(command, 0, "", "")
 
-            with patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"), patch(
-                "cw.adapters.codex.subprocess.run", side_effect=fake_run,
+            with (
+                patch("cw.adapters.codex.shutil.which", return_value="/usr/bin/codex"),
+                patch(
+                    "cw.adapters.codex.subprocess.run",
+                    side_effect=fake_run,
+                ),
             ):
-                CodexAdapter().run_planner(root, "plan", codex_schema("plan-output.schema.json"), 10)
+                CodexAdapter().run_planner(
+                    root, "plan", codex_schema("plan-output.schema.json"), 10
+                )
 
 
 class PlanningIsolationTests(unittest.TestCase):
     def test_two_projects_receive_distinct_plans_without_foreign_terms(self) -> None:
-        first = CleanRepository("plan-demo-a", "# Alpha service\n\nAn API for orchard stock and harvest records.\n")
-        second = CleanRepository("plan-demo-b", "# Beta tool\n\nA command line tool for astronomy observation notes.\n")
+        first = CleanRepository(
+            "plan-demo-a",
+            "# Alpha service\n\nAn API for orchard stock and harvest records.\n",
+        )
+        second = CleanRepository(
+            "plan-demo-b",
+            "# Beta tool\n\nA command line tool for astronomy observation notes.\n",
+        )
         try:
             first.invoke("init")
             second.invoke("init")
@@ -478,10 +707,18 @@ class PlanningIsolationTests(unittest.TestCase):
                 return CodexResult({"phases": proposal["phases"]}, "")
 
             with patch("cw.cli.main.CodexAdapter.run_planner", side_effect=backend):
-                self.assertEqual(0, first.invoke("plan", "--goal", goals[first.root])[0])
-                self.assertEqual(0, second.invoke("plan", "--goal", goals[second.root])[0])
-            plan_a = (first.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8")
-            plan_b = (second.root / ".codex/workflow/phases.yaml").read_text(encoding="utf-8")
+                self.assertEqual(
+                    0, first.invoke("plan", "--goal", goals[first.root])[0]
+                )
+                self.assertEqual(
+                    0, second.invoke("plan", "--goal", goals[second.root])[0]
+                )
+            plan_a = (first.root / ".codex/workflow/phases.yaml").read_text(
+                encoding="utf-8"
+            )
+            plan_b = (second.root / ".codex/workflow/phases.yaml").read_text(
+                encoding="utf-8"
+            )
             self.assertNotEqual(plan_a, plan_b)
             self.assertEqual("plan-demo-a", load_state(first.root)["workflow_id"])
             self.assertEqual("plan-demo-b", load_state(second.root)["workflow_id"])

@@ -1,5 +1,8 @@
 # Architecture
 
+CW's permanent quality requirements are defined in the normative
+[Core engineering quality policy](architecture/quality-attributes.md).
+
 ## Terminal presentation
 
 CW keeps terminal presentation separate from workflow behavior. Commands build
@@ -27,9 +30,11 @@ preflight, redaction, artifact binding, and append-only receipts. The Semantic
 Reviewer owns acceptance meaning, Completion Contract, scope, coherence,
 integrity, and risk. Before launch, the parent CW process creates a canonical,
 immutable evidence bundle containing the validated receipt, deterministic
-results, declared-artifact text, and existing CW hashes. The reviewer cannot
-execute project commands or inspect the filesystem; managed command events
-invalidate its result before state accounting.
+results, declared-artifact text, and safely observed in-scope changes made
+during implementation. The reviewer cannot execute project commands or inspect
+the filesystem; managed command events invalidate its result before state
+accounting. Changes outside `review_paths`, unverifiable inventories, and
+unsafe supplemental files block review rather than being hidden.
 
 ```text
 cw.cli      argument parsing and thin command orchestration
@@ -93,6 +98,27 @@ position. It validates the contiguous dependency/gate chain and exposes
 completion, current phase, approved/remaining/active counts, and final
 gate/review references. Status, repair, start, retry, and batch execution consume
 this result; persisted `current_phase` can never override completed evidence.
+
+Candidate adoption is a separate Core operation that binds an exact bounded
+repository inventory to the current approved phase. It reuses the established
+authorization, lock, CAS, backup, receipt and audit boundaries. Adoption does
+not mutate the plan or issue readiness, review or gate authority; ordinary
+deterministic validation and independent review remain authoritative. See
+[Governed candidate adoption](operations-recovery/artifact-adoption.md).
+
+## Declarative preflight
+
+`cw.core.preflight` validates `cw.preflight.policy.v1`, selects requirements
+for the requested operation and phase, and aggregates the `cw.preflight.v1`
+result. Closed probe adapters under `cw.preflight.adapters` own their bounded
+observations; they cannot grant readiness, approval, review, or gate authority.
+Core reruns applicable probes at each operation boundary and does not reuse
+results across invocations. See [Declarative preflight](preflight.md) for the
+public contract and its npm offline-closure limitation. Future technology
+profiles are an architectural proposal only; they do not add framework
+autodetection, arbitrary commands, or installed capabilities today. See the
+[engineering quality policy](architecture/quality-attributes.md) for ENG-04 to
+ENG-06 and the profile model.
 
 For a contract-aware workflow, `EffectiveWorkflowState` derives planned-scope
 completion separately from semantic completion. `.cw/completion` contains

@@ -12,8 +12,20 @@ from cw import __version__
 from cw.core.errors import CwError, ErrorCode
 from cw.core.models import PlanStatus, Workflow, WorkflowState
 from cw.core.state import bind_plan, save_state, transition
-from cw.core.utils import atomic_json_new, atomic_write_bytes, safe_project_path, sha256_bytes, sha256_file, utc_now
-from cw.core.workflow import workflow_document_from_text, workflow_from_document, workflow_hash, write_workflow
+from cw.core.utils import (
+    atomic_json_new,
+    atomic_write_bytes,
+    safe_project_path,
+    sha256_bytes,
+    sha256_file,
+    utc_now,
+)
+from cw.core.workflow import (
+    workflow_document_from_text,
+    workflow_from_document,
+    workflow_hash,
+    write_workflow,
+)
 from cw.planning.planner import Planner
 
 MAX_IMPORT_BYTES = 1_048_576
@@ -73,7 +85,10 @@ def _string_list(value: Any, label: str, *, nonempty: bool = False, limit: int =
 
 
 def _validate_document_shape(document: dict[str, Any], project_id: str) -> None:
-    allowed_top = {"schema_version", "workflow", "settings", "reviewer", "planning", "completion_target", "phases"}
+    allowed_top = {
+        "schema_version", "workflow", "settings", "reviewer", "planning",
+        "completion_target", "phases", "preflight",
+    }
     if set(document) - allowed_top or not {"schema_version", "workflow", "phases"}.issubset(document):
         raise CwError("Imported plan has unsupported or missing top-level fields", ErrorCode.SCHEMA_VALIDATION_ERROR)
     meta = document.get("workflow")

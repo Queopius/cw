@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import unittest
 from dataclasses import FrozenInstanceError, replace
@@ -98,6 +99,184 @@ class SemanticReviewEvidenceBundleTests(unittest.TestCase):
             sha256_file(self.repo.root / "docs/phase-1.md"), artifact["sha256"]
         )
         self.assertEqual("line-endings-to-lf", artifact["text_normalization"])
+
+    def test_supplemental_changed_file_is_bundled_and_citable(self) -> None:
+        extra = self.repo.root / "docs" / "extra.md"
+        extra.write_text("Additional reviewed context.\n", encoding="utf-8")
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        bundle = build_semantic_review_evidence_bundle(
+            self.repo.root,
+            self.repo.workflow,
+            phase,
+            readiness,
+            reference,
+            receipt,
+            observed_changes=[{
+                "path": "docs/extra.md",
+                "kind": "added",
+                "sha256": sha256_file(extra),
+            }],
+        )
+
+        payload = bundle.to_dict()
+        self.assertEqual("Additional reviewed context.\n", payload["observed_changes"][0]["content"])
+        self.assertIn("docs/extra.md", bundle.artifact_paths)
+
+    def test_supplemental_non_utf8_file_is_losslessly_bundled_without_text_claims(self) -> None:
+        extra = self.repo.root / "docs" / "icon.png"
+        raw = b"\x89PNG\r\n\x1a\n\x00fixture-bytes\xff"
+        extra.write_bytes(raw)
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        bundle = build_semantic_review_evidence_bundle(
+            self.repo.root,
+            self.repo.workflow,
+            phase,
+            readiness,
+            reference,
+            receipt,
+            observed_changes=[{
+                "path": "docs/icon.png",
+                "kind": "added",
+                "sha256": sha256_file(extra),
+            }],
+        )
+
+        payload = bundle.to_dict()
+        self.assertEqual([], payload["observed_changes"])
+        binary = payload["binary_observed_changes"][0]
+        self.assertEqual("docs/icon.png", binary["path"])
+        self.assertEqual("base64", binary["content_encoding"])
+        self.assertEqual(len(raw), binary["size_bytes"])
+        self.assertEqual(sha256_file(extra), binary["sha256"])
+        self.assertEqual(raw, base64.b64decode(binary["content_base64"], validate=True))
+        self.assertTrue(payload["binary_observed_change_content_format"]["content_is_lossless"])
+        self.assertIn("docs/icon.png", bundle.artifact_paths)
+        self.assertIn("not readable artifact text", reviewer_prompt(bundle))
+
+    def test_non_utf8_supplemental_secret_like_bytes_are_rejected(self) -> None:
+        extra = self.repo.root / "docs" / "icon.png"
+        extra.write_bytes(b"\x89PNG\r\napi_key = local-private-value\xff")
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        with self.assertRaises(CwError) as raised:
+            build_semantic_review_evidence_bundle(
+                self.repo.root,
+                self.repo.workflow,
+                phase,
+                readiness,
+                reference,
+                receipt,
+                observed_changes=[{
+                    "path": "docs/icon.png",
+                    "kind": "added",
+                    "sha256": sha256_file(extra),
+                }],
+            )
+
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, raised.exception.code)
+        self.assertIn("supplemental_content_requires_redaction", raised.exception.details)
+        self.assertNotIn("local-private-value", raised.exception.details)
+
+    def test_malformed_hierarchical_reference_fails_closed(self) -> None:
+        extra = self.repo.root / "docs" / "extra.md"
+        extra.write_text("Reviewed fixture content.\n", encoding="utf-8")
+        phase, readiness, reference, receipt = self.validated_materials()
+        candidate_reference = {
+            "reference_id": "gcr-" + "a" * 64,
+            "reference_record_sha256": "sha256:" + "a" * 64,
+            "reference_receipt_sha256": "sha256:" + "b" * 64,
+            "reference_sha256": "sha256:" + "c" * 64,
+            "reference_manifest_sha256": "sha256:" + "d" * 64,
+            "root_sha256": "sha256:" + "e" * 64,
+            "vendor_path": "docs/vendor",
+            "inventory_status": "COMPLETE",
+            "file_count": 1,
+            "comparison": [],
+            "authorization": "EXACT_GOVERNED_REFERENCE",
+            "authenticity": "NOT_ASSESSED",
+            "provenance": "NOT_ASSESSED",
+            "offline_closure": "UNKNOWN",
+            "authority_effect": "none",
+        }
+
+        with self.assertRaises(CwError) as raised:
+            build_semantic_review_evidence_bundle(
+                self.repo.root,
+                self.repo.workflow,
+                phase,
+                readiness,
+                reference,
+                receipt,
+                observed_changes=[{
+                    "path": "docs/extra.md",
+                    "kind": "added",
+                    "sha256": sha256_file(extra),
+                }],
+                candidate_content_references=[candidate_reference],
+            )
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, raised.exception.code)
+
+    def test_oversized_review_prompt_is_rejected_before_reviewer_or_state_transition(self) -> None:
+        from unittest.mock import patch
+
+        import cw.agents.reviewer as reviewer_module
+        from cw.adapters.prompt_transport import MAX_PROMPT_BYTES
+        from cw.core.state import load_state
+
+        class NoCallAdapter:
+            calls = 0
+
+            def run_reviewer(self, root, prompt, schema, timeout):
+                self.calls += 1
+                raise AssertionError("oversized reviewer prompt reached an adapter")
+
+        oversized = SemanticReviewEvidenceBundle(
+            canonical_json="x" * MAX_PROMPT_BYTES,
+            sha256="sha256:" + "a" * 64,
+            artifact_paths=(),
+        )
+        adapter = NoCallAdapter()
+        state_sha_before = sha256_file(self.repo.root / ".cw/state.json")
+
+        with patch.object(reviewer_module, "build_semantic_review_evidence_bundle", return_value=oversized), \
+             self.assertRaises(CwError) as raised:
+            run_review(
+                self.repo.root,
+                self.repo.workflow,
+                self.repo.workflow.phases[0],
+                load_state(self.repo.root),
+                adapter=adapter,
+            )
+
+        self.assertEqual(ErrorCode.REVIEWER_INFRASTRUCTURE_ERROR, raised.exception.code)
+        self.assertEqual(0, adapter.calls)
+        self.assertEqual(state_sha_before, sha256_file(self.repo.root / ".cw/state.json"))
+
+    def test_supplemental_secret_like_content_blocks_review_without_leaking_value(self) -> None:
+        extra = self.repo.root / "docs" / "extra.md"
+        extra.write_text("api_key = local-private-value\n", encoding="utf-8")
+        phase, readiness, reference, receipt = self.validated_materials()
+
+        with self.assertRaises(CwError) as caught:
+            build_semantic_review_evidence_bundle(
+                self.repo.root,
+                self.repo.workflow,
+                phase,
+                readiness,
+                reference,
+                receipt,
+                observed_changes=[{
+                    "path": "docs/extra.md",
+                    "kind": "added",
+                    "sha256": sha256_file(extra),
+                }],
+            )
+
+        self.assertEqual(ErrorCode.REVIEW_EVIDENCE_UNAVAILABLE, caught.exception.code)
+        self.assertIn("supplemental_content_requires_redaction", caught.exception.details)
+        self.assertNotIn("local-private-value", caught.exception.details)
 
     def test_undeclared_file_is_excluded(self) -> None:
         private = self.repo.root / "docs/private-note.md"

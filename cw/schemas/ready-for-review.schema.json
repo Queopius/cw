@@ -1,23 +1,62 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["session_id", "phase", "status", "artifacts", "checks_executed"],
-  "properties": {
-    "schema_version": {"const": 1},
-    "session_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-    "phase": {"type": "string"},
-    "status": {"const": "READY_FOR_REVIEW"},
-    "artifacts": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
-    "checks_executed": {
-      "type": "array",
-      "items": {
-        "type": "object", "additionalProperties": false,
-        "required": ["command", "exit_code"],
-        "properties": {"command": {"type": "string"}, "exit_code": {"type": "integer"}}
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "session_id", "phase", "status", "artifacts", "checks_executed"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "session_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        "phase": {"type": "string"},
+        "status": {"const": "READY_FOR_REVIEW"},
+        "artifacts": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+        "checks_executed": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["command", "exit_code"],
+            "properties": {"command": {"type": "string"}, "exit_code": {"type": "integer"}}
+          }
+        },
+        "verification_receipt": {"$ref": "#/$defs/verificationReceipt"}
       }
     },
-    "verification_receipt": {
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "candidate_context", "phase", "status", "artifacts", "checks_executed"],
+      "properties": {
+        "schema_version": {"const": 2},
+        "candidate_context": {
+          "type": "object", "additionalProperties": false,
+          "required": ["adoption_id", "receipt_reference", "receipt_sha256", "inventory_sha256", "candidate_inventory_sha256"],
+          "properties": {
+            "adoption_id": {"type": "string", "pattern": "^ca-[0-9a-f]{64}$"},
+            "receipt_reference": {"type": "string", "pattern": "^\\.cw/adoptions/ca-[0-9a-f]{64}\\.json$"},
+            "receipt_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "inventory_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "candidate_inventory_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          }
+        },
+        "session_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        "phase": {"type": "string"},
+        "status": {"const": "READY_FOR_REVIEW"},
+        "artifacts": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+        "checks_executed": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["command", "exit_code"],
+            "properties": {"command": {"type": "string"}, "exit_code": {"type": "integer"}}
+          }
+        },
+        "verification_receipt": {"$ref": "#/$defs/verificationReceipt"}
+      }
+    }
+  ],
+  "$defs": {
+    "verificationReceipt": {
       "type": "object",
       "additionalProperties": false,
       "required": ["reference", "sha256", "digest", "receipt_id"],

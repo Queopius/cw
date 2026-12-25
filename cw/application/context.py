@@ -14,6 +14,11 @@ from cw.core.workflow import load_workflow
 def load_project_context(root: Path, *, validate: bool = True) -> tuple[Any, dict[str, Any], Any]:
     """Load the shared CW source of truth without any terminal behavior."""
 
+    from cw.core.artifact_adoption import ensure_no_pending_candidate_adoption
+    from cw.core.session_disposition import ensure_no_pending_session_disposition
+
+    ensure_no_pending_candidate_adoption(root)
+    ensure_no_pending_session_disposition(root)
     validate_project_layout(root)
     project = load_project(root)
     workflow = load_workflow(root)

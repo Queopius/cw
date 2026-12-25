@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cwcli.dev/schemas/cw.content-reference-receipt.v1.json",
+  "title": "CW content reference receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "reference_id", "proposal_id", "proposal_sha256", "reference_sha256", "context_sha256",
+    "policy_sha256", "record_sha256", "authorization", "backup", "backup_state_sha256",
+    "previous_state_sha256", "applied_at", "authority_effect", "receipt_sha256"
+  ],
+  "properties": {
+    "schema": {"const": "cw.content-reference-receipt.v1"},
+    "reference_id": {"type": "string", "pattern": "^gcr-[0-9a-f]{64}$"},
+    "proposal_id": {"type": "string", "pattern": "^gcrp-[0-9a-f]{64}$"},
+    "proposal_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "reference_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "context_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "policy_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "record_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "authorization": {
+      "type": "object", "additionalProperties": false,
+      "required": ["action", "resource_id", "operation_id", "actor_id", "actor_origin", "issued_at", "expires_at", "authorization_nonce"],
+      "properties": {
+        "action": {"const": "content.reference.apply"},
+        "resource_id": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "operation_id": {"type": "string", "pattern": "^gcrp-[0-9a-f]{64}$"},
+        "actor_id": {"type": "string", "minLength": 1},
+        "actor_origin": {"enum": ["human_cli", "chatgpt_app", "codex_plugin"]},
+        "issued_at": {"type": "string", "format": "date-time"},
+        "expires_at": {"type": "string", "format": "date-time"},
+        "authorization_nonce": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+      }
+    },
+    "backup": {"type": "string", "pattern": "^\\.cw/backups/[A-Za-z0-9._-]+$"},
+    "backup_state_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "previous_state_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "applied_at": {"type": "string", "format": "date-time"},
+    "authority_effect": {"const": "none"},
+    "receipt_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

@@ -409,6 +409,7 @@ def _criteria_contract(document: dict[str, Any], phase_id: str) -> bytes:
                 "artifacts": phase.get("artifacts", []),
                 "review_paths": phase.get("review_paths", []),
                 "required_commands": phase.get("required_commands", []),
+                "review_content_policy": phase.get("review_content_policy"),
             })
     raise CwError("Current phase is absent from proposed plan", ErrorCode.PLAN_REVISION_INVALID)
 

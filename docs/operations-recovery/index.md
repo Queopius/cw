@@ -7,3 +7,7 @@ and focused runbooks.
 Start with [Troubleshooting](../troubleshooting.md) for a symptom or the
 [Error reference](../errors.md) for a known error code. Follow the relevant
 runbook before making operational changes.
+
+[Governed candidate adoption](artifact-adoption.md) explains how to inspect,
+authorize and continue from exact existing work without implicitly approving
+its quality.

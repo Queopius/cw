@@ -124,7 +124,7 @@
     "plugin_version": "0.1.0",
     "cw_core": {
       "minimum": "0.14.0",
-      "current_tested": "0.19.0",
+      "current_tested": "0.20.0",
       "compatible_policy": ">=0.14.0,<1.0.0"
     },
     "remote_protocol": {

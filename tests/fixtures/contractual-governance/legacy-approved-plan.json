@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "workflow": {
+    "id": "contractual-legacy-fixture",
+    "repository": "contractual-legacy-fixture",
+    "version": 1,
+    "status": "APPROVED",
+    "goal": "Reproduce historical coverage and cross-phase review limits"
+  },
+  "settings": {
+    "max_review_attempts": 3,
+    "command_timeout_seconds": 1200
+  },
+  "reviewer": {
+    "command": "codex",
+    "timeout_seconds": 1200,
+    "sandbox": "read-only"
+  },
+  "completion_target": {
+    "id": "contractual-legacy-fixture-target",
+    "name": "Legacy governance fixture",
+    "description": "A historical approved plan with a later-phase coverage gap",
+    "target_type": "internal-tool",
+    "requirements": [
+      {
+        "id": "BASELINE_REPRODUCED",
+        "description": "The historical plan identity and validation behavior are recorded.",
+        "severity": "blocking",
+        "evidence_expectations": ["Exact fixture hash and validator result"],
+        "project_specific": false
+      },
+      {
+        "id": "CROSS_PHASE_REVIEW_REPRODUCED",
+        "description": "A later phase can be shown to review an earlier phase artifact.",
+        "severity": "blocking",
+        "evidence_expectations": ["Exact producer and reviewer phase IDs and route result"],
+        "project_specific": false
+      }
+    ]
+  },
+  "phases": [
+    {
+      "id": "01-producer",
+      "name": "Producer phase",
+      "objective": "Produce a branding artifact.",
+      "depends_on": [],
+      "artifacts": ["src/assets/branding/cw-lockup-dark.png"],
+      "review_paths": ["src/assets/branding/**"],
+      "required_commands": [],
+      "acceptance_criteria": [
+        {
+          "id": "PRODUCER-C01",
+          "description": "The declared branding artifact is available for review.",
+          "severity": "blocking"
+        }
+      ],
+      "blocking_criteria": ["PRODUCER-C01"],
+      "requires_human_approval": true,
+      "completion_requirements": ["BASELINE_REPRODUCED"]
+    },
+    {
+      "id": "02-reviewer",
+      "name": "Downstream review phase",
+      "objective": "Review the release manifest and a producer-phase artifact.",
+      "depends_on": ["01-producer"],
+      "artifacts": ["vendor/release-index.json"],
+      "review_paths": ["docs/**"],
+      "required_commands": [],
+      "acceptance_criteria": [
+        {
+          "id": "REVIEWER-C01",
+          "description": "The downstream review has explicit authorized inputs.",
+          "severity": "blocking"
+        }
+      ],
+      "blocking_criteria": ["REVIEWER-C01"],
+      "requires_human_approval": true,
+      "completion_requirements": ["CROSS_PHASE_REVIEW_REPRODUCED"]
+    }
+  ]
+}

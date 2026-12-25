@@ -337,6 +337,10 @@ cw repair --reopen <phase>
 - stale session without readiness: `cw repair` archives the orphan lease.
 - stale session with valid readiness: use `cw review` so completed work is not
   restarted.
+- completed implementation with unavailable project-change observation:
+  inspect `cw repair --dispose-session --dry-run`, persist the exact proposal,
+  and obtain human approval for its digest before applying. This does not
+  approve the artifacts or create a review gate.
 
 ## Update failure
 

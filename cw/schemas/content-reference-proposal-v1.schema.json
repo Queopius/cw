@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cwcli.dev/schemas/cw.content-reference-proposal.v1.json",
+  "title": "CW content reference proposal v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "proposal_id", "proposal_sha256", "reference_kind", "project_id", "phase_id",
+    "expected_workflow_sha256", "expected_state_sha256", "plan_revision_id", "plan_revision_sha256",
+    "completion_contract_sha256", "scope", "scope_sha256", "reference_paths", "policy_id", "policy_sha256",
+    "reference_document", "reference_sha256", "expected_entries", "source", "reason", "operator",
+    "authorization_required", "authority_effect", "created_at"
+  ],
+  "properties": {
+    "schema": {"const": "cw.content-reference-proposal.v1"},
+    "proposal_id": {"type": "string", "pattern": "^gcrp-[0-9a-f]{64}$"},
+    "proposal_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "reference_kind": {"const": "cargo-vendor"},
+    "project_id": {"type": "string", "minLength": 1},
+    "phase_id": {"type": "string", "minLength": 1},
+    "expected_workflow_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "expected_state_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "plan_revision_id": {"type": "string", "minLength": 1},
+    "plan_revision_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "completion_contract_sha256": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+    "scope": {"type": "object", "additionalProperties": false, "required": ["artifacts", "review_paths"], "properties": {"artifacts": {"type": "array", "items": {"type": "string"}}, "review_paths": {"type": "array", "items": {"type": "string"}}}},
+    "scope_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "reference_paths": {"type": "array", "minItems": 4, "items": {"type": "string"}},
+    "policy_id": {"type": "string", "minLength": 1},
+    "policy_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "reference_document": {"type": "object"},
+    "reference_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "expected_entries": {"type": "array", "maxItems": 100000, "items": {"type": "object"}},
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "source_claim", "source_file_sha256", "source_locator_sha256", "source_bytes", "authenticity", "provenance"],
+      "properties": {
+        "kind": {"const": "operator_supplied_external_file"},
+        "source_claim": {"type": ["string", "null"], "minLength": 1, "maxLength": 1024},
+        "source_file_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "source_locator_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "source_bytes": {"type": "integer", "minimum": 1},
+        "authenticity": {"const": "NOT_ASSESSED"},
+        "provenance": {"const": "OPERATOR_DECLARED_ONLY"}
+      }
+    },
+    "reason": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "operator": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+    "authorization_required": {"const": true},
+    "authority_effect": {"const": "none"},
+    "created_at": {"type": "string", "format": "date-time"}
+  }
+}

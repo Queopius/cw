@@ -138,7 +138,7 @@ integrity invariants remain present.
 
 ```bash
 # CI: stable one-document protocol and explicit projection
-cw status --output=json --fields=state,phase,ready
+cw status --output=json --fields=state,phase,ready,readiness
 
 # Agent: compact health decision; passing and neutral doctor details are omitted
 cw doctor --llm
@@ -147,6 +147,12 @@ cw doctor --llm
 cw history --llm --limit=10
 cw history --llm --cursor='<opaque cursor>'
 ```
+
+For `cw status`, legacy `ready` reports marker presence only. Use the additive
+`readiness.validity` value (`ABSENT`, `UNKNOWN`, `VALID`, `STALE`, or
+`INCOMPATIBLE`) and `readiness.reason_code` to decide whether readiness has
+current deterministic evidence. Status is read-only; it does not execute
+workflow commands or invoke agents.
 
 The local MCP adapter remains a separate, governed transport. Core 0.16.0 does
 not change the 12-tool Plugin 0.1.0 registry or `cw.remote.v1`. MCP hosts should
