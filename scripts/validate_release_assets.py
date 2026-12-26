@@ -58,18 +58,47 @@ def validate(directory: Path, version: str) -> list[Path]:
     return entries
 
 
-def validate_existing_release(path: Path, assets: list[Path]) -> None:
+def validate_existing_release(
+    path: Path,
+    assets: list[Path],
+    *,
+    expected_tag: str | None = None,
+    allow_missing: bool = False,
+) -> list[Path]:
     value = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(value, dict):
+        tag_name = value.get("tagName", value.get("tag_name"))
+        is_draft = value.get("isDraft", value.get("draft"))
+        is_prerelease = value.get("isPrerelease", value.get("prerelease"))
+        if expected_tag is not None and tag_name != expected_tag:
+            raise RuntimeError("Existing GitHub Release tag identity differs from the verified candidate")
+        if is_draft is not False or is_prerelease is not False:
+            raise RuntimeError("Existing GitHub Release is not a published stable release")
+        value = value.get("assets")
+    elif expected_tag is not None:
+        raise RuntimeError("Existing GitHub Release record is incomplete")
     if not isinstance(value, list):
         raise RuntimeError("Existing release asset metadata is invalid")
-    observed = {str(item.get("name")): item for item in value if isinstance(item, dict)}
-    if set(observed) != {item.name for item in assets}:
+    if any(not isinstance(item, dict) or not item.get("name") for item in value):
+        raise RuntimeError("Existing release asset metadata is invalid")
+    observed = {str(item["name"]): item for item in value}
+    if len(observed) != len(value):
+        raise RuntimeError("Existing GitHub Release contains duplicate asset names")
+    expected = {item.name: item for item in assets}
+    extra = set(observed) - set(expected)
+    if extra:
+        raise RuntimeError("Existing GitHub Release asset inventory contains unexpected assets")
+    missing = [expected[name] for name in sorted(set(expected) - set(observed))]
+    if missing and not allow_missing:
         raise RuntimeError("Existing GitHub Release asset inventory differs from the verified candidate")
     for asset in assets:
+        if asset.name not in observed:
+            continue
         remote = observed[asset.name]
         digest = str(remote.get("digest", "")).removeprefix("sha256:")
         if remote.get("size") != asset.stat().st_size or digest != hashlib.sha256(asset.read_bytes()).hexdigest():
             raise RuntimeError(f"Existing GitHub Release asset differs: {asset.name}")
+    return missing
 
 
 def main() -> int:
@@ -77,18 +106,30 @@ def main() -> int:
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--component", choices=("core",), required=True)
     parser.add_argument("--existing-release-json", type=Path)
+    parser.add_argument("--expected-tag")
+    parser.add_argument("--allow-missing-existing-assets", action="store_true")
+    parser.add_argument("--version")
     args = parser.parse_args()
-    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    version = args.version or (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     if re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version) is None:
         raise RuntimeError("Core VERSION is not a stable semantic version")
     assets = validate(args.directory, version)
+    missing: list[Path] = []
     if args.existing_release_json:
-        validate_existing_release(args.existing_release_json, assets)
+        missing = validate_existing_release(
+            args.existing_release_json,
+            assets,
+            expected_tag=args.expected_tag,
+            allow_missing=args.allow_missing_existing_assets,
+        )
+    elif args.expected_tag is not None or args.allow_missing_existing_assets:
+        raise RuntimeError("existing GitHub Release options require --existing-release-json")
     print(json.dumps({
         "component": "core",
         "version": version,
         "asset_count": len(assets),
         "assets": [item.name for item in assets],
+        "missing_assets": [item.name for item in missing],
         "plugin_included": False,
     }, sort_keys=True))
     return 0
