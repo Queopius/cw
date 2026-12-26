@@ -9,6 +9,7 @@ test:
 check:
 	python3 -m compileall -q cw tests
 	python3 -m unittest discover -s tests
+	python3 -m pytest -q tests/test_artifact_adoption.py tests/test_governed_content_references.py tests/test_contractual_governance_integrated_acceptance.py
 	python3 scripts/check_cli_docs.py
 	python3 scripts/check_error_docs.py
 	python3 scripts/check_doc_links.py

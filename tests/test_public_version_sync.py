@@ -34,9 +34,9 @@ class PublicVersionSyncTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.root / ".github/workflows/release-check.yml").write_text(
-            "python -m pip install . tiktoken==0.14.0\n"
+            'python -m pip install ".[test]" "tiktoken==0.14.0"\n'
             "python scripts/build_release.py --output dist --channel stable --component core\n"
-            "python scripts/validate_release_assets.py --directory dist --component core\n"
+            'python ../scripts/validate_release_assets.py --directory dist --component core --version "$RELEASE_VERSION"\n'
             "assets=(\n"
             '  "dist/codex_workflow-${release_version}-py3-none-any.whl"\n'
             '  "dist/codex_workflow-${release_version}.tar.gz"\n'
@@ -131,11 +131,11 @@ class PublicVersionSyncTests(unittest.TestCase):
         self.assertIn("four Core assets", issues)
         self.assertIn("Core-only profile", issues)
 
-    def test_workflow_must_install_pinned_benchmark_tokenizer(self) -> None:
+    def test_workflow_must_install_test_extra_and_pinned_benchmark_tokenizer(self) -> None:
         workflow = self.root / ".github/workflows/release-check.yml"
         workflow.write_text(
             workflow.read_text(encoding="utf-8").replace(
-                "python -m pip install . tiktoken==0.14.0\n", ""
+                'python -m pip install ".[test]" "tiktoken==0.14.0"\n', ""
             ),
             encoding="utf-8",
         )
