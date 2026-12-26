@@ -26,6 +26,10 @@ CORE_ASSET_TEMPLATES = {
     "dist/cw-${release_version}-linux-x86_64.tar.gz",
     "dist/cw-release-manifest.json",
 }
+RELEASE_ASSET_VALIDATOR_COMMAND = (
+    'python ../scripts/validate_release_assets.py --directory dist --component core '
+    '--version "$RELEASE_VERSION"'
+)
 
 
 def _semver(value: object) -> tuple[int, int, int] | None:
@@ -142,14 +146,15 @@ def _release_metadata_errors(root: Path) -> list[str]:
     if (
         "python scripts/build_release.py --output dist --channel stable --component core"
         not in workflow
-        or "python scripts/validate_release_assets.py --directory dist --component core"
-        not in workflow
+        or RELEASE_ASSET_VALIDATOR_COMMAND not in workflow
         or "build_plugin_candidate.py" in workflow
         or "cw-plugin-" in workflow
     ):
         errors.append("Release workflow must retain the exact Core-only profile.")
-    if "python -m pip install . tiktoken==0.14.0" not in workflow:
-        errors.append("Release workflow must install the pinned benchmark tokenizer.")
+    if 'python -m pip install ".[test]" "tiktoken==0.14.0"' not in workflow:
+        errors.append(
+            "Release workflow must install the test extra and pinned benchmark tokenizer."
+        )
     return errors
 
 
@@ -174,7 +179,7 @@ def _errors(root: Path = ROOT) -> list[str]:
         errors.append("Release workflow does not publish an idempotent GitHub Release.")
     if "python scripts/build_release.py --output dist --channel stable --component core" not in release_workflow:
         errors.append("Release workflow does not use the explicit Core-only release profile.")
-    if "python scripts/validate_release_assets.py --directory dist --component core" not in release_workflow:
+    if RELEASE_ASSET_VALIDATOR_COMMAND not in release_workflow:
         errors.append("Release workflow does not validate the exact Core-only asset allowlist.")
     if "build_plugin_candidate.py" in release_workflow or "cw-plugin-" in release_workflow:
         errors.append("Core release workflow must not build or publish a Plugin asset.")
