@@ -16,6 +16,7 @@
 [![Python 3.10–3.14](https://img.shields.io/badge/python-3.10%E2%80%933.14-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Latest release](https://img.shields.io/github/v/release/Queopius/cw?display_name=tag&sort=semver)](https://github.com/Queopius/cw/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Queopius/cw/total?label=downloads)](https://github.com/Queopius/cw/releases)
+[![Platform Acceptance](https://github.com/Queopius/cw/actions/workflows/cross-platform.yml/badge.svg)](https://github.com/Queopius/cw/actions/workflows/cross-platform.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 **Build with autonomy. Advance with evidence.**
