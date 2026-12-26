@@ -4,16 +4,40 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing immutable annotated release tag
+        required: true
+        type: string
+      tag_object_sha:
+        description: Exact SHA-1 of the annotated tag object
+        required: true
+        type: string
+      commit_sha:
+        description: Exact commit peeled from the annotated tag
+        required: true
+        type: string
 
 permissions:
+  actions: read
   contents: read
+
+concurrency:
+  group: cw-release-publication
+  cancel-in-progress: false
 
 jobs:
   verify:
     name: Verify release provenance
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.target.outputs.tag }}
+      release_version: ${{ steps.target.outputs.version }}
+      tag_object_sha: ${{ steps.target.outputs.tag_object_sha }}
+      commit_sha: ${{ steps.target.outputs.commit_sha }}
     steps:
-      - name: Check out tagged commit
+      - name: Check out release workflow controller
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -21,35 +45,139 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
-      - name: Require immutable annotated tag from prod
+      - name: Check out exact tagged release candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          path: candidate
+          fetch-depth: 1
+      - name: Require recovery controller from current prod
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/prod" ]]; then
+            echo "Release recovery must use the protected prod controller ref." >&2
+            exit 1
+          fi
+          git fetch origin "refs/heads/prod:refs/remotes/origin/prod" --no-tags
+          if [[ "$GITHUB_SHA" != "$(git rev-parse origin/prod)" ]]; then
+            echo "Release recovery controller is not the current prod commit." >&2
+            exit 1
+          fi
+      - name: Resolve release identities
+        id: target
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_TAG_OBJECT_SHA: ${{ inputs.tag_object_sha }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            release_tag="$INPUT_RELEASE_TAG"
+            tag_object_sha="$INPUT_TAG_OBJECT_SHA"
+            commit_sha="$INPUT_COMMIT_SHA"
+          else
+            release_tag="$GITHUB_REF_NAME"
+            tag_object_sha="$(git rev-parse "refs/tags/$release_tag")"
+            commit_sha="$GITHUB_SHA"
+          fi
+          if [[ ! "$release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Release tag must be stable vMAJOR.MINOR.PATCH." >&2
+            exit 1
+          fi
+          if [[ ! "$tag_object_sha" =~ ^[0-9a-f]{40}$ || ! "$commit_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Release tag object and commit must be full SHA-1 values." >&2
+            exit 1
+          fi
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "version=${release_tag#v}" >> "$GITHUB_OUTPUT"
+          echo "tag_object_sha=$tag_object_sha" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=$commit_sha" >> "$GITHUB_OUTPUT"
+      - name: Require immutable tag from prod
         env:
           PUSH_BEFORE: ${{ github.event.before }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+          RELEASE_COMMIT_SHA: ${{ steps.target.outputs.commit_sha }}
+          TAG_OBJECT_SHA: ${{ steps.target.outputs.tag_object_sha }}
         run: |
-          git fetch origin prod --no-tags
-          python scripts/validate_release_provenance.py \
-            --tag "$GITHUB_REF_NAME" \
-            --expected-commit "$GITHUB_SHA" \
-            --branch-ref origin/prod \
-            --push-before "$PUSH_BEFORE"
-      - name: Install runtime dependencies
-        run: python -m pip install . tiktoken==0.14.0
+          git fetch origin "refs/heads/prod:refs/remotes/origin/prod" --no-tags
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            python scripts/validate_release_provenance.py \
+              --repository "$GITHUB_WORKSPACE" \
+              --candidate-repository "$GITHUB_WORKSPACE/candidate" \
+              --tag "$RELEASE_TAG" \
+              --expected-commit "$RELEASE_COMMIT_SHA" \
+              --branch-ref origin/prod \
+              --recovery-tag-object-sha "$TAG_OBJECT_SHA"
+          else
+            python scripts/validate_release_provenance.py \
+              --repository "$GITHUB_WORKSPACE" \
+              --candidate-repository "$GITHUB_WORKSPACE/candidate" \
+              --tag "$RELEASE_TAG" \
+              --expected-commit "$RELEASE_COMMIT_SHA" \
+              --branch-ref origin/prod \
+              --push-before "$PUSH_BEFORE"
+          fi
+      - name: Require official acceptance on the exact candidate commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ steps.target.outputs.commit_sha }}
+        run: |
+          gh run list --repo "$GITHUB_REPOSITORY" --commit "$RELEASE_COMMIT_SHA" \
+            --limit 100 --json workflowName,headSha,status,conclusion,event,createdAt,databaseId,url \
+            > "$RUNNER_TEMP/release-acceptance-runs.json"
+          python scripts/validate_release_acceptance.py \
+            --runs "$RUNNER_TEMP/release-acceptance-runs.json" \
+            --expected-commit "$RELEASE_COMMIT_SHA" \
+            > "$RUNNER_TEMP/release-acceptance-selected.json"
+          details_dir="$RUNNER_TEMP/release-acceptance-details"
+          mkdir -p "$details_dir"
+          mapfile -t run_ids < <(python -c 'import json,sys; print("\n".join(run["run_id"] for run in json.load(open(sys.argv[1], encoding="utf-8"))["runs"]))' \
+            "$RUNNER_TEMP/release-acceptance-selected.json")
+          for run_id in "${run_ids[@]}"; do
+            gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --json databaseId,headSha,jobs > "$details_dir/$run_id.json"
+          done
+          python scripts/validate_release_acceptance.py \
+            --runs "$RUNNER_TEMP/release-acceptance-runs.json" \
+            --details-dir "$details_dir" \
+            --expected-commit "$RELEASE_COMMIT_SHA"
+      - name: Install runtime, test, and benchmark dependencies
+        working-directory: candidate
+        run: python -m pip install ".[test]" "tiktoken==0.14.0"
       - name: Test release
+        working-directory: candidate
         run: make check
-      - name: Build release distributions
+      - name: Run pytest suites when not included by tagged make check
+        working-directory: candidate
+        run: |
+          pytest_check='python3 -m pytest -q tests/test_artifact_adoption.py tests/test_governed_content_references.py tests/test_contractual_governance_integrated_acceptance.py'
+          if grep -Fqx "$pytest_check" Makefile; then
+            echo "Tagged make check already runs the pytest suites."
+          else
+            python -m pytest -q \
+              tests/test_artifact_adoption.py \
+              tests/test_governed_content_references.py \
+              tests/test_contractual_governance_integrated_acceptance.py
+          fi
+      - name: Build release distributions from the tagged candidate
+        working-directory: candidate
         run: |
           python -m pip install --upgrade build
           python -m build
           python scripts/build_release.py --output dist --channel stable --component core
-          python scripts/validate_release_assets.py --directory dist --component core
-      - name: Upload release distributions
+          python ../scripts/validate_release_assets.py --directory dist --component core --version "$RELEASE_VERSION"
+        env:
+          RELEASE_VERSION: ${{ steps.target.outputs.version }}
+      - name: Upload verified release distributions
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: cw-${{ github.ref_name }}
-          path: dist
+          name: cw-${{ steps.target.outputs.tag }}
+          path: candidate/dist
           if-no-files-found: error
       - name: Publish tagged documentation as stable
         env:
           READTHEDOCS_TOKEN: ${{ secrets.READTHEDOCS_TOKEN }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
         run: |
           if [ -z "${READTHEDOCS_TOKEN:-}" ]; then
             echo "READTHEDOCS_TOKEN secret is required." >&2
@@ -57,45 +185,107 @@ jobs:
           fi
           python3 scripts/sync_readthedocs_stable.py \
             --project cw-codex-workflow \
-            --version "$GITHUB_REF_NAME" \
+            --version "$RELEASE_TAG" \
             --trigger-build
 
   publish:
-    name: Publish GitHub Release
+    name: Publish or resume GitHub Release
     needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Check out tagged release policy
+      - name: Check out release workflow controller
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Check out the exact tagged candidate for publication verification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.release_tag }}
+          path: candidate-source
+          fetch-depth: 1
       - name: Download verified release distributions
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
-          name: cw-${{ github.ref_name }}
-          path: dist
-
-      - name: Publish or verify immutable GitHub Release
+          name: cw-${{ needs.verify.outputs.release_tag }}
+          path: candidate/dist
+      - name: Revalidate tag, commit, and prod ancestry before publication
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+          RELEASE_COMMIT_SHA: ${{ needs.verify.outputs.commit_sha }}
+          TAG_OBJECT_SHA: ${{ needs.verify.outputs.tag_object_sha }}
+        run: |
+          git fetch origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG" --no-tags
+          git fetch origin "refs/heads/prod:refs/remotes/origin/prod" --no-tags
+          python scripts/validate_release_provenance.py \
+            --repository "$GITHUB_WORKSPACE" \
+            --candidate-repository "$GITHUB_WORKSPACE/candidate-source" \
+            --tag "$RELEASE_TAG" \
+            --expected-commit "$RELEASE_COMMIT_SHA" \
+            --branch-ref origin/prod \
+            --recovery-tag-object-sha "$TAG_OBJECT_SHA"
+      - name: Create or resume the exact immutable release
+        working-directory: candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.release_version }}
         run: |
-          release_version=${GITHUB_REF_NAME#v}
+          set -euo pipefail
+          release_version="$RELEASE_VERSION"
           assets=(
             "dist/codex_workflow-${release_version}-py3-none-any.whl"
             "dist/codex_workflow-${release_version}.tar.gz"
             "dist/cw-${release_version}-linux-x86_64.tar.gz"
             "dist/cw-release-manifest.json"
           )
-          python scripts/validate_release_assets.py --directory dist --component core
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq '.assets' > "$RUNNER_TEMP/existing-assets.json"
-            python scripts/validate_release_assets.py --directory dist --component core \
-              --existing-release-json "$RUNNER_TEMP/existing-assets.json"
-          else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+          python ../scripts/validate_release_assets.py --directory dist --component core --version "$RELEASE_VERSION"
+
+          record="$RUNNER_TEMP/release-record.json"
+          status="$(curl --silent --show-error --proto '=https' --tlsv1.2 --location \
+            --output "$record" --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            --header 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")"
+          if [[ "$status" == "404" ]]; then
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
-              --title "CW CLI $GITHUB_REF_NAME" \
+              --title "CW CLI $RELEASE_TAG" \
               --generate-notes
+          elif [[ "$status" == "200" ]]; then
+            plan="$(python ../scripts/validate_release_assets.py \
+              --directory dist --component core --version "$RELEASE_VERSION" \
+              --expected-tag "$RELEASE_TAG" --existing-release-json "$record" \
+              --allow-missing-existing-assets)"
+            mapfile -t missing < <(python -c 'import json,sys; print("\n".join(json.load(sys.stdin)["missing_assets"]))' <<<"$plan")
+            if ((${#missing[@]})); then
+              uploads=()
+              for name in "${missing[@]}"; do uploads+=("dist/$name"); done
+              gh release upload "$RELEASE_TAG" "${uploads[@]}" --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            echo "Could not determine existing GitHub Release state (HTTP $status)." >&2
+            cat "$record" >&2
+            exit 1
           fi
+
+          status="$(curl --silent --show-error --proto '=https' --tlsv1.2 --location \
+            --output "$record" --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            --header 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")"
+          if [[ "$status" != "200" ]]; then
+            echo "GitHub Release is unavailable after publication (HTTP $status)." >&2
+            cat "$record" >&2
+            exit 1
+          fi
+          python ../scripts/validate_release_assets.py --directory dist --component core --version "$RELEASE_VERSION" \
+            --expected-tag "$RELEASE_TAG" --existing-release-json "$record"

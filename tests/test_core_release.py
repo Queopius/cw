@@ -17,7 +17,11 @@ from scripts.validate_release_assets import (
     validate as validate_assets,
     validate_existing_release,
 )
-from scripts.validate_release_provenance import ZERO_SHA, validate as validate_provenance
+from scripts.validate_release_provenance import (
+    ZERO_SHA,
+    validate as validate_provenance,
+    validate_recovery as validate_release_recovery,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,12 +134,72 @@ class CoreReleaseManifestTests(unittest.TestCase):
                     "digest": f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}",
                 })
             existing = root / "existing.json"
-            existing.write_text(json.dumps(metadata), encoding="utf-8")
-            validate_existing_release(existing, assets)
+            record = {
+                "tag_name": "v0.15.0", "draft": False, "prerelease": False,
+                "assets": metadata,
+            }
+            existing.write_text(json.dumps(record), encoding="utf-8")
+            self.assertEqual([], validate_existing_release(existing, assets, expected_tag="v0.15.0"))
             metadata[0]["digest"] = "sha256:" + "0" * 64
-            existing.write_text(json.dumps(metadata), encoding="utf-8")
+            existing.write_text(json.dumps(record), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "differs"):
-                validate_existing_release(existing, assets)
+                validate_existing_release(existing, assets, expected_tag="v0.15.0")
+
+    def test_partial_release_recovery_accepts_only_matching_existing_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            assets = []
+            metadata = []
+            for filename in sorted(expected_assets("0.15.0")):
+                path = root / filename
+                path.write_bytes(filename.encode("utf-8"))
+                assets.append(path)
+                metadata.append({
+                    "name": filename,
+                    "size": path.stat().st_size,
+                    "digest": f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}",
+                })
+            existing = root / "existing.json"
+            record = {
+                "tag_name": "v0.15.0", "draft": False, "prerelease": False,
+                "assets": metadata[:-1],
+            }
+            existing.write_text(json.dumps(record), encoding="utf-8")
+            missing = validate_existing_release(
+                existing, assets, expected_tag="v0.15.0", allow_missing=True,
+            )
+            self.assertEqual([assets[-1].name], [item.name for item in missing])
+            with self.assertRaisesRegex(RuntimeError, "inventory differs"):
+                validate_existing_release(existing, assets, expected_tag="v0.15.0")
+
+    def test_existing_release_rejects_wrong_tag_draft_prerelease_and_extra_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            assets = []
+            metadata = []
+            for filename in sorted(expected_assets("0.15.0")):
+                path = root / filename
+                path.write_bytes(filename.encode("utf-8"))
+                assets.append(path)
+                metadata.append({
+                    "name": filename,
+                    "size": path.stat().st_size,
+                    "digest": f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}",
+                })
+            existing = root / "existing.json"
+            cases = (
+                ({"tag_name": "v0.15.1", "draft": False, "prerelease": False, "assets": metadata}, "v0.15.0"),
+                ({"tag_name": "v0.15.0", "draft": True, "prerelease": False, "assets": metadata}, "v0.15.0"),
+                ({"tag_name": "v0.15.0", "draft": False, "prerelease": True, "assets": metadata}, "v0.15.0"),
+                ({
+                    "tag_name": "v0.15.0", "draft": False, "prerelease": False,
+                    "assets": metadata + [{"name": "unexpected", "size": 1, "digest": "sha256:" + "0" * 64}],
+                }, "v0.15.0"),
+            )
+            for record, expected_tag in cases:
+                existing.write_text(json.dumps(record), encoding="utf-8")
+                with self.subTest(record=record), self.assertRaises(RuntimeError):
+                    validate_existing_release(existing, assets, expected_tag=expected_tag)
 
     def test_normalized_core_archive_is_byte_deterministic(self) -> None:
         with tempfile.TemporaryDirectory() as name:
@@ -173,6 +237,64 @@ class ReleaseProvenanceTests(unittest.TestCase):
 
     def test_annotated_tag_contained_in_prod_passes(self) -> None:
         validate_provenance(self.root, "v0.15.0", self.prod, "prod", ZERO_SHA)
+
+    def test_existing_annotated_tag_recovery_binds_tag_object_and_commit(self) -> None:
+        tag_object = run(self.root, "rev-parse", "refs/tags/v0.15.0")
+        validate_release_recovery(self.root, "v0.15.0", tag_object, self.prod, "prod")
+
+    def test_recovery_rejects_annotated_tag_object_with_a_different_embedded_name(self) -> None:
+        run(self.root, "tag", "-a", "different-name", "-m", "incorrect embedded tag name", self.prod)
+        other_object = run(self.root, "rev-parse", "refs/tags/different-name")
+        run(self.root, "update-ref", "refs/tags/v0.15.0", other_object)
+        with self.assertRaisesRegex(RuntimeError, "invalid name or target type"):
+            validate_release_recovery(self.root, "v0.15.0", other_object, self.prod, "prod")
+
+    def test_recovery_rejects_incorrect_tag_object_commit_or_candidate_checkout(self) -> None:
+        tag_object = run(self.root, "rev-parse", "refs/tags/v0.15.0")
+        with self.assertRaisesRegex(RuntimeError, "authorized SHA"):
+            validate_release_recovery(self.root, "v0.15.0", "0" * 40, self.prod, "prod")
+        with self.assertRaisesRegex(RuntimeError, "tag commit"):
+            validate_release_recovery(self.root, "v0.15.0", tag_object, "1" * 40, "prod")
+        candidate = self.root / "different-candidate"
+        candidate.mkdir()
+        run(candidate, "init", "-q")
+        run(candidate, "config", "user.name", "CW Test")
+        run(candidate, "config", "user.email", "cw@example.invalid")
+        (candidate / "VERSION").write_text("0.15.0\n", encoding="utf-8")
+        run(candidate, "add", "VERSION")
+        run(candidate, "commit", "-qm", "different candidate")
+        with self.assertRaisesRegex(RuntimeError, "checked out release source"):
+            validate_release_recovery(self.root, "v0.15.0", tag_object, self.prod, "prod", candidate)
+
+    def test_recovery_rejects_missing_lightweight_and_version_mismatched_tags(self) -> None:
+        (self.root / "VERSION").write_text("0.16.0\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "does not exist"):
+            validate_release_recovery(self.root, "v0.16.0", "0" * 40, self.prod, "prod")
+        (self.root / "VERSION").write_text("0.15.0\n", encoding="utf-8")
+        run(self.root, "tag", "-d", "v0.15.0")
+        run(self.root, "tag", "v0.15.0", self.prod)
+        lightweight_object = run(self.root, "rev-parse", "refs/tags/v0.15.0")
+        with self.assertRaisesRegex(RuntimeError, "annotated"):
+            validate_release_recovery(self.root, "v0.15.0", lightweight_object, self.prod, "prod")
+        run(self.root, "tag", "-d", "v0.15.0")
+        run(self.root, "tag", "-a", "v0.15.0", "-m", "CW 0.15.0", self.prod)
+        (self.root / "VERSION").write_text("0.16.0\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "VERSION"):
+            validate_release_recovery(
+                self.root, "v0.15.0", run(self.root, "rev-parse", "refs/tags/v0.15.0"), self.prod, "prod",
+            )
+
+    def test_recovery_rejects_tag_commit_not_on_prod(self) -> None:
+        (self.root / "candidate").write_text("candidate", encoding="utf-8")
+        run(self.root, "add", "candidate")
+        run(self.root, "commit", "-qm", "candidate outside prod")
+        candidate = run(self.root, "rev-parse", "HEAD")
+        run(self.root, "tag", "-d", "v0.15.0")
+        run(self.root, "tag", "-a", "v0.15.0", "-m", "outside prod", candidate)
+        with self.assertRaisesRegex(RuntimeError, "not contained in origin/prod"):
+            validate_release_recovery(
+                self.root, "v0.15.0", run(self.root, "rev-parse", "refs/tags/v0.15.0"), candidate, "prod",
+            )
 
     def test_non_prod_branch_tags_fail_closed(self) -> None:
         (self.root / "candidate").write_text("candidate", encoding="utf-8")
