@@ -102,6 +102,18 @@ class ReleaseRecoveryEvidenceTests(unittest.TestCase):
 
 
 class ReleaseRecoveryWorkflowContractTests(unittest.TestCase):
+    def test_release_history_is_available_for_tag_tests_and_prod_ancestry(self) -> None:
+        workflow = yaml.safe_load((ROOT / ".github/workflows/release-check.yml").read_text())
+        for job, path in (("verify", "."), ("verify", "candidate"), ("publish", ".")):
+            with self.subTest(job=job, path=path):
+                checkouts = [
+                    step["with"] for step in workflow["jobs"][job]["steps"]
+                    if step.get("uses", "").startswith("actions/checkout@")
+                    and step["with"].get("path", ".") == path
+                ]
+                self.assertEqual(len(checkouts), 1)
+                self.assertEqual(checkouts[0].get("fetch-depth"), 0)
+
     def test_required_acceptance_job_inventory_matches_ci_and_platform_workflows(self) -> None:
         ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         platform = yaml.safe_load(
