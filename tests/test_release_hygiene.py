@@ -39,17 +39,40 @@ class ReleaseHygieneTests(unittest.TestCase):
 
     def test_release_tags_must_come_from_prod_and_publish_core_only(self) -> None:
         workflow = (ROOT / ".github/workflows/release-check.yml").read_text(encoding="utf-8")
-        self.assertIn('git fetch origin prod --no-tags', workflow)
+        self.assertIn(
+            'git fetch origin "refs/heads/prod:refs/remotes/origin/prod" --no-tags', workflow,
+        )
         self.assertIn('--branch-ref origin/prod', workflow)
         self.assertNotIn('git fetch origin release', workflow)
-        dependency_install = "python -m pip install . tiktoken==0.14.0"
+        dependency_install = 'python -m pip install ".[test]" "tiktoken==0.14.0"'
         self.assertIn(dependency_install, workflow)
+        ci_workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn(dependency_install, ci_workflow)
         self.assertLess(workflow.index(dependency_install), workflow.index("run: make check"))
         self.assertIn("python scripts/build_release.py --output dist --channel stable --component core", workflow)
-        self.assertIn("python scripts/validate_release_assets.py --directory dist --component core", workflow)
+        self.assertIn(
+            'python ../scripts/validate_release_assets.py --directory dist --component core --version "$RELEASE_VERSION"',
+            workflow,
+        )
         self.assertNotIn('build_plugin_candidate.py', workflow)
         self.assertNotIn('dist/*', workflow)
         self.assertNotIn('--clobber', workflow)
+
+    def test_check_runs_pytest_only_suites(self) -> None:
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        pytest_check = (
+            "python3 -m pytest -q tests/test_artifact_adoption.py "
+            "tests/test_governed_content_references.py "
+            "tests/test_contractual_governance_integrated_acceptance.py"
+        )
+        self.assertIn(pytest_check, makefile)
+
+    def test_release_recovery_contract_stays_separate_from_tag_creation(self) -> None:
+        workflow = (ROOT / ".github/workflows/release-check.yml").read_text(encoding="utf-8")
+        self.assertIn('      - "v*"', workflow)
+        self.assertIn('--push-before "$PUSH_BEFORE"', workflow)
+        self.assertIn("--recovery-tag-object-sha", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
 
     def test_native_managed_installations_verify_both_version_surfaces(self) -> None:
         workflow = (ROOT / ".github/workflows/cross-platform.yml").read_text(encoding="utf-8")
